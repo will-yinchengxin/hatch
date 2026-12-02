@@ -8,8 +8,8 @@ import {diagnostics} from '../models';
 import {memo} from '../models';
 import {backup} from '../models';
 import {llm} from '../models';
-import {datadir} from '../models';
 import {agent} from '../models';
+import {datadir} from '../models';
 import {config} from '../models';
 import {hooks} from '../models';
 import {leaderboard} from '../models';
@@ -89,6 +89,12 @@ export function GetAITraceStorageInfo():Promise<llm.TraceStorageInfo>;
 export function GetAITraces():Promise<Array<llm.Trace>>;
 
 export function GetAllServiceStatuses():Promise<Record<string, string>>;
+
+export function GetAntigravityConfig():Promise<agent.AntigravityConfig>;
+
+export function GetAntigravityStatus():Promise<agent.AssistantCLIStatus>;
+
+export function GetAntigravityUsage():Promise<Array<agent.AntigravityUsageGroup>>;
 
 export function GetAppDataInventory():Promise<Array<datadir.Entry>>;
 
@@ -194,7 +200,11 @@ export function ImportSkillsFrom(arg1:string):Promise<skills.ImportResult>;
 
 export function ImportVPNBackup(arg1:string):Promise<string>;
 
+export function InstallAssistantCLI(arg1:string):Promise<string>;
+
 export function ListAliasInventory():Promise<Array<zshrc.Group>>;
+
+export function ListAntigravityModels():Promise<Array<string>>;
 
 export function ListHooks():Promise<Array<config.HookDef>>;
 
@@ -272,6 +282,8 @@ export function SaveAIConfig(arg1:config.AIConfig):Promise<void>;
 
 export function SaveAIProviders(arg1:Array<config.AIProvider>,arg2:string):Promise<void>;
 
+export function SaveAntigravityConfig(arg1:string,arg2:string):Promise<agent.AntigravityConfig>;
+
 export function SaveAppDataPaths(arg1:string,arg2:string):Promise<void>;
 
 export function SaveClaudeCodePreset(arg1:config.ClaudeCodePreset):Promise<void>;
@@ -323,6 +335,8 @@ export function ScheduleMemoReminders():Promise<void>;
 export function SearchMCPRegistry(arg1:string):Promise<Array<mcp.RegistryHit>>;
 
 export function ServiceAction(arg1:string,arg2:string,arg3:Array<string>):Promise<void>;
+
+export function SetAntigravityModel(arg1:string,arg2:string):Promise<agent.AntigravityConfig>;
 
 export function SetAutoLaunchEnabled(arg1:boolean):Promise<void>;
 

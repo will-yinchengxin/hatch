@@ -146,6 +146,18 @@ export function GetAllServiceStatuses() {
   return window['go']['app']['App']['GetAllServiceStatuses']();
 }
 
+export function GetAntigravityConfig() {
+  return window['go']['app']['App']['GetAntigravityConfig']();
+}
+
+export function GetAntigravityStatus() {
+  return window['go']['app']['App']['GetAntigravityStatus']();
+}
+
+export function GetAntigravityUsage() {
+  return window['go']['app']['App']['GetAntigravityUsage']();
+}
+
 export function GetAppDataInventory() {
   return window['go']['app']['App']['GetAppDataInventory']();
 }
@@ -354,8 +366,16 @@ export function ImportVPNBackup(arg1) {
   return window['go']['app']['App']['ImportVPNBackup'](arg1);
 }
 
+export function InstallAssistantCLI(arg1) {
+  return window['go']['app']['App']['InstallAssistantCLI'](arg1);
+}
+
 export function ListAliasInventory() {
   return window['go']['app']['App']['ListAliasInventory']();
+}
+
+export function ListAntigravityModels() {
+  return window['go']['app']['App']['ListAntigravityModels']();
 }
 
 export function ListHooks() {
@@ -510,6 +530,10 @@ export function SaveAIProviders(arg1, arg2) {
   return window['go']['app']['App']['SaveAIProviders'](arg1, arg2);
 }
 
+export function SaveAntigravityConfig(arg1, arg2) {
+  return window['go']['app']['App']['SaveAntigravityConfig'](arg1, arg2);
+}
+
 export function SaveAppDataPaths(arg1, arg2) {
   return window['go']['app']['App']['SaveAppDataPaths'](arg1, arg2);
 }
@@ -612,6 +636,10 @@ export function SearchMCPRegistry(arg1) {
 
 export function ServiceAction(arg1, arg2, arg3) {
   return window['go']['app']['App']['ServiceAction'](arg1, arg2, arg3);
+}
+
+export function SetAntigravityModel(arg1, arg2) {
+  return window['go']['app']['App']['SetAntigravityModel'](arg1, arg2);
 }
 
 export function SetAutoLaunchEnabled(arg1) {

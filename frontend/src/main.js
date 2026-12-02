@@ -257,30 +257,56 @@ window.hatchApp = function () {
     // Codex usage status
     codexStatus: null,
     codexStatusLoading: false,
+    antigravityStatus: null,
+    antigravityStatusLoading: false,
+    antigravityUsage: [],
+    antigravityUsageLoading: false,
+    antigravityUsageError: '',
+    antigravityConfig: null,
+    antigravityConfigBusy: false,
+    antigravityConfigError: '',
+    antigravityEditorOpen: false,
+    antigravitySettingsText: '',
+    antigravityModelChoice: '',
+    antigravityCustomModel: '',
+    // Example labels from Google's documented `agy models` output.
+    antigravityModels: [
+      'Gemini 4 Neon (Medium)', 'Gemini 4 Neon (XHigh)', 'Gemini 4 Carbon (Medium)',
+      'Gemini 4 Carbon (High)', 'Gemini 4 Hydrogen (Medium)', 'Gemini 4 Hydrogen (Low)',
+      'Gemini 3.7 Flash (Medium)', 'Gemini 3.1 Pro (High)',
+    ],
+    antigravityRecommended: [
+      { name: '极速', label: '4 Hydrogen', effort: 'low', model: 'Gemini 4 Hydrogen (Low)' },
+      { name: '均衡', label: '4 Hydrogen', effort: 'medium', model: 'Gemini 4 Hydrogen (Medium)' },
+      { name: '精深', label: '4 Carbon', effort: 'high', model: 'Gemini 4 Carbon (High)' },
+      { name: '攻坚', label: '4 Neon', effort: 'xhigh', model: 'Gemini 4 Neon (XHigh)' },
+    ],
+    antigravityModelsLoading: false,
+    antigravityModelsError: '',
+    assistantCLIInstalling: '',
+    assistantCLIInstallErrors: {},
 
     // Claude Code model + effort config.
-    // Single source of truth for the model catalog: `kind` splits the dropdown into
-    // aliases (follow the latest model in a family) and pinned version IDs; `efforts`
-    // is the effort levels that model actually accepts (Haiku supports none).
-    // Claude Code model catalog (Anthropic API, checked 2026-10 against code.claude.com/docs/en/model-config).
+    // Claude Code catalog and persistent effort levels, checked 2026-12.
     claudeModels: [
-      { value: 'opus',              label: 'Opus（最新 · 5.5）',          kind: 'alias',  efforts: ['low', 'medium', 'high', 'xhigh', 'max'] },
-      { value: 'sonnet',            label: 'Sonnet（最新 · 5.5）',        kind: 'alias',  efforts: ['low', 'medium', 'high', 'xhigh', 'max'] },
-      { value: 'fable',             label: 'Fable（最新 · 5.1）',         kind: 'alias',  efforts: ['low', 'medium', 'high', 'xhigh', 'max'] },
-      { value: 'haiku',             label: 'Haiku（最新 · 5.5）',         kind: 'alias',  efforts: ['low', 'medium', 'high', 'xhigh', 'max'] },
-      { value: 'best',              label: '最强可用（有 Fable 用 Fable）', kind: 'alias',  efforts: ['low', 'medium', 'high', 'xhigh', 'max'] },
-      { value: 'opusplan',          label: '规划用 Opus，执行用 Sonnet',  kind: 'alias',  efforts: ['low', 'medium', 'high', 'xhigh', 'max'] },
-      { value: 'claude-fable-5-1',  label: 'Fable 5.1',      kind: 'pinned', efforts: ['low', 'medium', 'high', 'xhigh', 'max'] },
-      { value: 'claude-opus-5-5',   label: 'Opus 5.5',       kind: 'pinned', efforts: ['low', 'medium', 'high', 'xhigh', 'max'] },
-      { value: 'claude-sonnet-5-5', label: 'Sonnet 5.5',     kind: 'pinned', efforts: ['low', 'medium', 'high', 'xhigh', 'max'] },
-      { value: 'claude-haiku-5-5',  label: 'Haiku 5.5',      kind: 'pinned', efforts: ['low', 'medium', 'high', 'xhigh', 'max'] },
-      { value: 'claude-fable-5',    label: 'Fable 5',        kind: 'pinned', efforts: ['low', 'medium', 'high', 'xhigh', 'max'] },
-      { value: 'claude-opus-5',     label: 'Opus 5',         kind: 'pinned', efforts: ['low', 'medium', 'high', 'xhigh', 'max'] },
-      { value: 'claude-sonnet-5',   label: 'Sonnet 5',       kind: 'pinned', efforts: ['low', 'medium', 'high', 'xhigh', 'max'] },
-      { value: 'claude-opus-4-8',   label: 'Opus 4.8',       kind: 'pinned', efforts: ['low', 'medium', 'high', 'xhigh', 'max'] },
-      { value: 'claude-opus-4-7',   label: 'Opus 4.7',       kind: 'pinned', efforts: ['low', 'medium', 'high', 'xhigh', 'max'] },
-      { value: 'claude-opus-4-6',   label: 'Opus 4.6',       kind: 'pinned', efforts: ['low', 'medium', 'high', 'max'] },
-      { value: 'claude-sonnet-4-6', label: 'Sonnet 4.6',     kind: 'pinned', efforts: ['low', 'medium', 'high', 'max'] },
+      { value: 'opus',              label: 'Opus（最新 · 5.5）',          kind: 'alias',  efforts: ['low', 'medium', 'high', 'xhigh'] },
+      { value: 'sonnet',            label: 'Sonnet（最新 · 5.5）',        kind: 'alias',  efforts: ['low', 'medium', 'high', 'xhigh'] },
+      { value: 'fable',             label: 'Fable（最新 · 5.2）',         kind: 'alias',  efforts: ['low', 'medium', 'high', 'xhigh'] },
+      { value: 'haiku',             label: 'Haiku（最新 · 5.5）',         kind: 'alias',  efforts: ['low', 'medium', 'high', 'xhigh'] },
+      { value: 'best',              label: 'Best（同 Opus）', kind: 'alias',  efforts: ['low', 'medium', 'high', 'xhigh'] },
+      { value: 'opusplan',          label: '规划用 Opus，执行用 Sonnet',  kind: 'alias',  efforts: ['low', 'medium', 'high', 'xhigh'] },
+      { value: 'claude-fable-5-2',  label: 'Fable 5.2',      kind: 'pinned', efforts: ['low', 'medium', 'high', 'xhigh'] },
+      { value: 'claude-fable-5-1',  label: 'Fable 5.1',      kind: 'pinned', efforts: ['low', 'medium', 'high', 'xhigh'] },
+      { value: 'claude-opus-5-5',   label: 'Opus 5.5',       kind: 'pinned', efforts: ['low', 'medium', 'high', 'xhigh'] },
+      { value: 'claude-sonnet-5-5', label: 'Sonnet 5.5',     kind: 'pinned', efforts: ['low', 'medium', 'high', 'xhigh'] },
+      { value: 'claude-haiku-5-5',  label: 'Haiku 5.5',      kind: 'pinned', efforts: ['low', 'medium', 'high', 'xhigh'] },
+      { value: 'claude-fable-5',    label: 'Fable 5',        kind: 'pinned', efforts: ['low', 'medium', 'high', 'xhigh'] },
+      { value: 'claude-opus-5',     label: 'Opus 5',         kind: 'pinned', efforts: ['low', 'medium', 'high', 'xhigh'] },
+      { value: 'claude-sonnet-5',   label: 'Sonnet 5',       kind: 'pinned', efforts: ['low', 'medium', 'high', 'xhigh'] },
+      { value: 'claude-opus-4-8',   label: 'Opus 4.8',       kind: 'pinned', efforts: ['low', 'medium', 'high', 'xhigh'] },
+      { value: 'claude-opus-4-7',   label: 'Opus 4.7',       kind: 'pinned', efforts: ['low', 'medium', 'high', 'xhigh'] },
+      { value: 'claude-opus-4-6',   label: 'Opus 4.6',       kind: 'pinned', efforts: ['low', 'medium', 'high'] },
+      { value: 'claude-sonnet-4-6', label: 'Sonnet 4.6',     kind: 'pinned', efforts: ['low', 'medium', 'high'] },
       { value: 'claude-haiku-4-5',  label: 'Haiku 4.5',      kind: 'pinned', efforts: [] },
     ],
     claudeCodeConfig: { model: '', effortLevel: '' },
@@ -290,19 +316,20 @@ window.hatchApp = function () {
     claudeCodePresetOpen: false,  // inline add/edit form visible
 
     // Codex model + reasoning effort + goal-mode config
-    // Codex model catalog (checked 2026-10 against learn.chatgpt.com/docs/models). kind: current | legacy.
-    // Efforts per the docs: 6.1 Sol low→ultra (max/ultra depend on settings); 6 Luna up to max, no ultra;
-    // 6 Astra presets low/medium/xhigh (xhigh omitted on some paid plans); 6 Sol levels beyond medium are
-    // not documented, so it is capped at xhigh like Astra. 5.6 entries keep their pre-6 lists.
+    // Codex catalog and supported efforts checked against Codex CLI 0.173.0 (2026-12).
+    // Account and workspace availability still applies.
     codexModels: [
-      { value: 'gpt-6.1-sol',   label: 'GPT-6.1 Sol · 复杂编码 / 代理任务', kind: 'current', efforts: ['low', 'medium', 'high', 'xhigh', 'max', 'ultra'] },
-      { value: 'gpt-6-astra',   label: 'GPT-6 Astra · 最难的端到端任务',    kind: 'current', efforts: ['low', 'medium', 'high', 'xhigh'] },
-      { value: 'gpt-6-sol',     label: 'GPT-6 Sol',                         kind: 'current', efforts: ['low', 'medium', 'high', 'xhigh'] },
-      { value: 'gpt-6-luna',    label: 'GPT-6 Luna · 轻快、可重复的任务',   kind: 'current', efforts: ['low', 'medium', 'high', 'xhigh', 'max'] },
-      { value: 'gpt-5.6-sol',   label: 'GPT-5.6 Sol',                       kind: 'legacy',  efforts: ['low', 'medium', 'high', 'xhigh', 'max', 'ultra'] },
-      { value: 'gpt-5.6-terra', label: 'GPT-5.6 Terra',                     kind: 'legacy',  efforts: ['low', 'medium', 'high', 'xhigh', 'max', 'ultra'] },
-      { value: 'gpt-5.6-luna',  label: 'GPT-5.6 Luna',                      kind: 'legacy',  efforts: ['low', 'medium', 'high', 'xhigh', 'max'] },
-      { value: 'gpt-5.5',       label: 'GPT-5.5 · 仅 API Key 登录可用',     kind: 'legacy',  efforts: ['low', 'medium', 'high', 'xhigh'] },
+      { value: 'gpt-6.2-sol',   label: 'GPT-6.2 Sol · 日常编码 / 多步任务',     kind: 'current', efforts: ['low', 'medium', 'high', 'xhigh', 'max', 'ultra'] },
+      { value: 'gpt-6.2-astra', label: 'GPT-6.2 Astra · 复杂端到端任务',        kind: 'current', efforts: ['low', 'medium', 'high', 'xhigh', 'max', 'ultra'] },
+      { value: 'gpt-6.1-terra', label: 'GPT-6.1 Terra · 视觉理解 / 电脑操作',   kind: 'current', efforts: ['low', 'medium', 'high', 'xhigh', 'max', 'ultra'] },
+      { value: 'gpt-6.1-sol',   label: 'GPT-6.1 Sol',                          kind: 'current', efforts: ['low', 'medium', 'high', 'xhigh', 'max', 'ultra'] },
+      { value: 'gpt-6-astra',   label: 'GPT-6 Astra',                          kind: 'current', efforts: ['low', 'medium', 'high', 'xhigh', 'max', 'ultra'] },
+      { value: 'gpt-6-sol',     label: 'GPT-6 Sol',                            kind: 'current', efforts: ['low', 'medium', 'high', 'xhigh', 'max', 'ultra'] },
+      { value: 'gpt-6-luna',    label: 'GPT-6 Luna · 轻快、可重复的任务',        kind: 'current', efforts: ['low', 'medium', 'high', 'xhigh', 'max'] },
+      { value: 'gpt-5.6-sol',   label: 'GPT-5.6 Sol',                          kind: 'legacy', efforts: ['low', 'medium', 'high', 'xhigh', 'max', 'ultra'] },
+      { value: 'gpt-5.6-terra', label: 'GPT-5.6 Terra',                        kind: 'legacy', efforts: ['low', 'medium', 'high', 'xhigh', 'max', 'ultra'] },
+      { value: 'gpt-5.6-luna',  label: 'GPT-5.6 Luna',                         kind: 'legacy', efforts: ['low', 'medium', 'high', 'xhigh', 'max'] },
+      { value: 'gpt-5.5',       label: 'GPT-5.5 · 仅 API Key 登录可用',         kind: 'legacy', efforts: ['low', 'medium', 'high', 'xhigh'] },
     ],
     codexModelConfig: { model: '', effortLevel: '', goalsEnabled: false },
     codexModelConfigSaving: false,
@@ -3123,8 +3150,13 @@ esac
     // ── Claude Code / Codex usage status ──────────────────────────────
     // ── AI tool status ─────────────────────────────────────────────────
     async loadAIUsageStatuses() {
-      if (!this.claudeStatus) this.loadClaudeStatus();
-      if (!this.codexStatus) this.loadCodexStatus();
+      const onTools = this.aiSubTab === 'tools';
+      if (onTools || !this.claudeStatus) this.loadClaudeStatus();
+      if (onTools || !this.codexStatus) this.loadCodexStatus();
+      if (onTools) {
+        this.loadAntigravityStatus();
+        if (!this.antigravityConfig) this.loadAntigravityConfig();
+      }
       if (!this.skills.length) this.loadSkills();
       this.loadClaudeCodeConfig();
       this.loadClaudeCodePresets();
@@ -3216,7 +3248,7 @@ esac
     },
 
     claudeEffortOptions(model) {
-      const all = ['low', 'medium', 'high', 'xhigh', 'max'];
+      const all = ['low', 'medium', 'high', 'xhigh'];
       if (!model) return all;   // 系统默认: don't constrain until a model is chosen
       const item = this.claudeModels.find(candidate => candidate.value === model);
       return item ? item.efforts : all;
@@ -3336,6 +3368,7 @@ esac
     },
 
     async loadClaudeStatus() {
+      if (this.claudeStatusLoading || this.assistantCLIInstalling === 'claude') return;
       this.claudeStatusLoading = true;
       try {
         this.claudeStatus = await GetClaudeCodeStatus();
@@ -3349,7 +3382,8 @@ esac
     // ↻ on the Claude Code card: run a one-line Haiku prompt via the claude CLI so
     // the 5h/7d usage cache refreshes without opening an interactive session.
     async refreshClaudeUsage() {
-      if (this.claudeStatusLoading) return;
+      if (this.claudeStatusLoading || this.assistantCLIInstalling === 'claude') return;
+      if (!this.claudeStatus?.claudeInstalled) return this.loadClaudeStatus();
       this.claudeStatusLoading = true;
       try {
         this.claudeStatus = await window['go']['app']['App']['RefreshClaudeUsage']();
@@ -3363,13 +3397,135 @@ esac
     },
 
     async loadCodexStatus() {
+      if (this.codexStatusLoading || this.assistantCLIInstalling === 'codex') return;
       this.codexStatusLoading = true;
       try {
         this.codexStatus = await GetCodexUsageStatus();
       } catch (e) {
-        this.showError(`获取 Codex 用量失败: ${e}`);
+        this.showError(`获取 Codex 状态失败: ${e}`);
       } finally {
         this.codexStatusLoading = false;
+      }
+    },
+
+    async loadAntigravityStatus() {
+      if (this.antigravityStatusLoading || this.assistantCLIInstalling === 'agy') return;
+      this.antigravityStatusLoading = true;
+      try {
+        this.antigravityStatus = await window['go']['app']['App']['GetAntigravityStatus']();
+        if (this.antigravityStatus.installed) this.loadAntigravityUsage();
+      } catch (e) {
+        this.showError(`获取 Antigravity 状态失败: ${e}`);
+      } finally {
+        this.antigravityStatusLoading = false;
+      }
+    },
+
+    async loadAntigravityUsage() {
+      if (this.antigravityUsageLoading) return;
+      this.antigravityUsageLoading = true;
+      this.antigravityUsageError = '';
+      try {
+        this.antigravityUsage = await window.go.app.App.GetAntigravityUsage() || [];
+      } catch (e) {
+        this.antigravityUsage = [];
+        this.antigravityUsageError = String(e);
+      } finally {
+        this.antigravityUsageLoading = false;
+      }
+    },
+
+    async installAssistantCLI(name) {
+      if (this.assistantCLIInstalling) return;
+      this.assistantCLIInstalling = name;
+      this.assistantCLIInstallErrors[name] = '';
+      try {
+        const version = await window['go']['app']['App']['InstallAssistantCLI'](name);
+        if (name === 'claude') {
+          this.claudeStatus = { ...this.claudeStatus, claudeInstalled: true, claudeVersion: version };
+        } else if (name === 'codex') {
+          this.codexStatus = { ...this.codexStatus, codexInstalled: true, codexVersion: version };
+        } else {
+          this.antigravityStatus = { installed: true, version };
+          this.loadAntigravityUsage();
+        }
+        this.showSuccess(`${name} CLI 已就绪`);
+      } catch (e) {
+        this.assistantCLIInstallErrors[name] = `安装失败：${e}`;
+      } finally {
+        this.assistantCLIInstalling = '';
+      }
+    },
+
+    get antigravityModelDraft() {
+      return this.antigravityModelChoice === '__custom__'
+        ? this.antigravityCustomModel.trim()
+        : this.antigravityModelChoice;
+    },
+
+    get antigravitySettingsDirty() {
+      return !!this.antigravityConfig && this.antigravitySettingsText !== this.antigravityConfig.content;
+    },
+
+    setAntigravityModelDraft(model) {
+      this.antigravityCustomModel = model;
+      this.antigravityModelChoice = model && !this.antigravityModels.includes(model) ? '__custom__' : model;
+    },
+
+    applyAntigravityConfig(config) {
+      this.antigravityConfig = config;
+      this.antigravitySettingsText = config.content;
+      this.setAntigravityModelDraft(config.model);
+    },
+
+    async loadAntigravityConfig() {
+      if (this.antigravityConfigBusy) return;
+      if (this.antigravitySettingsDirty &&
+          !(await this.askConfirm('放弃未保存的 JSON 修改并重新读取文件？', { title: '重新读取 Antigravity 配置', confirmText: '重新读取' }))) return;
+      this.antigravityConfigBusy = true;
+      this.antigravityConfigError = '';
+      try {
+        this.applyAntigravityConfig(await window.go.app.App.GetAntigravityConfig());
+      } catch (e) {
+        this.antigravityConfigError = `读取配置失败：${e}`;
+      } finally {
+        this.antigravityConfigBusy = false;
+      }
+    },
+
+    async loadAntigravityModels() {
+      if (this.antigravityModelsLoading) return;
+      this.antigravityModelsLoading = true;
+      this.antigravityModelsError = '';
+      try {
+        const models = await window.go.app.App.ListAntigravityModels();
+        const draft = this.antigravityModelDraft;
+        this.antigravityModels = models;
+        this.setAntigravityModelDraft(draft);
+      } catch (e) {
+        this.antigravityModelsError = String(e);
+      } finally {
+        this.antigravityModelsLoading = false;
+      }
+    },
+
+    async saveAntigravityConfig(modelOnly, model = this.antigravityModelDraft) {
+      if (this.antigravityConfigBusy || !this.antigravityConfig) return;
+      if (modelOnly && this.antigravitySettingsDirty) return;
+      this.antigravityConfigBusy = true;
+      this.antigravityConfigError = '';
+      try {
+        const app = window.go.app.App;
+        const revision = this.antigravityConfig.revision;
+        const config = modelOnly
+          ? await app.SetAntigravityModel(model, revision)
+          : await app.SaveAntigravityConfig(this.antigravitySettingsText, revision);
+        this.applyAntigravityConfig(config);
+        this.showSuccess(modelOnly ? '已保存 Antigravity 默认模型' : '已保存 Antigravity 配置');
+      } catch (e) {
+        this.antigravityConfigError = `保存失败：${e}`;
+      } finally {
+        this.antigravityConfigBusy = false;
       }
     },
 
