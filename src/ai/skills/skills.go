@@ -1,5 +1,5 @@
 // Package skills manages the Hatch SKILL.md master store and its one-way sync
-// into ~/.claude/skills and ~/.codex/skills.
+// into the global Claude, Codex and Antigravity skill directories.
 package skills
 
 import (
@@ -11,25 +11,30 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 
 	"hatch/ai/agent"
 	"hatch/core/fsutil"
 )
 
 const (
-	TargetClaude = agent.TargetClaude
-	TargetCodex  = agent.TargetCodex
+	TargetClaude      = agent.TargetClaude
+	TargetCodex       = agent.TargetCodex
+	TargetAntigravity = agent.TargetAntigravity
 )
+
+var syncMu sync.Mutex
 
 // Entry describes one skill in the Hatch master store.
 type Entry struct {
-	Name        string `json:"name"`
-	Description string `json:"description"`
-	InClaude    bool   `json:"inClaude"`
-	InCodex     bool   `json:"inCodex"`
-	HasAgents   bool   `json:"hasAgents"`
-	HasRefs     bool   `json:"hasRefs"`
-	ModTime     int64  `json:"modTime"` // unix seconds
+	Name          string `json:"name"`
+	Description   string `json:"description"`
+	InClaude      bool   `json:"inClaude"`
+	InCodex       bool   `json:"inCodex"`
+	InAntigravity bool   `json:"inAntigravity"`
+	HasAgents     bool   `json:"hasAgents"`
+	HasRefs       bool   `json:"hasRefs"`
+	ModTime       int64  `json:"modTime"` // unix seconds
 }
 
 // ImportResult reports what ImportFrom did.
@@ -51,10 +56,11 @@ type ImportConflict struct {
 
 // Stats are the quick counts for the hero stats.
 type Stats struct {
-	Total  int `json:"total"`
-	Claude int `json:"claude"`
-	Codex  int `json:"codex"`
-	Both   int `json:"both"`
+	Total       int `json:"total"`
+	Claude      int `json:"claude"`
+	Codex       int `json:"codex"`
+	Antigravity int `json:"antigravity"`
+	Both        int `json:"both"`
 }
 
 // DefaultDir is ~/Library/Application Support/Hatch/skills (not created).
@@ -79,22 +85,26 @@ func Open(dir string) (Store, error) {
 	return Store{Dir: dir}, os.MkdirAll(dir, 0o755)
 }
 
-// TargetDir returns (and creates) ~/.claude/skills or ~/.codex/skills.
+// TargetDir returns (and creates) the global skill directory for target.
 func TargetDir(target string) (string, error) {
-	var dir string
-	var err error
-	switch target {
-	case TargetClaude:
-		dir, err = agent.ClaudeSkillsDir()
-	case TargetCodex:
-		dir, err = agent.CodexSkillsDir()
-	default:
-		return "", fmt.Errorf("unknown target: %s (use 'claude' or 'codex')", target)
-	}
+	dir, err := targetPath(target)
 	if err != nil {
 		return "", err
 	}
 	return dir, os.MkdirAll(dir, 0o755)
+}
+
+func targetPath(target string) (string, error) {
+	switch target {
+	case TargetClaude:
+		return agent.ClaudeSkillsDir()
+	case TargetCodex:
+		return agent.CodexSkillsDir()
+	case TargetAntigravity:
+		return agent.AntigravitySkillsDir()
+	default:
+		return "", fmt.Errorf("unknown target: %s", target)
+	}
 }
 
 // InvalidName rejects empty names and anything that could escape the store.
@@ -111,8 +121,9 @@ func checkName(name string) error {
 
 // List returns every skill (a subdir with SKILL.md) newest first.
 func (s Store) List() ([]Entry, error) {
-	claudeDir, _ := TargetDir(TargetClaude)
-	codexDir, _ := TargetDir(TargetCodex)
+	claudeDir, _ := targetPath(TargetClaude)
+	codexDir, _ := targetPath(TargetCodex)
+	antigravityDir, _ := targetPath(TargetAntigravity)
 
 	entries, err := os.ReadDir(s.Dir)
 	if err != nil {
@@ -129,13 +140,14 @@ func (s Store) List() ([]Entry, error) {
 			modTime = fi.ModTime().Unix()
 		}
 		out = append(out, Entry{
-			Name:        e.Name(),
-			Description: parseDescription(skillPath),
-			InClaude:    fsutil.DirExists(filepath.Join(claudeDir, e.Name())),
-			InCodex:     fsutil.DirExists(filepath.Join(codexDir, e.Name())),
-			HasAgents:   fsutil.DirExists(filepath.Join(skillPath, "agents")),
-			HasRefs:     fsutil.DirExists(filepath.Join(skillPath, "references")),
-			ModTime:     modTime,
+			Name:          e.Name(),
+			Description:   parseDescription(skillPath),
+			InClaude:      claudeDir != "" && fsutil.DirExists(filepath.Join(claudeDir, e.Name())),
+			InCodex:       codexDir != "" && fsutil.DirExists(filepath.Join(codexDir, e.Name())),
+			InAntigravity: antigravityDir != "" && fsutil.DirExists(filepath.Join(antigravityDir, e.Name())),
+			HasAgents:     fsutil.DirExists(filepath.Join(skillPath, "agents")),
+			HasRefs:       fsutil.DirExists(filepath.Join(skillPath, "references")),
+			ModTime:       modTime,
 		})
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].ModTime > out[j].ModTime })
@@ -151,6 +163,9 @@ func CountStats(list []Entry) Stats {
 		}
 		if s.InCodex {
 			st.Codex++
+		}
+		if s.InAntigravity {
+			st.Antigravity++
 		}
 		if s.InClaude && s.InCodex {
 			st.Both++
@@ -196,13 +211,15 @@ func (s Store) Delete(name string) error {
 	return os.RemoveAll(filepath.Join(s.Dir, name))
 }
 
-// DeleteEverywhere removes a skill from the master store and both sync targets.
+// DeleteEverywhere removes a skill from the master store and all sync targets.
 func (s Store) DeleteEverywhere(name string) error {
-	if err := s.Delete(name); err != nil {
+	if err := checkName(name); err != nil {
 		return err
 	}
-	for _, target := range []string{TargetClaude, TargetCodex} {
-		dir, err := TargetDir(target)
+	syncMu.Lock()
+	defer syncMu.Unlock()
+	for _, target := range []string{TargetClaude, TargetCodex, TargetAntigravity} {
+		dir, err := targetPath(target)
 		if err != nil {
 			return err
 		}
@@ -210,7 +227,7 @@ func (s Store) DeleteEverywhere(name string) error {
 			return err
 		}
 	}
-	return nil
+	return s.Delete(name)
 }
 
 // SetSync copies master/name → target/name (enabled) or removes target/name.
@@ -218,8 +235,11 @@ func (s Store) SetSync(name, target string, enabled bool) error {
 	if err := checkName(name); err != nil {
 		return err
 	}
+	syncMu.Lock()
+	defer syncMu.Unlock()
 	src := filepath.Join(s.Dir, name)
-	if _, err := os.Stat(src); err != nil {
+	srcInfo, err := os.Stat(src)
+	if err != nil {
 		return fmt.Errorf("skill not found in master store: %s", name)
 	}
 	base, err := TargetDir(target)
@@ -227,19 +247,60 @@ func (s Store) SetSync(name, target string, enabled bool) error {
 		return err
 	}
 	dst := filepath.Join(base, name)
+	dstInfo, err := os.Lstat(dst)
+	if err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	if dstInfo != nil && os.SameFile(srcInfo, dstInfo) {
+		if enabled {
+			return nil
+		}
+		return fmt.Errorf("同步目标就是 Hatch 主库，无法单独移除")
+	}
 	if !enabled {
 		return os.RemoveAll(dst)
 	}
-	// Remove stale dst before copying to ensure a clean state
-	_ = os.RemoveAll(dst)
-	return fsutil.CopyDir(src, dst)
+	return replaceSkillCopy(src, dst, dstInfo != nil)
 }
 
-// ImportFrom copies new skill dirs from source ("claude" | "codex") into the
+func replaceSkillCopy(src, dst string, exists bool) error {
+	staging, err := os.MkdirTemp(filepath.Dir(dst), ".hatch-skill-")
+	if err != nil {
+		return err
+	}
+	cleanup := true
+	defer func() {
+		if cleanup {
+			_ = os.RemoveAll(staging)
+		}
+	}()
+	next := filepath.Join(staging, "next")
+	if err := fsutil.CopyDir(src, next); err != nil {
+		return err
+	}
+	previous := filepath.Join(staging, "previous")
+	if exists {
+		if err := os.Rename(dst, previous); err != nil {
+			return err
+		}
+	}
+	if err := os.Rename(next, dst); err != nil {
+		if exists {
+			if restoreErr := os.Rename(previous, dst); restoreErr != nil {
+				cleanup = false
+				return fmt.Errorf("同步失败: %w；副本位于 %s: %v", err, previous, restoreErr)
+			}
+		}
+		return err
+	}
+	return nil
+}
+
+// ImportFrom copies new skill dirs from a client into the
 // master store. Same-name skills are fingerprinted; matching content is
 // skipped, while differing content is returned as a conflict for user choice.
 func (s Store) ImportFrom(source string) (ImportResult, error) {
-	srcBase, err := sourceDir(source)
+	srcBase, err := TargetDir(source)
 	if err != nil {
 		return ImportResult{}, err
 	}
@@ -295,7 +356,7 @@ func (s Store) ResolveConflict(name, source string, useSource bool) error {
 	if err := checkName(name); err != nil {
 		return err
 	}
-	srcBase, err := sourceDir(source)
+	srcBase, err := TargetDir(source)
 	if err != nil {
 		return err
 	}
@@ -403,13 +464,6 @@ func isSkillDir(path string, e os.DirEntry) bool {
 	}
 	_, err := os.Stat(filepath.Join(path, "SKILL.md"))
 	return err == nil
-}
-
-func sourceDir(source string) (string, error) {
-	if source != TargetClaude && source != TargetCodex {
-		return "", fmt.Errorf("unknown source: %s", source)
-	}
-	return TargetDir(source)
 }
 
 // parseDescription reads the description field from SKILL.md YAML frontmatter.

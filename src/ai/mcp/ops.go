@@ -39,13 +39,14 @@ type ApplyRequest struct {
 
 // rendered is what will be written at one location.
 type rendered struct {
-	loc     Location
-	file    string
-	before  string
-	after   string
-	body    map[string]any // Claude entry
-	content string         // Codex full file content
-	changed bool
+	loc         Location
+	file        string
+	before      string
+	after       string
+	body        map[string]any // Claude entry
+	content     string         // Codex full file content
+	antigravity antigravityConfig
+	changed     bool
 }
 
 func (r ApplyRequest) validate() error {
@@ -115,6 +116,33 @@ func render(r ApplyRequest, loc Location) (rendered, error) {
 		if out.content, err = CodexUpsert(content, r.Name, table); err != nil {
 			return out, err
 		}
+	case ClientAntigravity:
+		path, err := antigravityFile(loc)
+		if err != nil {
+			return out, err
+		}
+		out.file = path
+		cfg, err := readAntigravityConfig(path)
+		if err != nil && !os.IsNotExist(err) {
+			return out, err
+		}
+		existing, ok := cfg.servers[r.Name]
+		enabled := true
+		if ok {
+			prev, wasEnabled := specFromAntigravity(existing)
+			enabled = wasEnabled
+			out.before = prettyJSON(r.Name, existing)
+			spec.Extra = mergeExtra(prev.Extra, spec.Extra, keep && r.Origin != "edit")
+			keep = true
+		}
+		body, err := antigravityJSON(spec, enabled, keep)
+		if err != nil {
+			return out, err
+		}
+		out.after = prettyJSON(r.Name, body)
+		out.changed = !ok || canonicalJSON(existing) != canonicalJSON(body)
+		cfg.servers[r.Name] = body
+		out.antigravity = cfg
 	default:
 		return out, fmt.Errorf("未知客户端: %s", loc.Client)
 	}
@@ -190,6 +218,8 @@ func Apply(r ApplyRequest) error {
 			err = ClaudeWrite(loc, r.Name, res.body)
 		case ClientCodex:
 			err = writeCodexFile(res.file, res.content)
+		case ClientAntigravity:
+			err = res.antigravity.write()
 		}
 		if err != nil {
 			return fmt.Errorf("%s: %w", loc.Label(), err)
@@ -207,6 +237,31 @@ func SetEnabled(name string, loc Location, enabled bool, parked string) (string,
 		return parked, fmt.Errorf("%s 为只读位置", loc.Label())
 	}
 	switch loc.Client {
+	case ClientAntigravity:
+		path, err := antigravityFile(loc)
+		if err != nil {
+			return parked, err
+		}
+		cfg, err := readAntigravityConfig(path)
+		if err != nil {
+			return parked, err
+		}
+		body := cfg.servers[name]
+		if body == nil {
+			return parked, fmt.Errorf("Antigravity 配置中没有 %s", name)
+		}
+		if enabled {
+			if _, exists := body["disabled"]; !exists {
+				return "", nil
+			}
+			delete(body, "disabled")
+		} else {
+			if body["disabled"] == true {
+				return "", nil
+			}
+			body["disabled"] = true
+		}
+		return "", cfg.write()
 	case ClientCodex:
 		path, err := CodexConfigFile(loc)
 		if err != nil {
@@ -257,6 +312,23 @@ func Remove(name string, loc Location) error {
 		return fmt.Errorf("%s 为只读位置", loc.Label())
 	}
 	switch loc.Client {
+	case ClientAntigravity:
+		path, err := antigravityFile(loc)
+		if err != nil {
+			return err
+		}
+		cfg, err := readAntigravityConfig(path)
+		if os.IsNotExist(err) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if _, exists := cfg.servers[name]; !exists {
+			return nil
+		}
+		delete(cfg.servers, name)
+		return cfg.write()
 	case ClientClaude:
 		return ClaudeRemove(loc, name)
 	case ClientCodex:

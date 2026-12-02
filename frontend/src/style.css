@@ -2751,6 +2751,10 @@ code {
 /* ── Skills section ────────────────────────────────────────────────── */
 .ai-skills-section {}
 
+.ai-skills-section .section-header-row {
+  flex-wrap: wrap;
+}
+
 .skills-header-actions {
   display: flex;
   gap: 6px;
@@ -2839,6 +2843,7 @@ code {
 
 .skill-filter-bar {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 10px;
   margin-bottom: 12px;
@@ -2851,6 +2856,11 @@ code {
   border-radius: var(--radius-sm);
   padding: 3px;
   flex-shrink: 0;
+}
+.skill-filter-bar .skill-filter-tabs,
+.mcp-filter-bar .skill-filter-tabs {
+  max-width: 100%;
+  flex-wrap: wrap;
 }
 .skill-filter-tab {
   padding: 3px 12px;
@@ -2927,6 +2937,10 @@ code {
   flex-wrap: wrap;
 }
 
+.ai-skills-section .skill-info {
+  flex-basis: min(150px, 100%);
+}
+
 .skill-info {
   flex: 1;
   min-width: 0;
@@ -2971,6 +2985,15 @@ code {
   gap: 8px;
   align-items: center;
   flex-shrink: 0;
+}
+.ai-skills-section .skill-sync-group {
+  width: auto;
+  max-width: 100%;
+  margin: 0;
+  flex-wrap: wrap;
+}
+.ai-skills-section .skill-sync-group > .skill-sync-toggle {
+  flex: none;
 }
 .skill-sync-toggle {
   display: flex;
@@ -3131,6 +3154,7 @@ code {
 }
 .mcp-filter-bar {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 10px;
 }
@@ -3468,6 +3492,9 @@ code {
   .ai-content {
     padding-left: 0;
     padding-top: 16px;
+  }
+  .ai-main .ai-content {
+    width: 100%;
   }
   .workspace-settings .data-paths-grid { gap: 10px; }
 }
@@ -6277,7 +6304,7 @@ select.vpn-target-direct, select.vpn-target-proxy, select.vpn-target-reject { fo
 /* ── AI overview dashboard ──────────────────────────────────────── */
 .ai-dashboard-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 220px), 1fr));
   gap: 12px;
   margin-top: 4px;
 }
@@ -6321,6 +6348,18 @@ select.vpn-target-direct, select.vpn-target-proxy, select.vpn-target-reject { fo
   display: flex;
   flex-direction: column;
   gap: 4px;
+}
+.ai-dash-note {
+  margin: 0;
+}
+.ai-dash-clients {
+  display: flex;
+  justify-content: center;
+  gap: 2px 12px;
+  flex-wrap: wrap;
+}
+#antigravity-assistant {
+  scroll-margin-top: 72px;
 }
 .ai-dash-stat {
   font-size: 1.4rem;

@@ -55,8 +55,7 @@ func (a *App) SaveSkillContent(name, content string) error {
 	return st.Save(name, content)
 }
 
-// DeleteSkill removes a skill from the master store only; synced copies in
-// ~/.claude/skills and ~/.codex/skills are left alone.
+// DeleteSkill removes a skill from the master store only.
 func (a *App) DeleteSkill(name string) error {
 	st, err := a.skillStore()
 	if err != nil {
@@ -65,7 +64,7 @@ func (a *App) DeleteSkill(name string) error {
 	return st.Delete(name)
 }
 
-// DeleteSkillEverywhere removes a skill from the master store and both sync targets.
+// DeleteSkillEverywhere removes a skill from the master store and all sync targets.
 func (a *App) DeleteSkillEverywhere(name string) error {
 	st, err := a.skillStore()
 	if err != nil {
@@ -74,7 +73,7 @@ func (a *App) DeleteSkillEverywhere(name string) error {
 	return st.DeleteEverywhere(name)
 }
 
-// SetSkillSync copies (enabled) or removes one skill in target ("claude" | "codex").
+// SetSkillSync copies or removes one skill in the client target.
 func (a *App) SetSkillSync(name, target string, enabled bool) error {
 	st, err := a.skillStore()
 	if err != nil {
@@ -83,7 +82,7 @@ func (a *App) SetSkillSync(name, target string, enabled bool) error {
 	return st.SetSync(name, target, enabled)
 }
 
-// ImportSkillsFrom copies new skills from source ("claude" | "codex") into the
+// ImportSkillsFrom copies new skills from a client into the
 // master store; same-name skills with different content come back as conflicts.
 func (a *App) ImportSkillsFrom(source string) (skills.ImportResult, error) {
 	st, err := a.skillStore()

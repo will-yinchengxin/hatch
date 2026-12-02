@@ -2571,6 +2571,7 @@ export namespace skills {
 	    description: string;
 	    inClaude: boolean;
 	    inCodex: boolean;
+	    inAntigravity: boolean;
 	    hasAgents: boolean;
 	    hasRefs: boolean;
 	    modTime: number;
@@ -2585,6 +2586,7 @@ export namespace skills {
 	        this.description = source["description"];
 	        this.inClaude = source["inClaude"];
 	        this.inCodex = source["inCodex"];
+	        this.inAntigravity = source["inAntigravity"];
 	        this.hasAgents = source["hasAgents"];
 	        this.hasRefs = source["hasRefs"];
 	        this.modTime = source["modTime"];
@@ -2650,6 +2652,7 @@ export namespace skills {
 	    total: number;
 	    claude: number;
 	    codex: number;
+	    antigravity: number;
 	    both: number;
 	
 	    static createFrom(source: any = {}) {
@@ -2661,6 +2664,7 @@ export namespace skills {
 	        this.total = source["total"];
 	        this.claude = source["claude"];
 	        this.codex = source["codex"];
+	        this.antigravity = source["antigravity"];
 	        this.both = source["both"];
 	    }
 	}

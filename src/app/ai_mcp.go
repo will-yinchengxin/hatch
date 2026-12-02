@@ -16,7 +16,7 @@ import (
 
 // ─── AI · MCP ────────────────────────────────────────────────────────────────
 //
-// Claude Code / Codex config files are the source of truth (hatch/ai/mcp scans
+// Claude Code, Codex and Antigravity config files are the source of truth (hatch/ai/mcp scans
 // and edits them in place). Hatch only persists config.MCPMeta: origin, entries
 // it parked while disabled (Claude has no off switch) and last probe results.
 
