@@ -1,6 +1,9 @@
 package agent
 
 import (
+	"encoding/json"
+	"os"
+	"path/filepath"
 	"testing"
 
 	"hatch/core/config"
@@ -12,7 +15,7 @@ func TestDefaultClaudeCodePresetsUseCurrentModelFamily(t *testing.T) {
 		"cc-fast":     "haiku/low",
 		"cc-balanced": "sonnet/medium",
 		"cc-deep":     "opus/high",
-		"cc-frontier": "claude-fable-5-1/xhigh",
+		"cc-frontier": "claude-fable-5-2/xhigh",
 	}
 	for _, preset := range presets {
 		if got := preset.Model + "/" + preset.EffortLevel; got != want[preset.ID] {
@@ -64,8 +67,8 @@ func TestResolveClaudeModelExpandsAliasesOnly(t *testing.T) {
 		"opus":              "claude-opus-5-5",
 		"sonnet":            "claude-sonnet-5-5",
 		"haiku":             "claude-haiku-5-5",
-		"fable":             "claude-fable-5-1",
-		"best":              "claude-fable-5-1",
+		"fable":             "claude-fable-5-2",
+		"best":              "claude-opus-5-5",
 		"claude-opus-4-8":   "claude-opus-4-8",
 		"some-custom-model": "some-custom-model",
 		"":                  "",
@@ -74,5 +77,43 @@ func TestResolveClaudeModelExpandsAliasesOnly(t *testing.T) {
 		if got := ResolveClaudeModel(in); got != want {
 			t.Fatalf("ResolveClaudeModel(%q) = %q, want %q", in, got, want)
 		}
+	}
+}
+
+func TestClaudeModernEffortUsesModelSettings(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	path := filepath.Join(home, ".claude", "settings.json")
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	input := `{"model":"fable","effortLevel":"medium","modelSettings":{"claude-fable-5-2":{"maxEffortLevel":"xhigh"},"claude-sonnet-5-5":{"effortLevel":"low"}}}`
+	if err := os.WriteFile(path, []byte(input), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if cfg := ReadClaudeCodeConfig(); cfg.EffortLevel != "" {
+		t.Fatalf("new model used legacy effort: %+v", cfg)
+	}
+	if err := WriteClaudeCodeConfig("fable", "xhigh"); err != nil {
+		t.Fatal(err)
+	}
+	if cfg := ReadClaudeCodeConfig(); cfg.EffortLevel != "xhigh" {
+		t.Fatalf("missing model effort: %+v", cfg)
+	}
+	var saved struct {
+		EffortLevel   string                       `json:"effortLevel"`
+		ModelSettings map[string]map[string]string `json:"modelSettings"`
+	}
+	if err := json.Unmarshal([]byte(ReadClaudeSettings()), &saved); err != nil {
+		t.Fatal(err)
+	}
+	if saved.EffortLevel != "medium" || saved.ModelSettings["claude-fable-5-2"]["maxEffortLevel"] != "xhigh" || saved.ModelSettings["claude-sonnet-5-5"]["effortLevel"] != "low" {
+		t.Fatalf("other settings were modified: %+v", saved)
+	}
+	if err := WriteClaudeCodeConfig("fable", ""); err != nil {
+		t.Fatal(err)
+	}
+	if cfg := ReadClaudeCodeConfig(); cfg.EffortLevel != "" {
+		t.Fatalf("model effort still configured after reset: %+v", cfg)
 	}
 }

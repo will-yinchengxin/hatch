@@ -3,6 +3,7 @@
 package macos
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -14,24 +15,44 @@ import (
 )
 
 // FindCLI locates a user-installed command. Finder/Dock launches do not inherit
-// the interactive shell PATH, so it falls back to a login zsh that also sources
-// ~/.zshrc: PATH entries like ~/.local/bin usually live there, and `zsh -l`
-// alone can resolve a stale copy (e.g. an old npm install in /usr/local/bin).
+// the interactive shell PATH, so check the native installer destination and
+// then a login zsh that also sources ~/.zshrc for user-managed PATH entries.
 func FindCLI(name string) string {
 	if path, err := exec.LookPath(name); err == nil && path != "" {
 		return path
 	}
-	out, err := exec.Command("/bin/zsh", "-l", "-c", `source ~/.zshrc >/dev/null 2>&1; command -v "$0"`, name).Output()
+	if home, err := os.UserHomeDir(); err == nil {
+		if path, err := exec.LookPath(filepath.Join(home, ".local", "bin", name)); err == nil {
+			return path
+		}
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "/bin/zsh", "-l", "-c", `source ~/.zshrc >/dev/null 2>&1; whence -p "$0"`, name)
+	cmd.WaitDelay = time.Second
+	out, err := cmd.Output()
 	if err != nil {
 		return ""
 	}
 	lines := strings.Split(strings.TrimSpace(string(out)), "\n")
-	return strings.TrimSpace(lines[len(lines)-1])
+	path := strings.TrimSpace(lines[len(lines)-1])
+	if !filepath.IsAbs(path) {
+		return ""
+	}
+	path, err = exec.LookPath(path)
+	if err != nil {
+		return ""
+	}
+	return path
 }
 
 // CLIVersion runs `<path> --version` and returns the trimmed output.
 func CLIVersion(path string) string {
-	out, _ := exec.Command(path, "--version").Output()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, path, "--version")
+	cmd.WaitDelay = time.Second
+	out, _ := cmd.Output()
 	return strings.TrimSpace(string(out))
 }
 

@@ -10,7 +10,7 @@ func DefaultClaudeCodePresets() []config.ClaudeCodePreset {
 		{ID: "cc-fast", Name: "极速轻量", Model: "haiku", EffortLevel: "low"},
 		{ID: "cc-balanced", Name: "均衡编码", Model: "sonnet", EffortLevel: "medium"},
 		{ID: "cc-deep", Name: "复杂分析", Model: "opus", EffortLevel: "high"},
-		{ID: "cc-frontier", Name: "深度推理", Model: "claude-fable-5-1", EffortLevel: "xhigh"},
+		{ID: "cc-frontier", Name: "深度推理", Model: "claude-fable-5-2", EffortLevel: "xhigh"},
 	}
 }
 
@@ -27,6 +27,7 @@ func MigrateLegacyClaudeCodePresets(presets []config.ClaudeCodePreset) ([]config
 		// 5.0 generation
 		{ID: "cc-fast", Name: "极速轻量", Model: "haiku", EffortLevel: ""},
 		{ID: "cc-frontier", Name: "深度推理", Model: "claude-fable-5", EffortLevel: "xhigh"},
+		{ID: "cc-frontier", Name: "深度推理", Model: "claude-fable-5-1", EffortLevel: "xhigh"},
 	}
 	return migratePresets(presets, legacy, DefaultClaudeCodePresets())
 }
@@ -35,9 +36,9 @@ func MigrateLegacyClaudeCodePresets(presets []config.ClaudeCodePreset) ([]config
 func DefaultCodexPresets() []config.CodexPreset {
 	return []config.CodexPreset{
 		{ID: "default-fast", Name: "极速轻量", Model: "gpt-6-luna", EffortLevel: "low"},
-		{ID: "default-balanced", Name: "均衡编码", Model: "gpt-6-sol", EffortLevel: "medium"},
-		{ID: "default-deep", Name: "复杂任务", Model: "gpt-6.1-sol", EffortLevel: "high"},
-		{ID: "default-frontier", Name: "端到端攻坚", Model: "gpt-6-astra", EffortLevel: "xhigh"},
+		{ID: "default-balanced", Name: "均衡编码", Model: "gpt-6.2-sol", EffortLevel: "medium"},
+		{ID: "default-deep", Name: "复杂任务", Model: "gpt-6.2-sol", EffortLevel: "high"},
+		{ID: "default-frontier", Name: "端到端攻坚", Model: "gpt-6.2-astra", EffortLevel: "xhigh"},
 	}
 }
 
@@ -54,6 +55,10 @@ func MigrateLegacyCodexPresets(presets []config.CodexPreset) ([]config.CodexPres
 		{ID: "default-balanced", Name: "均衡编码", Model: "gpt-5.6-terra", EffortLevel: "medium"},
 		{ID: "default-deep", Name: "复杂任务", Model: "gpt-5.6-sol", EffortLevel: "high"},
 		{ID: "default-frontier", Name: "多代理攻坚", Model: "gpt-5.6-sol", EffortLevel: "ultra"},
+		// Earlier GPT-6 generation
+		{ID: "default-balanced", Name: "均衡编码", Model: "gpt-6-sol", EffortLevel: "medium"},
+		{ID: "default-deep", Name: "复杂任务", Model: "gpt-6.1-sol", EffortLevel: "high"},
+		{ID: "default-frontier", Name: "端到端攻坚", Model: "gpt-6-astra", EffortLevel: "xhigh"},
 	}
 	return migratePresets(presets, legacy, DefaultCodexPresets())
 }

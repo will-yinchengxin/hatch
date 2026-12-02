@@ -130,9 +130,9 @@ func TestDefaultCodexPresetsUseCurrentModelFamily(t *testing.T) {
 	presets := DefaultCodexPresets()
 	want := map[string]string{
 		"default-fast":     "gpt-6-luna/low",
-		"default-balanced": "gpt-6-sol/medium",
-		"default-deep":     "gpt-6.1-sol/high",
-		"default-frontier": "gpt-6-astra/xhigh",
+		"default-balanced": "gpt-6.2-sol/medium",
+		"default-deep":     "gpt-6.2-sol/high",
+		"default-frontier": "gpt-6.2-astra/xhigh",
 	}
 	for _, preset := range presets {
 		if got := preset.Model + "/" + preset.EffortLevel; got != want[preset.ID] {
@@ -180,15 +180,22 @@ func TestMigrateLegacyCodexPresetsNoopForCurrentValues(t *testing.T) {
 }
 
 func TestMigratePresetsCoversEveryPastGeneration(t *testing.T) {
-	gen56 := []config.CodexPreset{{ID: "default-deep", Name: "复杂任务", Model: "gpt-5.6-sol", EffortLevel: "high"}}
-	got, changed := MigrateLegacyCodexPresets(gen56)
-	if !changed || got[0].Model != "gpt-6.1-sol" {
-		t.Fatalf("5.6 default not migrated: %#v", got)
+	for _, model := range []string{"gpt-5.6-sol", "gpt-6.1-sol"} {
+		previous := []config.CodexPreset{{ID: "default-deep", Name: "复杂任务", Model: model, EffortLevel: "high"}}
+		got, changed := MigrateLegacyCodexPresets(previous)
+		if !changed || got[0].Model != "gpt-6.2-sol" {
+			t.Fatalf("default %s not migrated: %#v", model, got)
+		}
 	}
 	gen50 := []config.ClaudeCodePreset{{ID: "cc-fast", Name: "极速轻量", Model: "haiku", EffortLevel: ""}}
 	gotC, changed := MigrateLegacyClaudeCodePresets(gen50)
 	if !changed || gotC[0].EffortLevel != "low" {
 		t.Fatalf("Claude 5.0 default not migrated: %#v", gotC)
+	}
+	gen51 := []config.ClaudeCodePreset{{ID: "cc-frontier", Name: "深度推理", Model: "claude-fable-5-1", EffortLevel: "xhigh"}}
+	gotC, changed = MigrateLegacyClaudeCodePresets(gen51)
+	if !changed || gotC[0].Model != "claude-fable-5-2" {
+		t.Fatalf("Claude 5.1 default not migrated: %#v", gotC)
 	}
 }
 

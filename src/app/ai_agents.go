@@ -9,7 +9,7 @@ import (
 	"hatch/core/config"
 )
 
-// ─── AI · 助手（Claude Code / Codex） ────────────────────────────────────────
+// ─── AI · 助手（Claude Code / Codex / Antigravity） ───────────────────────
 
 // GetClaudeCodeStatus reports claude CLI install/version, VPN tunnel state and
 // cached rate-limit usage.
@@ -30,6 +30,35 @@ func (a *App) RefreshClaudeUsage() (agent.ClaudeCodeStatus, error) {
 // GetCodexUsageStatus reports codex CLI install/version and the latest local
 // rate-limit snapshot.
 func (a *App) GetCodexUsageStatus() agent.CodexUsageStatus { return agent.CodexStatus() }
+
+// GetAntigravityStatus reports whether agy is installed and its version.
+func (a *App) GetAntigravityStatus() agent.AssistantCLIStatus { return agent.AntigravityStatus() }
+
+// GetAntigravityUsage reports live quota windows for each Antigravity model group.
+func (a *App) GetAntigravityUsage() ([]agent.AntigravityUsageGroup, error) {
+	return agent.FetchAntigravityUsage(a.ctx)
+}
+
+// InstallAssistantCLI installs a missing assistant CLI and verifies its version.
+func (a *App) InstallAssistantCLI(name string) (string, error) {
+	return agent.InstallAssistantCLI(a.ctx, name)
+}
+
+func (a *App) GetAntigravityConfig() (agent.AntigravityConfig, error) {
+	return agent.ReadAntigravityConfig()
+}
+
+func (a *App) SaveAntigravityConfig(content, revision string) (agent.AntigravityConfig, error) {
+	return agent.SaveAntigravityConfig(content, revision)
+}
+
+func (a *App) SetAntigravityModel(model, revision string) (agent.AntigravityConfig, error) {
+	return agent.SetAntigravityModel(model, revision)
+}
+
+func (a *App) ListAntigravityModels() ([]string, error) {
+	return agent.ListAntigravityModels(a.ctx)
+}
 
 // GetClaudeSettings returns the raw JSON content of ~/.claude/settings.json.
 func (a *App) GetClaudeSettings() string { return agent.ReadClaudeSettings() }

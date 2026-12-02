@@ -2230,7 +2230,10 @@
             <section class="settings-section ai-usage-card">
               <div class="section-header-row">
                 <h3>⚡ Claude Code</h3>
-                <button class="btn-sm" @click="refreshClaudeUsage()" :aria-busy="claudeStatusLoading" :disabled="claudeStatusLoading" title="用 Haiku 发一句 hello 刷新 5h/7d 用量">↻</button>
+                <button class="btn-sm" @click="refreshClaudeUsage()" :aria-busy="claudeStatusLoading"
+                        :disabled="claudeStatusLoading || assistantCLIInstalling === 'claude'"
+                        :title="claudeStatus?.claudeInstalled ? '用 Haiku 刷新 5h/7d 用量' : '重新检测 Claude CLI'"
+                        :aria-label="claudeStatus?.claudeInstalled ? '刷新 Claude 用量' : '重新检测 Claude CLI'">↻</button>
               </div>
               <template x-if="!claudeStatus && !claudeStatusLoading">
                 <p class="muted text-sm">点击 ↻ 检测</p>
@@ -2263,6 +2266,12 @@
                         </div>
                       </div>
                     </div>
+                  </div>
+                  <div class="assistant-cli-status" x-show="!claudeStatus.claudeInstalled">
+                    <button class="btn-sm active" @click="installAssistantCLI('claude')"
+                            :disabled="!!assistantCLIInstalling || claudeStatusLoading" :aria-busy="assistantCLIInstalling === 'claude'"
+                            x-text="assistantCLIInstalling === 'claude' ? '安装中…' : '一键安装'"></button>
+                    <p class="assistant-cli-error text-sm" role="alert" x-show="assistantCLIInstallErrors.claude" x-text="assistantCLIInstallErrors.claude"></p>
                   </div>
                   <template x-if="claudeStatus.hasUsageData">
                     <div class="claude-usage-row">
@@ -2297,8 +2306,8 @@
                       </p>
                     </div>
                   </template>
-                  <template x-if="!claudeStatus.hasUsageData">
-                    <p class="claude-usage-hint text-sm" x-text="claudeStatus.claudeInstalled ? 'ℹ 未找到用量缓存 — 点击右上角 ↻ 用 Haiku 拉取一次' : '⚠ claude CLI 未安装'"></p>
+                  <template x-if="claudeStatus.claudeInstalled && !claudeStatus.hasUsageData">
+                    <p class="claude-usage-hint text-sm">ℹ 未找到用量缓存，点击右上角 ↻ 用 Haiku 拉取一次</p>
                   </template>
                 </div>
               </template>
@@ -2341,7 +2350,6 @@
                       <option value="medium" :disabled="!claudeEffortOptions(claudeCodeConfig.model).includes('medium')">medium · 均衡</option>
                       <option value="high" :disabled="!claudeEffortOptions(claudeCodeConfig.model).includes('high')">high · 深度思考</option>
                       <option value="xhigh" :disabled="!claudeEffortOptions(claudeCodeConfig.model).includes('xhigh')">xhigh · 超深思考</option>
-                      <option value="max" :disabled="!claudeEffortOptions(claudeCodeConfig.model).includes('max')">max · 极限思考</option>
                     </select>
                   </div>
                 </div>
@@ -2375,7 +2383,7 @@
                       <span class="badge cc-model-badge">Opus</span>
                       <span class="badge cc-effort-badge cc-effort-high">high</span>
                     </button>
-                    <button class="cc-rec-chip cc-rec-chip-fable" @click="claudeCodeConfig.model='fable'; claudeCodeConfig.effortLevel='xhigh'; saveClaudeCodeConfig()" title="fable（Fable 5.1）+ xhigh · 最强能力，挑战性工程任务">
+                    <button class="cc-rec-chip cc-rec-chip-fable" @click="claudeCodeConfig.model='fable'; claudeCodeConfig.effortLevel='xhigh'; saveClaudeCodeConfig()" title="fable（Fable 5.2）+ xhigh · 最强能力，挑战性工程任务">
                       <span class="cc-rec-name">极限</span>
                       <span class="badge cc-model-badge">Fable</span>
                       <span class="badge cc-effort-badge cc-effort-xhigh">xhigh</span>
@@ -2430,7 +2438,6 @@
                       <option value="medium" :disabled="!claudeEffortOptions(claudeCodePresetForm.model).includes('medium')">medium · 均衡</option>
                       <option value="high" :disabled="!claudeEffortOptions(claudeCodePresetForm.model).includes('high')">high · 深度思考</option>
                       <option value="xhigh" :disabled="!claudeEffortOptions(claudeCodePresetForm.model).includes('xhigh')">xhigh · 超深思考</option>
-                      <option value="max" :disabled="!claudeEffortOptions(claudeCodePresetForm.model).includes('max')">max · 极限思考</option>
                     </select>
                   </div>
                   <div class="cc-preset-form-footer">
@@ -2460,7 +2467,8 @@
             <section class="settings-section ai-usage-card">
               <div class="section-header-row">
                 <h3>⚡ Codex</h3>
-                <button class="btn-sm" @click="loadCodexStatus()" :aria-busy="codexStatusLoading">↻</button>
+                <button class="btn-sm" @click="loadCodexStatus()" :aria-busy="codexStatusLoading"
+                        :disabled="codexStatusLoading || assistantCLIInstalling === 'codex'" aria-label="重新检测 Codex CLI" title="重新检测 Codex CLI">↻</button>
               </div>
               <template x-if="!codexStatus && !codexStatusLoading">
                 <p class="muted text-sm">点击 ↻ 检测</p>
@@ -2494,6 +2502,12 @@
                       </div>
                     </div>
                   </div>
+                  <div class="assistant-cli-status" x-show="!codexStatus.codexInstalled">
+                    <button class="btn-sm active" @click="installAssistantCLI('codex')"
+                            :disabled="!!assistantCLIInstalling || codexStatusLoading" :aria-busy="assistantCLIInstalling === 'codex'"
+                            x-text="assistantCLIInstalling === 'codex' ? '安装中…' : '一键安装'"></button>
+                    <p class="assistant-cli-error text-sm" role="alert" x-show="assistantCLIInstallErrors.codex" x-text="assistantCLIInstallErrors.codex"></p>
+                  </div>
                   <template x-if="codexStatus.hasUsageData">
                     <div>
                       <div class="codex-usage-row">
@@ -2520,7 +2534,7 @@
                       </p>
                     </div>
                   </template>
-                  <template x-if="!codexStatus.hasUsageData">
+                  <template x-if="codexStatus.codexInstalled && !codexStatus.hasUsageData">
                     <p class="muted text-sm" style="margin-top:8px">ℹ 未找到 Codex 用量快照</p>
                   </template>
                 </div>
@@ -2593,19 +2607,19 @@
                       <span class="badge codex-model-badge">6 Luna</span>
                       <span class="badge codex-effort-badge codex-effort-low">low</span>
                     </button>
-                    <button class="cc-rec-chip" @click="codexModelConfig.model='gpt-6-sol'; codexModelConfig.effortLevel='medium'; saveCodexModelConfig()" title="GPT-6 Sol + medium · 日常编码与质量平衡">
+                    <button class="cc-rec-chip" @click="codexModelConfig.model='gpt-6.2-sol'; codexModelConfig.effortLevel='medium'; saveCodexModelConfig()" title="GPT-6.2 Sol + medium · 日常编码与质量平衡">
                       <span class="cc-rec-name">均衡</span>
-                      <span class="badge codex-model-badge">6 Sol</span>
+                      <span class="badge codex-model-badge">6.2 Sol</span>
                       <span class="badge codex-effort-badge codex-effort-medium">medium</span>
                     </button>
-                    <button class="cc-rec-chip" @click="codexModelConfig.model='gpt-6.1-sol'; codexModelConfig.effortLevel='high'; saveCodexModelConfig()" title="GPT-6.1 Sol + high · 复杂编码、代理任务与审查">
+                    <button class="cc-rec-chip" @click="codexModelConfig.model='gpt-6.2-sol'; codexModelConfig.effortLevel='high'; saveCodexModelConfig()" title="GPT-6.2 Sol + high · 复杂编码、代理任务与审查">
                       <span class="cc-rec-name">精深</span>
-                      <span class="badge codex-model-badge">6.1 Sol</span>
+                      <span class="badge codex-model-badge">6.2 Sol</span>
                       <span class="badge codex-effort-badge codex-effort-high">high</span>
                     </button>
-                    <button class="cc-rec-chip codex-rec-chip-ultra" @click="codexModelConfig.model='gpt-6-astra'; codexModelConfig.effortLevel='xhigh'; saveCodexModelConfig()" title="GPT-6 Astra + xhigh · 最难的端到端任务">
+                    <button class="cc-rec-chip codex-rec-chip-ultra" @click="codexModelConfig.model='gpt-6.2-astra'; codexModelConfig.effortLevel='xhigh'; saveCodexModelConfig()" title="GPT-6.2 Astra + xhigh · 最难的端到端任务">
                       <span class="cc-rec-name">攻坚</span>
-                      <span class="badge codex-model-badge">6 Astra</span>
+                      <span class="badge codex-model-badge">6.2 Astra</span>
                       <span class="badge codex-effort-badge codex-effort-xhigh">xhigh</span>
                     </button>
                   </div>
@@ -2682,6 +2696,130 @@
                   </div>
                 </div>
               </div>
+            </section>
+
+            <!-- Antigravity -->
+            <section class="settings-section ai-usage-card antigravity-card">
+              <div class="section-header-row">
+                <h3>⚡ Antigravity</h3>
+                <button class="btn-sm" @click="loadAntigravityStatus(); if (!antigravityConfig) loadAntigravityConfig()"
+                        :aria-busy="antigravityStatusLoading || antigravityUsageLoading" :disabled="antigravityStatusLoading || antigravityUsageLoading || assistantCLIInstalling === 'agy'"
+                        :aria-label="antigravityStatus?.installed ? '刷新 Antigravity 用量' : '重新检测 Antigravity CLI'"
+                        :title="antigravityStatus?.installed ? '刷新 Antigravity 用量' : '重新检测 Antigravity CLI'">↻</button>
+              </div>
+              <p class="muted text-sm" x-show="!antigravityStatus" x-text="antigravityStatusLoading ? '检测中…' : '点击 ↻ 检测'"></p>
+              <template x-if="antigravityStatus">
+                <div class="claude-status-card">
+                  <div class="assistant-cli-status">
+                    <div class="claude-status-item">
+                      <span class="claude-status-icon" :class="antigravityStatus.installed ? 'icon-ok' : 'icon-off'"
+                            x-text="antigravityStatus.installed ? '✓' : '✕'" aria-hidden="true"></span>
+                      <div>
+                        <div class="claude-status-label">Antigravity CLI</div>
+                        <div class="claude-status-value" x-text="antigravityStatus.installed ? (antigravityStatus.version || '已安装') : '未安装'"></div>
+                      </div>
+                    </div>
+                    <span class="muted text-sm" x-show="antigravityStatus.installed">在终端运行 <code>agy</code> 启动</span>
+                    <button class="btn-sm active" x-show="!antigravityStatus.installed" @click="installAssistantCLI('agy')"
+                            :disabled="!!assistantCLIInstalling || antigravityStatusLoading" :aria-busy="assistantCLIInstalling === 'agy'"
+                            x-text="assistantCLIInstalling === 'agy' ? '安装中…' : '一键安装'"></button>
+                  </div>
+                  <p class="assistant-cli-error text-sm" role="alert" x-show="assistantCLIInstallErrors.agy && !antigravityStatus.installed"
+                     x-text="assistantCLIInstallErrors.agy"></p>
+                  <div class="antigravity-quota" x-show="antigravityStatus.installed" :aria-busy="antigravityUsageLoading">
+                    <template x-for="(group, index) in antigravityUsage" :key="index">
+                      <div class="antigravity-quota-group">
+                        <h4 x-text="group.name"></h4>
+                        <div class="codex-usage-row">
+                          <template x-for="quota in group.windows" :key="quota.label">
+                            <div class="codex-usage-pill" :class="quota.available ? usagePill(quota.usedPercent) : 'usage-unavailable'">
+                              <span class="cup-window" x-text="quota.label"></span>
+                              <span class="cup-metric" x-show="quota.available"><span class="cup-label">已用</span><strong class="cup-pct" x-text="Math.round(quota.usedPercent) + '%'"></strong></span>
+                              <span class="cup-metric cup-left" x-show="quota.available"><span class="cup-label">剩余</span><strong x-text="(100 - Math.round(quota.usedPercent)) + '%'"></strong></span>
+                              <!-- Alpine skips assigning zero when the native value already reads as zero. -->
+                              <progress class="antigravity-quota-meter" x-show="quota.available" value="0" :value="quota.usedPercent" max="100" :aria-label="group.name + ' ' + quota.label + ' 已用额度'"></progress>
+                              <div class="cup-reset-line" x-show="quota.resetIn">
+                                <span class="cup-reset-in">↻ <span x-text="quota.resetIn === '已重置' ? quota.resetIn : quota.resetIn + ' 后重置'"></span></span>
+                                <span class="cup-reset-at" title="重置时间（北京时间）" x-text="quota.resetAt"></span>
+                              </div>
+                              <span class="cup-unavailable" x-show="!quota.available">暂无数据</span>
+                            </div>
+                          </template>
+                        </div>
+                      </div>
+                    </template>
+                    <p class="muted text-sm" role="status" x-show="!antigravityUsage.length && !antigravityUsageError"
+                       x-text="antigravityUsageLoading ? '正在读取用量…' : '暂无用量数据'"></p>
+                    <p class="muted text-sm" role="status" x-show="antigravityUsageError" x-text="antigravityUsageError"></p>
+                  </div>
+                </div>
+              </template>
+              <template x-if="antigravityConfig">
+                <div>
+                  <div class="cc-config-block agent-model-config">
+                    <div class="cc-current-row agent-current-row">
+                      <span class="cc-current-label">当前默认模型</span>
+                      <span class="badge cc-model-badge" x-text="antigravityConfig.valid ? (antigravityConfig.model || '系统默认') : '配置待修正'"></span>
+                    </div>
+                    <div class="agent-config-field">
+                      <label for="antigravity-model">模型</label>
+                      <select id="antigravity-model" x-model="antigravityModelChoice"
+                              :disabled="antigravityConfigBusy || !antigravityConfig.valid">
+                        <option value="">系统默认</option>
+                        <template x-for="model in antigravityModels" :key="model">
+                          <option :value="model" :selected="model === antigravityModelChoice" x-text="model"></option>
+                        </template>
+                        <option value="__custom__">自定义模型…</option>
+                      </select>
+                      <input x-show="antigravityModelChoice === '__custom__'" x-model="antigravityCustomModel" type="text"
+                             :disabled="antigravityConfigBusy" aria-label="自定义模型名称" placeholder="输入 /model 中的模型名称">
+                    </div>
+                    <div class="assistant-cli-status">
+                      <button class="btn-sm active" @click="saveAntigravityConfig(true)" :aria-busy="antigravityConfigBusy"
+                              :disabled="antigravityConfigBusy || !antigravityConfig.valid || antigravitySettingsDirty ||
+                                antigravityModelDraft === antigravityConfig.model ||
+                                (antigravityModelChoice === '__custom__' && !antigravityModelDraft)">保存模型</button>
+                      <button class="btn-sm" @click="loadAntigravityModels()" :aria-busy="antigravityModelsLoading"
+                              :disabled="!antigravityStatus?.installed || antigravityModelsLoading">读取账号模型</button>
+                    </div>
+                    <p class="assistant-cli-error text-sm" role="alert" x-show="antigravityModelsError" x-text="antigravityModelsError"></p>
+                    <span class="muted text-sm" x-text="antigravitySettingsDirty ? '请先处理 JSON 编辑器中的未保存修改' : '下次启动 agy 时生效'"></span>
+                    <div class="cc-rec-presets">
+                      <span class="cc-rec-presets-label">推荐组合</span>
+                      <div class="cc-rec-list">
+                        <template x-for="preset in antigravityRecommended" :key="preset.model">
+                          <button class="cc-rec-chip" @click="saveAntigravityConfig(true, preset.model)"
+                                  :title="antigravityModels.includes(preset.model) ? preset.model : '当前账号未返回此模型档位'"
+                                  :disabled="antigravityConfigBusy || !antigravityConfig.valid || antigravitySettingsDirty ||
+                                    !antigravityModels.includes(preset.model)"
+                                  :aria-pressed="antigravityConfig.model === preset.model">
+                            <span class="cc-rec-name" x-text="preset.name"></span>
+                            <span class="badge cc-model-badge" x-text="preset.label"></span>
+                            <span class="badge cc-effort-badge" :class="'cc-effort-' + preset.effort" x-text="preset.effort"></span>
+                          </button>
+                        </template>
+                      </div>
+                    </div>
+                  </div>
+                  <div class="cfg-editor-block antigravity-editor">
+                    <button class="cfg-editor-toggle" @click="antigravityEditorOpen = !antigravityEditorOpen"
+                            :aria-expanded="antigravityEditorOpen" aria-controls="antigravity-json-editor">
+                      <span class="cfg-file-path">~/.gemini/antigravity-cli/settings.json</span>
+                      <span class="cfg-chevron" :class="antigravityEditorOpen ? 'open' : ''">›</span>
+                    </button>
+                    <div id="antigravity-json-editor" x-show="antigravityEditorOpen" class="cfg-editor-body">
+                      <textarea class="cfg-textarea" x-model="antigravitySettingsText" rows="12" spellcheck="false"
+                                aria-label="Antigravity JSON 配置" :disabled="antigravityConfigBusy"></textarea>
+                      <div class="cfg-editor-footer">
+                        <button class="btn-sm" @click="loadAntigravityConfig()" :disabled="antigravityConfigBusy">重新读取</button>
+                        <button class="btn-sm active" @click="saveAntigravityConfig(false)" :aria-busy="antigravityConfigBusy"
+                                :disabled="antigravityConfigBusy || !antigravitySettingsDirty">保存配置</button>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              </template>
+              <p class="assistant-cli-error text-sm" role="alert" x-show="antigravityConfigError" x-text="antigravityConfigError"></p>
             </section>
           </div>
         </div>
