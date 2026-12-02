@@ -160,6 +160,41 @@ func Scan(opt ScanOptions) Inventory {
 		}
 	}
 
+	agyGlobal := Source{Label: "Antigravity · 全局", Status: "ok"}
+	agyProjects := Source{Label: "Antigravity · 工作区", Status: "ok"}
+	scanAntigravity := func(loc Location, source *Source) {
+		path, err := antigravityFile(loc)
+		if loc.Scope == ScopeUser {
+			source.Path = path
+		}
+		var cfg antigravityConfig
+		if err == nil {
+			cfg, err = readAntigravityConfig(path)
+		}
+		if err != nil {
+			if loc.Scope == ScopeUser || !os.IsNotExist(err) {
+				source.Status, source.Error = statusOf(err), err.Error()
+			}
+			return
+		}
+		for name, body := range cfg.servers {
+			if body == nil {
+				continue
+			}
+			spec, enabled := specFromAntigravity(body)
+			add(name, loc, path, spec, enabled, prettyJSON(name, body))
+			source.Count++
+			if loc.Scope == ScopeProject {
+				projects[loc.Project].HasServers = true
+			}
+		}
+	}
+	scanAntigravity(Location{Client: ClientAntigravity, Scope: ScopeUser}, &agyGlobal)
+	for _, p := range sortedKeys(projects) {
+		scanAntigravity(Location{Client: ClientAntigravity, Scope: ScopeProject, Project: p}, &agyProjects)
+	}
+	inv.Sources = append(inv.Sources, agyGlobal, agyProjects)
+
 	// Claude Desktop: read-only, offered as a copy source.
 	desktop := Source{Label: "Claude Desktop", Path: ClaudeDesktopConfigPath(), Status: "ok"}
 	if servers, err := readDesktopServers(); err != nil {
@@ -280,7 +315,7 @@ func groupRows(entries []Entry, meta map[string]config.MCPMeta) []ServerRow {
 func locRank(l Location) string {
 	order := map[string]string{
 		"claude:user": "0", "claude:local": "1", "claude:project": "2", "codex:user": "3", "codex:project": "4",
-		"claude:plugin": "5", "claude:connector": "6", "codex:plugin": "7", "desktop:user": "8",
+		"antigravity:user": "5", "antigravity:project": "6", "claude:plugin": "7", "claude:connector": "8", "codex:plugin": "9", "desktop:user": "a",
 	}
 	return order[l.Client+":"+l.Scope] + l.Project
 }

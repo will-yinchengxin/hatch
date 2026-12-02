@@ -9,8 +9,9 @@ import (
 )
 
 const (
-	TargetClaude = "claude"
-	TargetCodex  = "codex"
+	TargetClaude      = "claude"
+	TargetCodex       = "codex"
+	TargetAntigravity = "antigravity"
 )
 
 func homePath(elem ...string) (string, error) {
@@ -38,6 +39,14 @@ func CodexHooksPath() (string, error) { return homePath(".codex", "hooks.json") 
 
 // CodexSkillsDir is ~/.codex/skills.
 func CodexSkillsDir() (string, error) { return homePath(".codex", "skills") }
+
+// AntigravitySkillsDir is the global directory shared by Antigravity surfaces.
+func AntigravitySkillsDir() (string, error) { return homePath(".gemini", "config", "skills") }
+
+// AntigravityMCPConfigPath returns the shared global Antigravity MCP config.
+func AntigravityMCPConfigPath() (string, error) {
+	return homePath(".gemini", "config", "mcp_config.json")
+}
 
 // CodexSessionsDir is ~/.codex/sessions (rollout JSONL with rate limits).
 func CodexSessionsDir() (string, error) { return homePath(".codex", "sessions") }

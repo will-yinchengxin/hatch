@@ -50,3 +50,51 @@ func TestImportFromSkipsNonSkillDirs(t *testing.T) {
 		t.Fatalf("master dir = %v, want [real]", names)
 	}
 }
+
+func TestAntigravitySkillLifecycle(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	store, err := Open(filepath.Join(home, "master"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	const skill = "hatch-fixture"
+	if err := store.Save(skill, "# Fixture\n"); err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(home, ".gemini", "config", "skills")
+	list, err := store.List()
+	if err != nil || len(list) != 1 || CountStats(list).Antigravity != 0 {
+		t.Fatalf("initial list: %+v %v", list, err)
+	}
+	if _, err := os.Stat(dir); !os.IsNotExist(err) {
+		t.Fatalf("read should not create the Antigravity directory: %v", err)
+	}
+	if err := store.SetSync(skill, "antigravity", true); err != nil {
+		t.Fatal(err)
+	}
+	list, err = store.List()
+	if err != nil || len(list) != 1 || !list[0].InAntigravity || CountStats(list).Antigravity != 1 {
+		t.Fatalf("synced list: %+v %v", list, err)
+	}
+	path := filepath.Join(dir, skill, "SKILL.md")
+	if err := os.WriteFile(path, []byte("# Updated\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	result, err := store.ImportFrom("antigravity")
+	if err != nil || len(result.Conflicts) != 1 {
+		t.Fatalf("import: %+v %v", result, err)
+	}
+	if err := store.ResolveConflict(skill, "antigravity", true); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := store.Content(skill); err != nil || got != "# Updated\n" {
+		t.Fatalf("resolved content: %q %v", got, err)
+	}
+	if err := store.DeleteEverywhere(skill); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(path); !os.IsNotExist(err) || store.Exists(skill) {
+		t.Fatalf("delete everywhere left skill behind: %v", err)
+	}
+}

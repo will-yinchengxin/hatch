@@ -969,8 +969,9 @@
           <div class="hero-stat-body">
             <span class="hero-stat-total" x-text="skillsStats.total || 0"></span>
             <div class="hero-stat-breakdown">
-              <div>claude: <strong x-text="skillsStats.claude || 0"></strong></div>
-              <div>codex: <strong x-text="skillsStats.codex || 0"></strong></div>
+              <template x-for="client in skillClients" :key="client.id">
+                <div><span x-text="client.label"></span> <strong x-text="skillsStats[client.id] || 0"></strong></div>
+              </template>
             </div>
           </div>
         </div>
@@ -1229,27 +1230,6 @@
             </div>
             <div class="ai-dashboard-grid">
 
-              <!-- 连接 -->
-              <div class="ai-dash-card" role="button" tabindex="0" @click="aiGo('connect')" @keydown.enter="aiGo('connect')">
-                <div class="ai-dash-head">
-                  <span class="ai-dash-icon">🔌</span>
-                  <span class="ai-dash-title">连接</span>
-                  <span class="badge" :class="aiReady ? 'badge-ok' : 'badge-warn'" x-text="aiReady ? '可用' : '未完成'"></span>
-                </div>
-                <div class="ai-dash-body">
-                  <template x-if="activeProvider">
-                    <div>
-                      <div class="ai-dash-stat" x-text="activeProvider.name || activeProvider.model"></div>
-                      <div class="muted text-xs" x-text="activeProvider.model"></div>
-                    </div>
-                  </template>
-                  <template x-if="!activeProvider">
-                    <div class="muted text-sm">未配置活跃提供商</div>
-                  </template>
-                  <div class="muted text-xs" x-text="'共 ' + (aiProviders.length||0) + ' 个提供商'"></div>
-                </div>
-              </div>
-
               <!-- Claude Code -->
               <div class="ai-dash-card" role="button" tabindex="0" @click="aiGo('tools')" @keydown.enter="aiGo('tools')">
                 <div class="ai-dash-head">
@@ -1300,6 +1280,53 @@
                 </div>
               </div>
 
+              <!-- Antigravity -->
+              <div class="ai-dash-card" role="button" tabindex="0" @click="openAntigravityAssistant()"
+                   @keydown.enter.prevent="openAntigravityAssistant()" @keydown.space.prevent="openAntigravityAssistant()">
+                <div class="ai-dash-head">
+                  <span class="ai-dash-icon" aria-hidden="true">🪐</span>
+                  <span class="ai-dash-title">Antigravity</span>
+                  <span class="badge" x-show="antigravityStatus" :class="antigravityStatus?.installed ? 'badge-ok' : 'badge-warn'"
+                        x-text="antigravityStatus?.installed ? '已装' : '未装'"></span>
+                </div>
+                <div class="ai-dash-body">
+                  <template x-if="antigravityStatus?.installed && antigravityOverviewUsage.length">
+                    <div class="ai-dash-usage-wrap">
+                      <div class="ai-dash-usage">
+                        <template x-for="quota in antigravityOverviewUsage" :key="quota.label">
+                          <span class="ai-dash-usage-pill" :class="usagePill(quota.usedPercent)" :title="quota.group"
+                                x-text="quota.label + ' ' + Math.round(quota.usedPercent) + '%'"></span>
+                        </template>
+                      </div>
+                      <span class="muted text-xs">各窗口最高用量</span>
+                    </div>
+                  </template>
+                  <p class="muted text-sm ai-dash-note" x-show="!antigravityStatus?.installed || !antigravityOverviewUsage.length"
+                     x-text="antigravityStatusLoading && !antigravityStatus ? '检测中…' : !antigravityStatus ? '查看 CLI 状态' : !antigravityStatus.installed ? '查看安装方式' : antigravityUsageLoading ? '读取用量中…' : antigravityUsageError ? '用量读取失败 · 查看详情' : '暂无用量数据'"></p>
+                </div>
+              </div>
+
+              <!-- 连接 -->
+              <div class="ai-dash-card" role="button" tabindex="0" @click="aiGo('connect')" @keydown.enter="aiGo('connect')">
+                <div class="ai-dash-head">
+                  <span class="ai-dash-icon">🔌</span>
+                  <span class="ai-dash-title">连接</span>
+                  <span class="badge" :class="aiReady ? 'badge-ok' : 'badge-warn'" x-text="aiReady ? '可用' : '未完成'"></span>
+                </div>
+                <div class="ai-dash-body">
+                  <template x-if="activeProvider">
+                    <div>
+                      <div class="ai-dash-stat" x-text="activeProvider.name || activeProvider.model"></div>
+                      <div class="muted text-xs" x-text="activeProvider.model"></div>
+                    </div>
+                  </template>
+                  <template x-if="!activeProvider">
+                    <div class="muted text-sm">未配置活跃提供商</div>
+                  </template>
+                  <div class="muted text-xs" x-text="'共 ' + (aiProviders.length||0) + ' 个提供商'"></div>
+                </div>
+              </div>
+
               <!-- Skills -->
               <div class="ai-dash-card" role="button" tabindex="0" @click="aiGo('skills')" @keydown.enter="aiGo('skills')">
                 <div class="ai-dash-head">
@@ -1308,7 +1335,11 @@
                 </div>
                 <div class="ai-dash-body">
                   <div class="ai-dash-stat" x-text="skillsStats.total || 0"></div>
-                  <div class="muted text-xs" x-text="'Claude ' + (skillsStats.claude||0) + ' · Codex ' + (skillsStats.codex||0)"></div>
+                  <div class="ai-dash-clients muted text-xs">
+                    <template x-for="client in skillClients" :key="client.id">
+                      <span x-text="client.label + ' ' + (skillsStats[client.id] || 0)"></span>
+                    </template>
+                  </div>
                 </div>
               </div>
 
@@ -1322,6 +1353,11 @@
                 <div class="ai-dash-body">
                   <div class="ai-dash-stat" x-text="mcpRowCount"></div>
                   <div class="muted text-xs" x-text="'已启用 ' + mcpEnabledCount + ' 个'"></div>
+                  <div class="ai-dash-clients muted text-xs">
+                    <template x-for="client in skillClients" :key="client.id">
+                      <span x-text="client.label + ' ' + mcpClientCount(client.id)"></span>
+                    </template>
+                  </div>
                 </div>
               </div>
 
@@ -1376,9 +1412,9 @@
           <section class="settings-section">
             <h3>快速开始</h3>
             <p class="hint">1. 前往「连接」配置 OpenAI 兼容的 API 密钥和模型。</p>
-            <p class="hint">2. 前往「Skills」管理本地 Skill 仓库，一键同步到 Claude Code / Codex。</p>
+            <p class="hint">2. 前往「Skills」管理本地 Skill 仓库，并同步到所选客户端。</p>
             <p class="hint">3. 前往「MCP / Hooks / 文档」管理工具能力、自动化钩子和本地资料入口。</p>
-            <p class="hint">4. 前往「助手」检测 Claude Code 和 Codex 安装状态及用量。</p>
+            <p class="hint">4. 前往「助手」查看 Claude Code、Codex 和 Antigravity 的安装状态及用量。</p>
             <button class="secondary" @click="aiGo('connect')" x-show="!aiReady" style="margin-top:8px">
               → 去配置 AI 连接
             </button>
@@ -1569,8 +1605,10 @@
             <div class="section-header-row">
               <h3>📚 Skills 管理</h3>
               <div class="skills-header-actions">
-                <button class="btn-sm" @click="importSkills('claude')" :aria-busy="skillImporting==='claude'">↓ 从 Claude 导入</button>
-                <button class="btn-sm" @click="importSkills('codex')"  :aria-busy="skillImporting==='codex'">↓ 从 Codex 导入</button>
+                <template x-for="client in skillClients" :key="client.id">
+                  <button class="btn-sm" @click="importSkills(client.id)" :aria-busy="skillImporting === client.id"
+                          :disabled="!!skillImporting || skillBatchBusy" x-text="'↓ 从 ' + client.label + ' 导入'"></button>
+                </template>
                 <button class="btn-sm" @click="loadSkills()" :aria-busy="skillsLoading">↻</button>
               </div>
             </div>
@@ -1619,23 +1657,27 @@
 
             <div class="skill-filter-bar">
               <div class="skill-filter-tabs">
-                <button class="skill-filter-tab" :class="skillFilter==='all'    ? 'active' : ''" @click="skillFilter='all'">全部</button>
-                <button class="skill-filter-tab" :class="skillFilter==='claude' ? 'active' : ''" @click="skillFilter='claude'">Claude</button>
-                <button class="skill-filter-tab" :class="skillFilter==='codex'  ? 'active' : ''" @click="skillFilter='codex'">Codex</button>
+                <button class="skill-filter-tab" :class="skillFilter === 'all' ? 'active' : ''" :aria-pressed="skillFilter === 'all'" @click="skillFilter='all'">全部</button>
+                <template x-for="client in skillClients" :key="client.id">
+                  <button class="skill-filter-tab" :class="skillFilter === client.id ? 'active' : ''" :aria-pressed="skillFilter === client.id"
+                          @click="skillFilter=client.id" x-text="client.label"></button>
+                </template>
               </div>
               <input type="search" x-model="skillSearch" placeholder="按名称搜索…" class="skill-search-input" />
             </div>
 
             <div class="bulk-action-bar" x-show="!skillsLoading && filteredSkills.length > 0">
-              <span class="muted text-xs">批量（按当前筛选）：</span>
-              <button class="btn-sm" @click="bulkSkillSync('claude', true)">全部 → Claude</button>
-              <button class="btn-sm" @click="bulkSkillSync('codex', true)">全部 → Codex</button>
-              <button class="btn-sm" @click="bulkSkillUnsyncAll()">全部取消同步</button>
+              <span class="muted text-xs" x-text="skillBatchBusy ? '正在更新同步…' : '批量（按当前筛选）'"></span>
+              <template x-for="client in skillClients" :key="client.id">
+                <button class="btn-sm" @click="bulkSkillSync(client)" :disabled="skillBatchBusy || !!skillImporting"
+                        x-text="'全部 → ' + client.label"></button>
+              </template>
+              <button class="btn-sm" @click="bulkSkillUnsyncAll()" :disabled="skillBatchBusy || !!skillImporting">全部取消同步</button>
             </div>
 
             <div x-show="skillsLoading" class="muted text-sm" style="padding:12px 0">加载中…</div>
             <div x-show="!skillsLoading && skills.length === 0" class="muted text-sm" style="padding:12px 0">
-              暂无 Skills。点击「↓ 从 Claude 导入」或「↓ 从 Codex 导入」，或手动新建。
+              暂无 Skills。可从上方选择客户端导入，或手动新建。
             </div>
             <div x-show="!skillsLoading && skills.length > 0 && filteredSkills.length === 0" class="muted text-sm" style="padding:12px 0">
               无匹配的 Skill。
@@ -1653,23 +1695,15 @@
                         <span class="skill-badge skill-badge-refs" x-show="s.hasRefs">refs</span>
                       </div>
                     </div>
-                    <div class="skill-sync-group">
-                      <label class="skill-sync-toggle" :class="skillSyncBusy[s.name+':claude'] ? 'sync-busy' : ''">
-                        <input type="checkbox"
-                          :checked="s.inClaude"
-                          :disabled="!!skillSyncBusy[s.name+':claude']"
-                          @change="toggleSkillSync(s.name, 'claude', $event.target.checked)"
-                        />
-                        <span class="sync-label" :class="s.inClaude ? 'sync-on' : 'sync-off'">Claude</span>
-                      </label>
-                      <label class="skill-sync-toggle" :class="skillSyncBusy[s.name+':codex'] ? 'sync-busy' : ''">
-                        <input type="checkbox"
-                          :checked="s.inCodex"
-                          :disabled="!!skillSyncBusy[s.name+':codex']"
-                          @change="toggleSkillSync(s.name, 'codex', $event.target.checked)"
-                        />
-                        <span class="sync-label" :class="s.inCodex ? 'sync-on' : 'sync-off'">Codex</span>
-                      </label>
+                    <div class="skill-sync-group" role="group" :aria-label="s.name + ' 同步目标'">
+                      <template x-for="client in skillClients" :key="client.id">
+                        <label class="skill-sync-toggle" :class="skillSyncBusy[s.name + ':' + client.id] ? 'sync-busy' : ''" :title="client.dir">
+                          <input type="checkbox" :checked="!!s[client.field]"
+                            :disabled="skillBatchBusy || skillEditSaving || !!skillSyncBusy[s.name + ':' + client.id]"
+                            @change="toggleSkillSync(s.name, client, $event.target)" />
+                          <span class="sync-label" :class="s[client.field] ? 'sync-on' : 'sync-off'" x-text="client.label"></span>
+                        </label>
+                      </template>
                     </div>
                     <div class="skill-actions">
                       <button class="btn-sm" @click="skillEditTarget===s.name ? closeSkillEditor() : openSkillEditor(s.name)"
@@ -1735,7 +1769,7 @@
             <div class="section-header-row mcp-page-head">
               <div>
                 <h3>MCP 服务</h3>
-                <p class="muted text-sm mcp-page-sub">直接读取 Claude Code 与 Codex 的真实配置；所有修改先预览再写入，停用不会丢配置。</p>
+                <p class="muted text-sm mcp-page-sub">管理 Claude Code、Codex 和 Antigravity 的 MCP 配置。添加和编辑会先显示变更预览。</p>
               </div>
               <div class="mcp-head-actions">
                 <button class="btn-sm" @click="loadMCP(true)" :aria-busy="mcpCLILoading" :disabled="mcpCLILoading" title="额外调用 claude mcp list / codex mcp list，显示插件和 claude.ai 连接器（约 10 秒）">↻ 含插件/连接器</button>
@@ -1746,8 +1780,9 @@
 
             <div class="mcp-filter-bar">
               <div class="skill-filter-tabs">
-                <template x-for="f in [['all','全部'],['claude','Claude'],['codex','Codex'],['drift','有差异'],['off','已停用'],['readonly','只读']]" :key="f[0]">
-                  <button class="skill-filter-tab" :class="mcpFilter===f[0] ? 'active' : ''" @click="mcpFilter=f[0]" x-text="f[1]"></button>
+                <template x-for="f in [['all','全部'], ...skillClients.map(client => [client.id, client.label]), ['drift','有差异'],['off','已停用'],['readonly','只读']]" :key="f[0]">
+                  <button class="skill-filter-tab" :class="mcpFilter===f[0] ? 'active' : ''" :aria-pressed="mcpFilter === f[0]"
+                          @click="mcpFilter=f[0]" x-text="f[1]"></button>
                 </template>
               </div>
               <input type="search" x-model="mcpSearch" placeholder="搜索名称 / 命令 / URL…" class="skill-search-input" />
@@ -1766,7 +1801,7 @@
             <template x-if="(mcpInventory?.legacy || []).length > 0">
               <div class="mcp-legacy">
                 <strong>旧版 Hatch 注册表中有未写入任何客户端的 MCP</strong>
-                <span class="muted text-sm">新版只管理 Claude / Codex 的真实配置。可选择写入，或丢弃。</span>
+                <span class="muted text-sm">选择客户端写入配置，或丢弃旧条目。</span>
                 <template x-for="d in mcpInventory.legacy" :key="d.name">
                   <div class="mcp-legacy-row">
                     <code x-text="d.name"></code>
@@ -1886,7 +1921,7 @@
 
                   <template x-if="mcpAdd.tab === 'paste'">
                     <div class="mcp-add-step">
-                      <p class="muted text-sm">支持：README 里的 JSON 片段（mcpServers / servers）、<code>claude mcp add …</code>、<code>codex mcp add …</code>、Codex TOML、远程 URL、npm 包名、Registry 名称（如 io.github.upstash/context7）、npx / uvx / docker 命令。</p>
+                      <p class="muted text-sm">支持客户端 JSON、Codex TOML、<code>claude</code> / <code>codex</code> / <code>agy mcp add</code> 命令，以及远程 URL、npm 包名、Registry 名称和 npx / uvx / docker 命令。</p>
                       <textarea class="field-textarea mcp-paste" x-model="mcpAdd.pasteText" rows="9" placeholder='{"mcpServers": {"context7": {"command": "npx", "args": ["-y", "@upstash/context7-mcp"]}}}'></textarea>
                       <div class="mcp-add-actions">
                         <button class="btn-primary" @click="parseMCPPaste()" :aria-busy="mcpAdd.parsing" :disabled="mcpAdd.parsing">识别</button>
@@ -1952,7 +1987,7 @@
                         </label>
                         <label class="field-stack">
                           <span>传输</span>
-                          <select class="field-input" x-model="mcpAdd.form.transport" @change="mcpAdd.plan=null">
+                          <select class="field-input" x-model="mcpAdd.form.transport" @change="onMCPTransportChange()">
                             <option value="stdio">stdio（本地进程）</option>
                             <option value="http">HTTP（远程）</option>
                             <option value="sse">SSE（旧版远程，仅 Claude）</option>
@@ -1963,7 +1998,7 @@
                           <input class="field-input" type="number" min="0" x-model.number="mcpAdd.form.startupTimeoutSec" @input="mcpAdd.plan=null" />
                         </label>
                         <label class="field-stack">
-                          <span>工具超时（秒，Codex）</span>
+                          <span>工具超时（秒，Codex / Antigravity）</span>
                           <input class="field-input" type="number" min="0" x-model.number="mcpAdd.form.toolTimeoutSec" @input="mcpAdd.plan=null" />
                         </label>
                       </div>
@@ -2005,7 +2040,8 @@
                       <div class="mcp-targets" x-show="mcpAdd.mode !== 'edit'">
                         <strong>写入位置</strong>
                         <label><input type="checkbox" x-model="mcpAdd.targets['claude:user']" @change="mcpAdd.plan=null" /> Claude Code · 全局（user）</label>
-                        <label :class="['sse','ws'].includes(mcpAdd.form.transport) ? 'muted' : ''"><input type="checkbox" x-model="mcpAdd.targets['codex:user']" :disabled="['sse','ws'].includes(mcpAdd.form.transport)" @change="mcpAdd.plan=null" /> Codex · 全局</label>
+                        <label :class="mcpLegacyTransport ? 'muted' : ''"><input type="checkbox" x-model="mcpAdd.targets['codex:user']" :disabled="mcpLegacyTransport" @change="mcpAdd.plan=null" /> Codex · 全局</label>
+                        <label :class="mcpLegacyTransport ? 'muted' : ''" title="~/.gemini/config/mcp_config.json"><input type="checkbox" x-model="mcpAdd.targets['antigravity:user']" :disabled="mcpLegacyTransport" @change="mcpAdd.plan=null" /> Antigravity · 全局</label>
                         <div class="mcp-target-project">
                           <select class="field-input" x-model="mcpAdd.project" @change="mcpAdd.plan=null">
                             <option value="">（可选）写入某个项目…</option>
@@ -2017,7 +2053,8 @@
                             <div class="mcp-target-scopes">
                               <label><input type="checkbox" x-model="mcpAdd.projectLocal" @change="mcpAdd.plan=null" /> Claude 本地（仅自己）</label>
                               <label><input type="checkbox" x-model="mcpAdd.projectShared" @change="mcpAdd.plan=null" /> Claude .mcp.json（随仓库共享）</label>
-                              <label :class="mcpSelectedProject?.codexTrusted ? '' : 'muted'" :title="mcpSelectedProject?.codexTrusted ? '' : 'Codex 只对 trusted 项目读取 .codex/config.toml'"><input type="checkbox" x-model="mcpAdd.projectCodex" :disabled="!mcpSelectedProject?.codexTrusted" @change="mcpAdd.plan=null" /> Codex 项目配置</label>
+                              <label :class="mcpSelectedProject?.codexTrusted && !mcpLegacyTransport ? '' : 'muted'" :title="mcpSelectedProject?.codexTrusted ? '' : 'Codex 只对 trusted 项目读取 .codex/config.toml'"><input type="checkbox" x-model="mcpAdd.projectCodex" :disabled="!mcpSelectedProject?.codexTrusted || mcpLegacyTransport" @change="mcpAdd.plan=null" /> Codex 项目配置</label>
+                              <label :class="mcpLegacyTransport ? 'muted' : ''" title=".agents/mcp_config.json"><input type="checkbox" x-model="mcpAdd.projectAntigravity" :disabled="mcpLegacyTransport" @change="mcpAdd.plan=null" /> Antigravity · 工作区</label>
                             </div>
                           </template>
                         </div>
@@ -2699,9 +2736,9 @@
             </section>
 
             <!-- Antigravity -->
-            <section class="settings-section ai-usage-card antigravity-card">
+            <section class="settings-section ai-usage-card antigravity-card" id="antigravity-assistant" tabindex="-1" aria-labelledby="antigravity-heading">
               <div class="section-header-row">
-                <h3>⚡ Antigravity</h3>
+                <h3 id="antigravity-heading">🪐 Antigravity</h3>
                 <button class="btn-sm" @click="loadAntigravityStatus(); if (!antigravityConfig) loadAntigravityConfig()"
                         :aria-busy="antigravityStatusLoading || antigravityUsageLoading" :disabled="antigravityStatusLoading || antigravityUsageLoading || assistantCLIInstalling === 'agy'"
                         :aria-label="antigravityStatus?.installed ? '刷新 Antigravity 用量' : '重新检测 Antigravity CLI'"

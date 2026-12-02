@@ -69,7 +69,7 @@ func Parse(text string) (ParseResult, error) {
 		return parseJSON(text)
 	case strings.Contains(text, "[mcp_servers"):
 		return parseTOML(text)
-	case strings.HasPrefix(text, "claude mcp add") || strings.HasPrefix(text, "codex mcp add"):
+	case strings.HasPrefix(text, "claude mcp add") || strings.HasPrefix(text, "codex mcp add") || strings.HasPrefix(text, "agy mcp add "):
 		return parseCLI(text)
 	case !strings.ContainsAny(text, " \n") && (strings.HasPrefix(text, "http://") || strings.HasPrefix(text, "https://")):
 		d := draftFromURL(text)
@@ -86,7 +86,7 @@ func Parse(text string) (ParseResult, error) {
 		spec := Spec{Transport: TransportStdio, Command: args[0], Args: args[1:]}
 		return ParseResult{Format: "command", Drafts: []Draft{withInputs(Draft{Name: nameFromArgs(args), Spec: spec, Origin: "paste"})}}, nil
 	}
-	return ParseResult{}, fmt.Errorf("无法识别：支持 JSON 片段、claude/codex mcp add 命令、TOML、URL、npm 包名、Registry 名称或 npx/uvx/docker 命令")
+	return ParseResult{}, fmt.Errorf("无法识别：支持 JSON 片段、claude/codex/agy mcp add 命令、TOML、URL、npm 包名、Registry 名称或 npx/uvx/docker 命令")
 }
 
 func stripFence(s string) string {
@@ -137,15 +137,16 @@ func parseJSON(text string) (ParseResult, error) {
 		if !ok || !looksLikeSpec(body) {
 			continue
 		}
-		if u, ok := body["serverUrl"].(string); ok && body["url"] == nil {
-			body["url"] = u
-			delete(body, "serverUrl")
-		}
 		spec := SpecFromClaude(body)
+		client := ClientClaude
+		if body["serverUrl"] != nil || body["timeoutSeconds"] != nil || body["disabled"] != nil {
+			spec, _ = specFromAntigravity(body)
+			client = ClientAntigravity
+		}
 		if name == "" {
 			name = nameFromSpec(spec)
 		}
-		res.Drafts = append(res.Drafts, withInputs(Draft{Name: SanitizeKeep(name), Spec: spec, Origin: "paste", SourceClient: ClientClaude}))
+		res.Drafts = append(res.Drafts, withInputs(Draft{Name: SanitizeKeep(name), Spec: spec, Origin: "paste", SourceClient: client}))
 	}
 	if len(res.Drafts) == 0 {
 		return res, fmt.Errorf("没有找到可用的 MCP 条目")
@@ -253,6 +254,15 @@ func parseCLI(text string) (ParseResult, error) {
 	var positional []string
 	for i := 0; i < len(rest); i++ {
 		a := rest[i]
+		// agy CLI options precede the server name. Everything after it
+		// (apart from the separator) is the command/URL and its arguments.
+		if client == "agy" && len(positional) > 0 {
+			if a == "--" {
+				i++
+			}
+			positional = append(positional, rest[i:]...)
+			break
+		}
 		next := func() string {
 			if i+1 < len(rest) {
 				i++
@@ -272,7 +282,7 @@ func parseCLI(text string) (ParseResult, error) {
 			return next()
 		}
 		switch key {
-		case "-t", "--transport":
+		case "-t", "--transport", "--type":
 			spec.Transport = normalizeTransport(val())
 		case "-s", "--scope":
 			d.Scope = val()
@@ -326,9 +336,13 @@ func parseCLI(text string) (ParseResult, error) {
 		spec.Transport, spec.Command, spec.Args = TransportStdio, cmd[0], cmd[1:]
 	}
 	d.Spec = spec.Normalize()
-	if client == "claude" {
+	switch client {
+	case "claude":
 		d.SourceClient = ClientClaude
-	} else {
+	case "agy":
+		d.SourceClient = ClientAntigravity
+		d.Scope = ScopeUser
+	default:
 		d.SourceClient = ClientCodex
 	}
 	return ParseResult{Format: client + "-cli", Drafts: []Draft{withInputs(d)}}, nil

@@ -1,4 +1,4 @@
-// Package mcp shows and edits the MCP servers that Claude Code and Codex
+// Package mcp shows and edits the MCP servers that Claude Code, Codex and Antigravity
 // actually load. The client config files are the only source of truth: Hatch
 // scans them into one inventory, edits single entries in place (keeping keys
 // it does not model), parses pasted snippets / registry metadata into drafts,
@@ -15,9 +15,10 @@ import (
 )
 
 const (
-	ClientClaude  = "claude"
-	ClientCodex   = "codex"
-	ClientDesktop = "desktop" // Claude Desktop: read-only import source
+	ClientClaude      = "claude"
+	ClientCodex       = "codex"
+	ClientAntigravity = "antigravity"
+	ClientDesktop     = "desktop" // Claude Desktop: read-only import source
 
 	ScopeUser      = "user"
 	ScopeLocal     = "local"   // Claude: ~/.claude.json projects[path].mcpServers
@@ -80,6 +81,10 @@ func (l Location) Label() string {
 		return "Codex·" + base
 	case l.Client == ClientCodex && l.Scope == ScopePlugin:
 		return "Codex 插件"
+	case l.Client == ClientAntigravity && l.Scope == ScopeUser:
+		return "Antigravity"
+	case l.Client == ClientAntigravity && l.Scope == ScopeProject:
+		return "Antigravity·" + base
 	case l.Client == ClientDesktop:
 		return "Claude Desktop"
 	}
@@ -93,6 +98,8 @@ func (l Location) Writable() bool {
 		return l.Scope == ScopeUser || ((l.Scope == ScopeLocal || l.Scope == ScopeProject) && l.Project != "")
 	case ClientCodex:
 		return l.Scope == ScopeUser || (l.Scope == ScopeProject && l.Project != "")
+	case ClientAntigravity:
+		return (l.Scope == ScopeUser && l.Project == "") || (l.Scope == ScopeProject && filepath.IsAbs(l.Project))
 	}
 	return false
 }

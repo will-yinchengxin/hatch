@@ -354,7 +354,13 @@ window.hatchApp = function () {
 
     // Skills management
     skills: [],
-    skillsStats: { total: 0, claude: 0, codex: 0, both: 0 },
+    skillsStats: { total: 0, claude: 0, codex: 0, antigravity: 0, both: 0 },
+    skillClients: [
+      { id: 'claude', label: 'Claude', field: 'inClaude', dir: '~/.claude/skills' },
+      { id: 'codex', label: 'Codex', field: 'inCodex', dir: '~/.codex/skills' },
+      { id: 'antigravity', label: 'Antigravity', field: 'inAntigravity', dir: '~/.gemini/config/skills' },
+    ],
+    skillBatchBusy: false,
     skillsLoading: false,
     skillSearch: '',
     skillFilter: 'all',   // 'all' | 'claude' | 'codex'
@@ -375,7 +381,7 @@ window.hatchApp = function () {
     mcpCLILoading: false,
     mcpProbingAll: false,
     mcpSearch: '',
-    mcpFilter: 'all',        // all | claude | codex | drift | off | readonly
+    mcpFilter: 'all',        // all | claude | codex | antigravity | drift | off | readonly
     mcpExpanded: {},         // { name: true }
     mcpBusy: {},             // { "name|locationKey|op": true }
     mcpAdd: null,            // add / edit / copy drawer state
@@ -2199,64 +2205,60 @@ esac
         const skill = this.skills.find(s => s.name === name);
         await SaveSkillContent(name, this.skillEditContent);
         // re-sync to any targets that were already enabled
-        const resynced = [];
-        if (skill?.inClaude) {
-          await SetSkillSync(name, 'claude', true);
-          resynced.push('Claude');
-        }
-        if (skill?.inCodex) {
-          await SetSkillSync(name, 'codex', true);
-          resynced.push('Codex');
+        const resynced = [], failures = [];
+        for (const client of this.skillClients) {
+          if (!skill?.[client.field]) continue;
+          try {
+            await SetSkillSync(name, client.id, true);
+            resynced.push(client.label);
+          } catch (e) {
+            failures.push(`${client.label}（${e}）`);
+          }
         }
         await this.loadSkills();
         this.closeSkillEditor();
         const syncNote = resynced.length ? `，已同步到 ${resynced.join(' / ')}` : '';
-        this.showSuccess(`Skill「${name}」已保存${syncNote}`);
+        if (failures.length) this.showError(`Skill「${name}」已保存${syncNote}，同步失败：${failures.join('、')}`);
+        else this.showSuccess(`Skill「${name}」已保存${syncNote}`);
       } catch (e) { this.showError(`保存 Skill 失败: ${e}`); }
       finally { this.skillEditSaving = false; }
     },
 
     async deleteSkill(name) {
-      if (!(await this.askConfirm(`仅从 Hatch 删除 Skill「${name}」？\nClaude / Codex 中已同步的副本会保留。`))) return;
+      if (!(await this.askConfirm(`仅从 Hatch 主库删除 Skill「${name}」？`))) return;
       try {
-        const skill = this.skills.find(s => s.name === name);
         await DeleteSkill(name);
         if (this.skillEditTarget === name) this.closeSkillEditor();
         await this.loadSkills();
-        const kept = [];
-        if (skill?.inClaude) kept.push('Claude');
-        if (skill?.inCodex) kept.push('Codex');
-        const keepNote = kept.length ? `，${kept.join(' / ')} 保留不变` : '';
-        this.showSuccess(`Skill「${name}」已从 Hatch 删除${keepNote}`);
+        this.showSuccess(`Skill「${name}」已从 Hatch 主库删除`);
       } catch (e) { this.showError(`删除 Skill 失败: ${e}`); }
     },
 
     async deleteSkillEverywhere(name) {
-      if (!(await this.askConfirm(`从 Hatch、Claude、Codex 全部删除 Skill「${name}」？此操作不可撤销。`))) return;
+      const locations = ['Hatch', ...this.skillClients.map(client => client.label)].join('、');
+      if (!(await this.askConfirm(`从 ${locations} 全部删除 Skill「${name}」？此操作不可撤销。`))) return;
       try {
         await DeleteSkillEverywhere(name);
         if (this.skillEditTarget === name) this.closeSkillEditor();
         await this.loadSkills();
-        this.showSuccess(`Skill「${name}」已从 Hatch / Claude / Codex 删除`);
+        this.showSuccess(`Skill「${name}」已从 ${locations} 删除`);
       } catch (e) { this.showError(`删除 Skill 失败: ${e}`); }
     },
 
-    async toggleSkillSync(name, target, enabled) {
-      const key = name + ':' + target;
+    async toggleSkillSync(name, client, input) {
+      const enabled = input.checked;
+      input.checked = !enabled;
+      const key = name + ':' + client.id;
+      if (this.skillBatchBusy || this.skillSyncBusy[key]) return;
       this.skillSyncBusy = { ...this.skillSyncBusy, [key]: true };
       try {
-        await SetSkillSync(name, target, enabled);
-        // Update local state immediately without full reload
+        if (!enabled && !(await this.askConfirm(`从 ${client.label} 移除 Skill「${name}」的同步副本？`,
+          { title: '取消同步', confirmText: '取消同步' }))) return;
+        await SetSkillSync(name, client.id, enabled);
         const idx = this.skills.findIndex(s => s.name === name);
-        if (idx >= 0) {
-          const s = { ...this.skills[idx] };
-          if (target === 'claude') s.inClaude = enabled;
-          else s.inCodex = enabled;
-          this.skills = [...this.skills.slice(0, idx), s, ...this.skills.slice(idx + 1)];
-        }
+        if (idx >= 0) this.skills[idx][client.field] = enabled;
         await GetSkillsStats().then(st => this.skillsStats = st).catch(() => {});
-        const label = target === 'claude' ? 'Claude' : 'Codex';
-        this.showSuccess(enabled ? `「${name}」已同步到 ${label}` : `「${name}」已从 ${label} 移除`);
+        this.showSuccess(enabled ? `「${name}」已同步到 ${client.label}` : `「${name}」已从 ${client.label} 移除`);
       } catch (e) { this.showError(`同步失败: ${e}`); }
       finally {
         const b = { ...this.skillSyncBusy };
@@ -2266,8 +2268,7 @@ esac
     },
 
     async importSkills(source) {
-      const label = source === 'claude' ? 'Claude' : 'Codex';
-      const dir = source === 'claude' ? '~/.claude/skills' : '~/.codex/skills';
+      const { label, dir } = this.skillClients.find(client => client.id === source);
       if (!(await this.askConfirm(
         `把 ${dir} 中 Hatch 还没有的 Skill 复制到 Hatch 主库。\n同名且内容一致的会跳过；内容不同的列为冲突，由你逐个选择，不会自动覆盖。`,
         { title: `从 ${label} 导入 Skills`, confirmText: '导入', danger: false }))) return;
@@ -2292,7 +2293,7 @@ esac
     },
 
     skillSourceLabel(source) {
-      return source === 'claude' ? 'Claude' : 'Codex';
+      return this.skillClients.find(client => client.id === source)?.label || source;
     },
 
     async resolveSkillConflict(conflict, useSource) {
@@ -2430,7 +2431,10 @@ esac
     async probeAllMCP() {
       const targets = [];
       for (const r of this.filteredMCPRows) {
-        for (const e of r.entries) if (!e.readOnly && !e.stale && e.enabled) targets.push([r, e]);
+        for (const e of r.entries) {
+          const clientMatches = !this.skillClients.some(client => client.id === this.mcpFilter) || e.location.client === this.mcpFilter;
+          if (clientMatches && !e.readOnly && !e.stale && e.enabled) targets.push([r, e]);
+        }
       }
       if (!targets.length) { this.showError('没有可测试的已启用 MCP'); return; }
       this.mcpProbingAll = true;
@@ -2446,7 +2450,7 @@ esac
     },
 
     async removeMCPEntry(row, e) {
-      const extra = e.location.scope === 'project' ? '\n这会修改项目内共享的 .mcp.json。' : '';
+      const extra = e.location.scope === 'project' ? '\n这会修改项目内共享的配置文件。' : '';
       if (!(await this.askConfirm(`从 ${e.label} 删除 MCP「${row.name}」？\n文件：${e.file || ''}${extra}`))) return;
       await this.mcpRun(row.name, e.locationKey, 'remove', async () => {
         try {
@@ -2515,8 +2519,8 @@ esac
         registryQuery: '', registryHits: [], registryBusy: false, registryLooked: false,
         drafts: [], draftIdx: 0,
         form: this.blankMCPForm(),
-        targets: { 'claude:user': true, 'codex:user': false },
-        project: '', projectLocal: false, projectShared: false, projectCodex: false,
+        targets: { 'claude:user': this.mcpFilter !== 'antigravity', 'codex:user': false, 'antigravity:user': this.mcpFilter === 'antigravity' },
+        project: '', projectLocal: false, projectShared: false, projectCodex: false, projectAntigravity: false,
         plan: null, previewing: false, applying: false, reveal: {},
       };
     },
@@ -2532,7 +2536,7 @@ esac
     openMCPCopy(row, e) {
       this.openMCPAdd('form');
       this.mcpAdd.form = this.mcpFormFromDraft({ name: row.name, spec: e.spec, sourceClient: e.location.client === 'desktop' ? 'claude' : e.location.client, origin: 'copy:' + e.locationKey });
-      this.mcpAdd.targets = { 'claude:user': false, 'codex:user': false };
+      this.mcpAdd.targets = { 'claude:user': false, 'codex:user': false, 'antigravity:user': false };
       this.mcpAdd.copyFrom = e.label;
     },
 
@@ -2571,7 +2575,11 @@ esac
       this.mcpAdd.drafts = drafts;
       this.selectMCPDraft(0);
       const hint = scope || drafts[0].scope;
-      if (hint === 'user') this.mcpAdd.targets = { 'claude:user': true, 'codex:user': false };
+      if (drafts[0].sourceClient === 'antigravity' && !this.mcpLegacyTransport) {
+        this.mcpAdd.targets = { 'claude:user': false, 'codex:user': false, 'antigravity:user': true };
+      } else if (hint === 'user') {
+        this.mcpAdd.targets = { 'claude:user': true, 'codex:user': false, 'antigravity:user': false };
+      }
     },
 
     selectMCPDraft(i) {
@@ -2579,8 +2587,21 @@ esac
       if (!d) return;
       this.mcpAdd.draftIdx = i;
       this.mcpAdd.form = this.mcpFormFromDraft(d);
-      this.mcpAdd.plan = null;
-      if (d.spec?.transport === 'sse' || d.spec?.transport === 'ws') this.mcpAdd.targets['codex:user'] = false;
+      this.onMCPTransportChange();
+    },
+
+    get mcpLegacyTransport() {
+      return ['sse', 'ws'].includes(this.mcpAdd?.form.transport);
+    },
+
+    onMCPTransportChange() {
+      const a = this.mcpAdd;
+      a.plan = null;
+      if (!this.mcpLegacyTransport) return;
+      a.targets['codex:user'] = false;
+      a.targets['antigravity:user'] = false;
+      a.projectCodex = false;
+      a.projectAntigravity = false;
     },
 
     async parseMCPPaste() {
@@ -2675,10 +2696,12 @@ esac
       const out = [];
       if (a.targets['claude:user']) out.push({ client: 'claude', scope: 'user' });
       if (a.targets['codex:user']) out.push({ client: 'codex', scope: 'user' });
+      if (a.targets['antigravity:user']) out.push({ client: 'antigravity', scope: 'user' });
       if (a.project) {
         if (a.projectLocal) out.push({ client: 'claude', scope: 'local', project: a.project });
         if (a.projectShared) out.push({ client: 'claude', scope: 'project', project: a.project });
         if (a.projectCodex) out.push({ client: 'codex', scope: 'project', project: a.project });
+        if (a.projectAntigravity) out.push({ client: 'antigravity', scope: 'project', project: a.project });
       }
       return out;
     },
@@ -3153,8 +3176,8 @@ esac
       const onTools = this.aiSubTab === 'tools';
       if (onTools || !this.claudeStatus) this.loadClaudeStatus();
       if (onTools || !this.codexStatus) this.loadCodexStatus();
+      if (onTools || this.aiSubTab === 'overview') this.loadAntigravityStatus();
       if (onTools) {
-        this.loadAntigravityStatus();
         if (!this.antigravityConfig) this.loadAntigravityConfig();
       }
       if (!this.skills.length) this.loadSkills();
@@ -3435,6 +3458,26 @@ esac
       }
     },
 
+    get antigravityOverviewUsage() {
+      return ['5h', '7d'].map(label => {
+        let peak = null;
+        for (const group of this.antigravityUsage) {
+          const quota = group.windows?.find(window => window.label === label && window.available);
+          if (quota && (!peak || quota.usedPercent > peak.usedPercent)) peak = { ...quota, group: group.name };
+        }
+        return peak;
+      }).filter(Boolean);
+    },
+
+    openAntigravityAssistant() {
+      this.aiGo('tools');
+      this.$nextTick(() => {
+        const section = document.getElementById('antigravity-assistant');
+        section?.focus({ preventScroll: true });
+        section?.scrollIntoView({ block: 'nearest' });
+      });
+    },
+
     async installAssistantCLI(name) {
       if (this.assistantCLIInstalling) return;
       this.assistantCLIInstalling = name;
@@ -3633,7 +3676,7 @@ esac
       try { await this.loadAIUsageStatuses(); } catch (_) {}
       try { if (!this.aiProviders.length) await this.loadAIProviders(); } catch (_) {}
       try { this.skillsStats = await GetSkillsStats(); } catch (_) {}
-      try { if (!this.mcpInventory) await this.loadMCP(); } catch (_) {}
+      try { await this.loadMCP(); } catch (_) {}
       try { this.hooksStats = await GetHooksStats(); } catch (_) {}
       try { if (!this.docLinks.length) await this.loadDocLinks(); } catch (_) {}
       try { if (!this.aiTraces.length) await this.loadAITraces(); } catch (_) {}
@@ -3646,42 +3689,51 @@ esac
       this.providerTestResult = '';
     },
 
-    async bulkSkillSync(target, enabled) {
-      const list = this.filteredSkills || [];
-      if (!list.length) { this.showError('没有可操作的 Skill'); return; }
-      const label = target === 'claude' ? 'Claude' : 'Codex';
-      const dir = target === 'claude' ? '~/.claude/skills' : '~/.codex/skills';
-      const pending = list.filter(s => (target === 'claude' ? s.inClaude : s.inCodex) !== enabled).length;
-      if (!pending) { this.showSuccess(`当前筛选下的 Skill 已全部同步到 ${label}`); return; }
+    async bulkSkillSync(client) {
+      if (this.skillBatchBusy) return;
+      const pending = this.filteredSkills.filter(s => !s[client.field]);
+      if (!pending.length) { this.showSuccess(`当前筛选下的 Skill 已全部同步到 ${client.label}`); return; }
       if (!(await this.askConfirm(
-        `把当前筛选下 ${pending} 个尚未同步的 Skill 从 Hatch 主库复制到 ${dir}。\n目标目录中的同名文件夹会被 Hatch 版本整体替换。`,
-        { title: `全部同步到 ${label}`, confirmText: '同步', danger: false }))) return;
-      let n = 0;
-      for (const s of list) {
-        const already = target === 'claude' ? s.inClaude : s.inCodex;
-        if (already === enabled) continue;
-        try { await SetSkillSync(s.name, target, enabled); n++; } catch (_) {}
-      }
-      await this.loadSkills();
-      this.showSuccess(enabled ? `已同步 ${n} 个 Skill 到 ${label}` : `已从 ${label} 取消 ${n} 个 Skill`);
+        `把当前筛选下 ${pending.length} 个 Skill 从 Hatch 主库复制到 ${client.dir}。`,
+        { title: `全部同步到 ${client.label}`, confirmText: '同步', danger: false }))) return;
+      await this.applySkillBatch(pending.map(skill => ({ skill, client })), true);
     },
 
     async bulkSkillUnsyncAll() {
-      const list = this.filteredSkills || [];
-      if (!list.length) { this.showError('没有可操作的 Skill'); return; }
-      const nClaude = list.filter(s => s.inClaude).length;
-      const nCodex = list.filter(s => s.inCodex).length;
-      if (!nClaude && !nCodex) { this.showSuccess('当前筛选下没有已同步的 Skill'); return; }
+      if (this.skillBatchBusy) return;
+      const entries = this.skillClients.flatMap(client =>
+        this.filteredSkills.filter(s => s[client.field]).map(skill => ({ skill, client })));
+      if (!entries.length) { this.showSuccess('当前筛选下没有已同步的 Skill'); return; }
+      const counts = this.skillClients.map(client => ({
+        label: client.label, count: entries.filter(entry => entry.client.id === client.id).length,
+      })).filter(item => item.count).map(item => `${item.label} ${item.count} 个`);
       if (!(await this.askConfirm(
-        `从 ~/.claude/skills 删除 ${nClaude} 个、从 ~/.codex/skills 删除 ${nCodex} 个当前筛选下的 Skill 文件夹。\nHatch 主库中的 Skill 保留，之后可以重新同步。`,
+        `移除当前筛选下的同步副本？\n${counts.join('、')}`,
         { title: '全部取消同步', confirmText: '取消同步' }))) return;
-      let n = 0;
-      for (const s of list) {
-        if (s.inClaude) { try { await SetSkillSync(s.name, 'claude', false); n++; } catch (_) {} }
-        if (s.inCodex)  { try { await SetSkillSync(s.name, 'codex',  false); n++; } catch (_) {} }
+      await this.applySkillBatch(entries, false);
+    },
+
+    async applySkillBatch(entries, enabled) {
+      if (this.skillBatchBusy) return;
+      this.skillBatchBusy = true;
+      let succeeded = 0;
+      const failures = [];
+      try {
+        for (const { skill, client } of entries) {
+          try {
+            await SetSkillSync(skill.name, client.id, enabled);
+            succeeded++;
+          } catch (e) {
+            failures.push(`${skill.name} · ${client.label}（${e}）`);
+          }
+        }
+        await this.loadSkills();
+        const summary = enabled ? `已同步 ${succeeded} 项` : `已取消 ${succeeded} 项同步`;
+        if (failures.length) this.showError(`${summary}，${failures.length} 项失败：${failures[0]}`);
+        else this.showSuccess(summary);
+      } finally {
+        this.skillBatchBusy = false;
       }
-      await this.loadSkills();
-      this.showSuccess(`已取消 ${n} 项同步`);
     },
 
     langIcon(lang) {
@@ -4522,8 +4574,8 @@ esac
 
     get filteredSkills() {
       let list = this.skills;
-      if (this.skillFilter === 'claude') list = list.filter(s => s.inClaude);
-      else if (this.skillFilter === 'codex')  list = list.filter(s => s.inCodex);
+      const field = this.skillClients.find(client => client.id === this.skillFilter)?.field;
+      if (field) list = list.filter(s => s[field]);
       const q = (this.skillSearch || '').trim().toLowerCase();
       if (q) list = list.filter(s => s.name.toLowerCase().includes(q));
       return list;
@@ -4556,6 +4608,10 @@ esac
       return (this.mcpInventory?.rows || []).filter(r => r.entries.some(e => e.location.client !== 'desktop')).length;
     },
 
+    mcpClientCount(client) {
+      return (this.mcpInventory?.rows || []).filter(r => r.entries.some(e => e.location.client === client)).length;
+    },
+
     get recentTraceErrors() {
       return (this.aiTraces || []).filter(t => t.error).slice(0, 3);
     },
@@ -4563,8 +4619,7 @@ esac
     get filteredMCPRows() {
       let rows = this.mcpInventory?.rows || [];
       const f = this.mcpFilter;
-      if (f === 'claude') rows = rows.filter(r => r.entries.some(e => e.location.client === 'claude'));
-      else if (f === 'codex') rows = rows.filter(r => r.entries.some(e => e.location.client === 'codex'));
+      if (this.skillClients.some(client => client.id === f)) rows = rows.filter(r => r.entries.some(e => e.location.client === f));
       else if (f === 'drift') rows = rows.filter(r => r.drift);
       else if (f === 'off') rows = rows.filter(r => r.entries.some(e => !e.readOnly && !e.enabled));
       else if (f === 'readonly') rows = rows.filter(r => r.entries.every(e => e.readOnly));
