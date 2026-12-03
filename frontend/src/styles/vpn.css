@@ -658,6 +658,11 @@ select.vpn-input.vpn-input {
   box-shadow: none;
 }
 select.vpn-input.vpn-input { padding-right: 26px; background-position: right 6px center; background-size: 14px; }
+input[type="search"].vpn-input.vpn-input {
+  padding-inline: 32px 10px;
+  background-position: left 10px center;
+  background-size: 14px;
+}
 textarea.vpn-input.vpn-input { height: auto; min-height: 72px; padding: 7px 9px; line-height: 1.5; resize: vertical; }
 .vpn-input.vpn-input:focus { border-color: var(--primary); box-shadow: var(--shadow-glow); }
 .vpn-input::placeholder { color: var(--text-dim); }
@@ -1066,3 +1071,63 @@ select.vpn-target-direct, select.vpn-target-proxy, select.vpn-target-reject { fo
 
 .vpn-dir-row.vpn-backup-directory { margin-bottom: 10px; }
 .vpn-backup-directory-label { font-size: 12px; }
+
+.vpn-copy-address {
+  display: inline-block;
+  width: auto;
+  padding: 0;
+  margin: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+}
+
+.vpn-copy-address:not(:disabled):hover {
+  background: transparent;
+  color: inherit;
+  text-decoration: underline;
+}
+
+.vpn-scroll-target { scroll-margin-top: 70px; }
+
+.vpn-mode-group,
+.vpn-live-tools {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+
+.vpn-mode-group button { width: auto; margin: 0; }
+.vpn-mode-group button.on:disabled { opacity: 1; }
+
+.vpn-live-tools { margin: 0.65rem 0; }
+
+.vpn-live-tools .vpn-input {
+  width: auto;
+  max-width: 100%;
+  margin: 0;
+}
+
+.vpn-live-tools input[type="search"] { flex: 1 1 12rem; }
+.vpn-live-tools label { margin-bottom: 0; }
+.vpn-live-list { display: grid; gap: 0.35rem; }
+
+.vpn-live-row {
+  display: flex;
+  gap: 0.55rem;
+  align-items: center;
+  flex-wrap: wrap;
+  padding: 0.45rem 0;
+  border-bottom: 1px solid var(--border);
+  overflow-wrap: anywhere;
+}
+
+.vpn-live-row > :first-child { flex: 1 1 12rem; }
+.vpn-presets { margin: 0.5rem 0; }
+
+.vpn-hdr-pill.vpn-hdr-pill-warn {
+  background: color-mix(in srgb, var(--yellow) 14%, var(--surface));
+  color: var(--yellow);
+  border-color: currentColor;
+}

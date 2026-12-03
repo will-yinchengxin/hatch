@@ -60,7 +60,10 @@ window.hatchApp = function () {
       this.loadAIProviders();
       if (this.tab === 'ai') { this.loadAIHeroStats(); this.aiGo(this.aiSubTab); }
       if (this.tab === 'memo') this.loadMemoModule();
-      if (this.tab === 'vpn') { this.loadVPNOverview(); if (this.vpnSubTab !== 'overview') this.vpnGo(this.vpnSubTab); }
+      if (this.tab === 'vpn') {
+        if (this.vpnSubTab !== 'overview') this.loadVPNOverview();
+        this.vpnGo(this.vpnSubTab, { initial: true });
+      }
       if (this.tab === 'host') this.openHost();
       this.setupEvents();
       this.setupModuleReload();
@@ -80,12 +83,20 @@ window.hatchApp = function () {
       return this.modules[key] !== false;
     },
 
-    openTab(tab, sub) {
+    async openTab(tab, sub) {
       if (!this.moduleOn(tab)) return;
+      const previous = this.tab;
+      if (previous === 'vpn' && tab !== 'vpn') {
+        if (this.moduleOn('vpn') && !(await this.vpnCanLeave(null))) return;
+        this.stopVPNConnectionPolling();
+      }
       if (this.tab === 'host') this.hostStopSampling();
       this.tab = tab;
       if (tab === 'ai') { this.loadAITraces(); this.loadAIHeroStats(); this.aiGo(sub || this.aiSubTab); }
-      else if (tab === 'vpn') this.loadVPNOverview();
+      else if (tab === 'vpn' && previous !== 'vpn') {
+        if (this.vpnSubTab !== 'overview') this.loadVPNOverview();
+        this.vpnGo(this.vpnSubTab, { initial: true });
+      }
       else if (tab === 'memo') this.loadMemoModule();
       else if (tab === 'host') this.openHost(sub || this.hostSubTab);
     },
@@ -139,7 +150,7 @@ window.hatchApp = function () {
         this.tab = 'ai';
         this.aiSubTab = ai;
       }
-      if (['overview', 'subs', 'rules', 'backup', 'config'].includes(vpn)) {
+      if (['overview', 'subs', 'rules', 'backup', 'config', 'nodes', 'connections'].includes(vpn)) {
         this.tab = 'vpn';
         this.vpnSubTab = vpn;
       }
@@ -265,6 +276,8 @@ window.hatchApp = function () {
         this.refreshVPNStatus();
         if (this.vpnSubTab === 'subs') this.loadVPNSubscriptions();
         else if (this.vpnSubTab === 'rules') this.loadVPNRules();
+        else if (this.vpnSubTab === 'nodes') this.loadVPNNodes();
+        else if (this.vpnSubTab === 'connections') this.pollVPNConnections();
       } else if (this.tab === 'memo') {
         this.loadMemoModule();
       } else if (this.tab === 'host') {

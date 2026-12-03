@@ -1,6 +1,7 @@
 package vpn
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -48,68 +49,101 @@ func (m Manager) unixSocketPath() string {
 
 // queryClashUnixAPI makes a GET request to the Clash core API via Unix socket.
 func (m Manager) queryAPI(path string) ([]byte, error) {
+	return m.requestAPI(http.MethodGet, path, nil, 3*time.Second)
+}
+
+func (m Manager) requestAPI(method, path string, payload map[string]string, timeout time.Duration) ([]byte, error) {
 	socketPath := m.unixSocketPath()
-	client := &http.Client{
-		Timeout: 3 * time.Second,
-		Transport: &http.Transport{
-			DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
-				return (&net.Dialer{}).DialContext(ctx, "unix", socketPath)
-			},
+	transport := &http.Transport{
+		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+			return (&net.Dialer{}).DialContext(ctx, "unix", socketPath)
 		},
 	}
-	resp, err := client.Get("http://localhost" + path)
+	defer transport.CloseIdleConnections()
+	client := &http.Client{Timeout: timeout, Transport: transport, CheckRedirect: func(*http.Request, []*http.Request) error {
+		return http.ErrUseLastResponse
+	}}
+	var body io.Reader
+	if payload != nil {
+		data, err := json.Marshal(payload)
+		if err != nil {
+			return nil, err
+		}
+		body = bytes.NewReader(data)
+	}
+	req, err := http.NewRequest(method, "http://localhost"+path, body)
+	if err != nil {
+		return nil, err
+	}
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	resp, err := client.Do(req)
 	if err != nil {
 		return nil, err
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		var result struct {
+			Message string `json:"message"`
+		}
+		_ = json.NewDecoder(io.LimitReader(resp.Body, 4096)).Decode(&result)
+		return nil, coreAPIError{status: resp.StatusCode, message: result.Message}
+	}
 	return io.ReadAll(resp.Body)
 }
 
-// clashHTTPPort reads the HTTP proxy port from the active Clash profile's YAML.
-// Falls back to 7890 (Clash default).
+type coreAPIError struct {
+	status  int
+	message string
+}
+
+func (e coreAPIError) Error() string {
+	if e.message == "" {
+		return fmt.Sprintf("Mihomo 返回 HTTP %d", e.status)
+	}
+	return fmt.Sprintf("Mihomo 返回 HTTP %d：%s", e.status, e.message)
+}
+
+// httpPort prefers Verge's generated runtime, then settings and subscription.
 func (m Manager) httpPort() int {
 	dir, err := m.DataDir()
 	if err != nil {
 		return 7890
 	}
 
-	// Read port from profiles.yaml → current profile file
-	data, err := os.ReadFile(filepath.Join(dir, "profiles.yaml"))
-	if err != nil {
-		return 7890
+	if port := readProxyPort(filepath.Join(dir, "clash-verge.yaml")); port != 0 {
+		return port
 	}
-	var meta struct {
-		Current string `yaml:"current"`
-		Items   []struct {
-			UID  string `yaml:"uid"`
-			File string `yaml:"file"`
-		} `yaml:"items"`
+	if port := readProxyPort(filepath.Join(dir, "verge.yaml")); port != 0 {
+		return port
 	}
-	if yaml.Unmarshal(data, &meta) != nil {
-		return 7890
-	}
-	for _, item := range meta.Items {
-		if item.UID == meta.Current {
-			profileData, err := os.ReadFile(filepath.Join(dir, "profiles", item.File))
-			if err != nil {
-				break
+
+	if _, profiles, err := m.readProfilesMeta(); err == nil && profiles.Current != "" {
+		item, found := profiles.find(profiles.Current)
+		if found && item.File != "" && safeProfilePath(item.File) {
+			if port := readProxyPort(filepath.Join(dir, "profiles", item.File)); port != 0 {
+				return port
 			}
-			var cfg struct {
-				MixedPort int `yaml:"mixed-port"`
-				Port      int `yaml:"port"`
-			}
-			if yaml.Unmarshal(profileData, &cfg) == nil {
-				if cfg.MixedPort > 0 {
-					return cfg.MixedPort
-				}
-				if cfg.Port > 0 {
-					return cfg.Port
-				}
-			}
-			break
 		}
 	}
 	return 7890
+}
+
+func readProxyPort(path string) int {
+	var cfg struct {
+		VergeMixed int `yaml:"verge_mixed_port"`
+		Mixed      int `yaml:"mixed-port"`
+		HTTP       int `yaml:"port"`
+	}
+	if data, err := os.ReadFile(path); err == nil && yaml.Unmarshal(data, &cfg) == nil {
+		for _, port := range []int{cfg.VergeMixed, cfg.Mixed, cfg.HTTP} {
+			if port > 0 && port <= 65535 {
+				return port
+			}
+		}
+	}
+	return 0
 }
 
 // GetVPNCurrentIP fetches the real exit IP and geolocation via ipinfo.io,

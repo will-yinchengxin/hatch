@@ -124,6 +124,9 @@ func TestGetVPNHealthReportMissingDir(t *testing.T) {
 	if got.Overall != "error" {
 		t.Fatalf("overall = %q, want error: %+v", got.Overall, got)
 	}
+	if len(got.Actions) != 1 || got.Actions[0].Tab != "overview" {
+		t.Fatalf("directory action must target overview: %+v", got.Actions)
+	}
 	if len(got.Checks) == 0 || got.Checks[0].ID != "app-dir" {
 		t.Fatalf("expected app-dir check, got %+v", got.Checks)
 	}
@@ -201,8 +204,8 @@ func TestImportVPNBackupRejectsZipSlip(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(filepath.Dir(clashDir), "escape.txt")); err == nil {
 		t.Fatalf("zip-slip escaped the target directory")
 	}
-	if _, err := os.Stat(filepath.Join(clashDir, "verge.yaml")); err != nil {
-		t.Fatalf("benign file not restored: %v", err)
+	if info, err := os.Stat(filepath.Join(clashDir, "verge.yaml")); err != nil || info.Mode().Perm() != 0o600 {
+		t.Fatalf("benign file not restored with private permissions: %v, %v", info, err)
 	}
 	backups, err := os.ReadDir(backupDir)
 	if err != nil {
@@ -210,5 +213,65 @@ func TestImportVPNBackupRejectsZipSlip(t *testing.T) {
 	}
 	if len(backups) != 1 || !strings.HasPrefix(backups[0].Name(), "clash-verge-pre-restore-") {
 		t.Fatalf("expected one pre-restore backup, got %+v", backups)
+	}
+	listed := a.ListBackups()
+	if len(listed) != 1 || listed[0].Kind != "pre-restore" || listed[0].Size <= 0 || listed[0].ModifiedAt <= 0 {
+		t.Fatalf("invalid backup metadata: %+v", listed)
+	}
+	if info, err := os.Stat(listed[0].Path); err != nil || info.Mode().Perm() != 0o600 {
+		t.Fatalf("expected private ZIP, got %v, %v", info, err)
+	}
+}
+
+func TestHTTPPortPrefersGeneratedConfig(t *testing.T) {
+	dir := t.TempDir()
+	m := Manager{AppDir: dir}
+	write := func(name, data string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(data), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("verge.yaml", "verge_mixed_port: 7897")
+	if port := m.httpPort(); port != 7897 {
+		t.Errorf("verge port = %d, want 7897", port)
+	}
+	write("clash-verge.yaml", "mixed-port: 17890")
+	if port := m.httpPort(); port != 17890 {
+		t.Errorf("runtime port = %d, want 17890", port)
+	}
+}
+
+func TestVPNRestoreRejectsSymlinkParent(t *testing.T) {
+	clashDir := t.TempDir()
+	outside := t.TempDir()
+	if err := os.Symlink(outside, filepath.Join(clashDir, "profiles")); err != nil {
+		t.Fatal(err)
+	}
+	zipPath := filepath.Join(t.TempDir(), "backup.zip")
+	file, err := os.Create(zipPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	zw := zip.NewWriter(file)
+	entry, err := zw.Create("profiles/one.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := entry.Write([]byte("rules: []")); err != nil {
+		t.Fatal(err)
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := file.Close(); err != nil {
+		t.Fatal(err)
+	}
+	m := Manager{AppDir: clashDir, BackupDir: t.TempDir()}
+	if _, err := m.ImportBackup(zipPath); err == nil || !strings.Contains(err.Error(), "profiles/one.yaml") {
+		t.Fatalf("expected an explicit restore error, got %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(outside, "one.yaml")); !os.IsNotExist(err) {
+		t.Fatalf("unexpected destination outside Clash directory: %v", err)
 	}
 }

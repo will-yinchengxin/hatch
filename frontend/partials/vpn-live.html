@@ -1,0 +1,69 @@
+        <div x-show="vpnSubTab === 'nodes'" class="ai-subpage">
+          <section class="settings-section">
+            <div class="section-header-row">
+              <h3>策略组与节点</h3>
+              <button class="btn-edit" @click="loadVPNNodes()" :disabled="vpnNodes.busy">刷新节点</button>
+            </div>
+            <p class="vpn-config-error" x-show="vpnNodes.error" x-text="vpnNodes.error"></p>
+            <p class="muted" x-show="!vpnNodes.busy && !vpnNodes.error && !vpnNodes.groups.length">内核没有可用的策略组。</p>
+            <div class="vpn-live-tools" x-show="vpnNodes.groups.length">
+              <select class="vpn-input" aria-label="策略组" x-model="vpnNodes.group" :disabled="vpnNodes.busy">
+                <template x-for="group in vpnNodes.groups" :key="group.name">
+                  <option :value="group.name" :selected="group.name === vpnNodes.group" x-text="group.name + (group.now ? ' · ' + group.now : '')"></option>
+                </template>
+              </select>
+              <input class="vpn-input" type="search" aria-label="搜索节点" placeholder="搜索节点" x-model="vpnNodes.search">
+              <label><input type="checkbox" x-model="vpnNodes.sort"> 按延迟排序</label>
+              <label><input type="checkbox" x-model="vpnNodes.hideTimeout"> 隐藏超时</label>
+              <button class="btn-edit" @click="updateVPNNode(vpnSelectedGroup())" :disabled="vpnNodes.busy || !vpnSelectedGroup()" :aria-busy="vpnNodes.busy">整组测速</button>
+            </div>
+            <p class="muted" x-show="vpnSelectedGroup() && !vpnVisibleNodes().length">没有符合条件的节点。</p>
+            <div class="vpn-live-list">
+              <template x-for="node in vpnVisibleNodes()" :key="node.name">
+                <div class="vpn-live-row">
+                  <span x-text="node.name"></span>
+                  <span class="vpn-delay" :class="vpnDelayClass(node.delay)" x-text="node.kind === 'builtin' ? '无需测速' : vpnDelayText(node.delay)"></span>
+                  <button class="btn-edit" @click="updateVPNNode(vpnSelectedGroup(), node.name)"
+                    :disabled="vpnNodes.busy || vpnSelectedGroup()?.now === node.name || vpnSelectedGroup()?.type === 'LoadBalance'"
+                    x-text="vpnSelectedGroup()?.now === node.name ? '当前节点' : '切换'"></button>
+                </div>
+              </template>
+            </div>
+          </section>
+        </div>
+
+        <div x-show="vpnSubTab === 'connections'" class="ai-subpage">
+          <section class="settings-section">
+            <div class="section-header-row">
+              <h3>实时连接</h3>
+              <button class="btn-edit" @click="pollVPNConnections()" :disabled="vpnConnections.loading">刷新</button>
+            </div>
+            <div class="vpn-live-tools">
+              <input class="vpn-input" type="search" aria-label="搜索连接" placeholder="域名、进程、规则或代理链" x-model="vpnConnections.search">
+              <select class="vpn-input" aria-label="筛选连接去向" x-model="vpnConnections.route">
+                <option value="">全部去向</option>
+                <option value="direct">直连</option>
+                <option value="proxy">代理</option>
+              </select>
+              <label><input type="checkbox" x-model="vpnConnections.polling" @change="vpnConnections.polling ? pollVPNConnections() : stopVPNConnectionPolling()"> 自动刷新</label>
+              <button class="btn-edit" @click="flushVPNFakeIP()">清空 Fake-IP 缓存</button>
+              <button class="btn-edit btn-danger" @click="closeVPNConnection()" :disabled="vpnConnections.acting || !vpnConnections.rows.length">全部断开</button>
+            </div>
+            <p class="vpn-config-error" x-show="vpnConnections.error" x-text="vpnConnections.error"></p>
+            <p class="muted" x-show="!vpnConnections.loading && !vpnConnections.error && !vpnConnectionRows().length">没有符合条件的连接。</p>
+            <div class="vpn-live-list">
+              <template x-for="connection in vpnConnectionRows()" :key="connection.id">
+                <div class="vpn-live-row">
+                  <div>
+                    <strong x-text="connection.metadata.host || connection.metadata.destinationIP || '未知目标'"></strong>
+                    <div class="muted" x-text="[connection.metadata.host && connection.metadata.destinationIP, connection.metadata.process || connection.metadata.processPath, [connection.rule, connection.rulePayload].filter(Boolean).join(' '), (connection.chains || []).join(' → ')].filter(Boolean).join(' · ')"></div>
+                    <div class="muted" x-text="'↑ ' + vpnLiveBytes(connection.upload) + ' · ↓ ' + vpnLiveBytes(connection.download)"></div>
+                  </div>
+                  <button class="btn-edit" x-show="connection.metadata.host || connection.metadata.destinationIP"
+                    @click="startVPNConnectionRule(connection)">＋ 建规则</button>
+                  <button class="btn-edit btn-danger" @click="closeVPNConnection(connection)" :disabled="vpnConnections.acting || !connection.id">断开</button>
+                </div>
+              </template>
+            </div>
+          </section>
+        </div>

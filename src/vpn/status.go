@@ -13,6 +13,64 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
+type coreProxy struct {
+	Type    string   `json:"type"`
+	Now     string   `json:"now"`
+	All     []string `json:"all"`
+	Alive   *bool    `json:"alive"`
+	History []struct {
+		Delay int `json:"delay"`
+	} `json:"history"`
+}
+
+type coreProxiesResponse struct {
+	Proxies map[string]coreProxy `json:"proxies"`
+}
+
+func (p coreProxy) kind() string {
+	if p.All != nil {
+		return "group"
+	}
+	switch p.Type {
+	case "Selector", "URLTest", "Fallback", "LoadBalance", "Relay":
+		return "group"
+	case "Direct", "Reject", "RejectDrop", "Compatible", "Pass", "DNS":
+		return "builtin"
+	case "":
+		return "unknown"
+	default:
+		return "node"
+	}
+}
+
+// delayOf follows the current selection, bounding the walk for cyclic groups.
+func (r coreProxiesResponse) delayOf(name string) int {
+	for hops := 0; hops < len(r.Proxies); hops++ {
+		p := r.Proxies[name]
+		switch p.kind() {
+		case "group":
+			if p.Now == "" {
+				return 0
+			}
+			name = p.Now
+		case "node":
+			if p.Alive != nil && !*p.Alive {
+				return -1
+			}
+			if n := len(p.History); n > 0 {
+				if delay := p.History[n-1].Delay; delay > 0 {
+					return delay
+				}
+				return -1
+			}
+			return 0
+		default:
+			return 0
+		}
+	}
+	return 0
+}
+
 // ─── Status ──────────────────────────────────────────────────────────────────
 
 // GetVPNStatus reads verge.yaml + profiles.yaml to surface proxy/TUN state and active node.
@@ -66,66 +124,23 @@ func (m Manager) ReadStatus() Status {
 	// Live proxy selections: query Clash core API via Unix socket.
 	// Falls back to profiles.yaml selected[] if API is unavailable.
 	if apiData, err := m.queryAPI("/proxies"); err == nil {
-		var result struct {
-			Proxies map[string]struct {
-				Now     string `json:"now"`
-				Type    string `json:"type"`
-				Alive   *bool  `json:"alive"`
-				History []struct {
-					Delay int `json:"delay"`
-				} `json:"history"`
-			} `json:"proxies"`
-		}
+		var result coreProxiesResponse
 		if json.Unmarshal(apiData, &result) == nil {
-			// Build set of all group names to distinguish nodes from sub-groups
-			groupNames := map[string]bool{}
-			for name, p := range result.Proxies {
-				switch p.Type {
-				case "Selector", "URLTest", "Fallback", "LoadBalance":
-					groupNames[name] = true
-				}
-			}
-
-			// delayOf follows group → selected member until a real node, then
-			// reads its last probe.
-			delayOf := func(name string) int {
-				for i := 0; i < 8; i++ {
-					p, ok := result.Proxies[name]
-					if !ok {
-						return 0
-					}
-					if groupNames[name] && p.Now != "" {
-						name = p.Now
-						continue
-					}
-					if p.Alive != nil && !*p.Alive {
-						return -1
-					}
-					if n := len(p.History); n > 0 {
-						if d := p.History[n-1].Delay; d > 0 {
-							return d
-						}
-						return -1
-					}
-					return 0
-				}
-				return 0
-			}
 			groupType := map[string]string{"Selector": "select", "URLTest": "url-test", "Fallback": "fallback", "LoadBalance": "load-balance"}
 			for name, p := range result.Proxies {
-				if !groupNames[name] || name == "GLOBAL" {
+				if groupType[p.Type] == "" || name == "GLOBAL" {
 					continue
 				}
 				status.ProxyGroups = append(status.ProxyGroups, ProxyGroup{
 					Name:  name,
 					Node:  p.Now,
-					Delay: delayOf(p.Now),
+					Delay: result.delayOf(p.Now),
 					Type:  groupType[p.Type],
 				})
 			}
 			// Sort: real server selections first, then meta (DIRECT/chain), alpha within each tier
 			isRealNode := func(node string) bool {
-				return node != "DIRECT" && node != "REJECT" && !groupNames[node]
+				return result.Proxies[node].kind() == "node"
 			}
 			// Manual (select) groups come first: the first one is "the" current node.
 			sort.Slice(status.ProxyGroups, func(i, j int) bool {
@@ -258,7 +273,10 @@ func (m Manager) TestNodeDelay(name string) (int, error) {
 	q := url.Values{"url": {"https://www.gstatic.com/generate_204"}, "timeout": {"2500"}}
 	data, err := m.queryAPI("/proxies/" + url.PathEscape(name) + "/delay?" + q.Encode())
 	if err != nil {
-		return 0, fmt.Errorf("Clash 内核未连接: %w", err)
+		if coreErr, ok := err.(coreAPIError); ok && coreErr.status == 504 {
+			return -1, nil
+		}
+		return 0, fmt.Errorf("Clash 测速失败: %w", err)
 	}
 	var r struct {
 		Delay   int    `json:"delay"`

@@ -50,6 +50,10 @@ export function CheckScriptHealth(arg1) {
   return window['go']['app']['App']['CheckScriptHealth'](arg1);
 }
 
+export function CheckVPNEndpoints() {
+  return window['go']['app']['App']['CheckVPNEndpoints']();
+}
+
 export function CheckZshrc() {
   return window['go']['app']['App']['CheckZshrc']();
 }
@@ -64,6 +68,10 @@ export function CleanupMemoFiles() {
 
 export function ClearAITraces() {
   return window['go']['app']['App']['ClearAITraces']();
+}
+
+export function CloseVPNConnections(arg1) {
+  return window['go']['app']['App']['CloseVPNConnections'](arg1);
 }
 
 export function CopyMCPEntry(arg1, arg2, arg3) {
@@ -136,6 +144,10 @@ export function ExportBackup(arg1) {
 
 export function ExportVPNBackup() {
   return window['go']['app']['App']['ExportVPNBackup']();
+}
+
+export function FlushVPNFakeIP() {
+  return window['go']['app']['App']['FlushVPNFakeIP']();
 }
 
 export function GetAIProviders() {
@@ -334,6 +346,10 @@ export function GetVPNConfigFile(arg1) {
   return window['go']['app']['App']['GetVPNConfigFile'](arg1);
 }
 
+export function GetVPNConnections() {
+  return window['go']['app']['App']['GetVPNConnections']();
+}
+
 export function GetVPNCurrentIP() {
   return window['go']['app']['App']['GetVPNCurrentIP']();
 }
@@ -346,6 +362,10 @@ export function GetVPNHealthReport() {
   return window['go']['app']['App']['GetVPNHealthReport']();
 }
 
+export function GetVPNLiveGroups() {
+  return window['go']['app']['App']['GetVPNLiveGroups']();
+}
+
 export function GetVPNLocalNetwork() {
   return window['go']['app']['App']['GetVPNLocalNetwork']();
 }
@@ -356,6 +376,10 @@ export function GetVPNProfileContent(arg1) {
 
 export function GetVPNProfiles() {
   return window['go']['app']['App']['GetVPNProfiles']();
+}
+
+export function GetVPNProxyPorts() {
+  return window['go']['app']['App']['GetVPNProxyPorts']();
 }
 
 export function GetVPNRules() {
@@ -442,6 +466,10 @@ export function LookupMCPRegistry(arg1) {
   return window['go']['app']['App']['LookupMCPRegistry'](arg1);
 }
 
+export function LookupVPNDNS(arg1) {
+  return window['go']['app']['App']['LookupVPNDNS'](arg1);
+}
+
 export function LookupVocabWord(arg1) {
   return window['go']['app']['App']['LookupVocabWord'](arg1);
 }
@@ -480,6 +508,14 @@ export function ParseVPNRuleLines(arg1, arg2) {
 
 export function ParseZshrc() {
   return window['go']['app']['App']['ParseZshrc']();
+}
+
+export function PickVPNBackupZip() {
+  return window['go']['app']['App']['PickVPNBackupZip']();
+}
+
+export function PickVPNDirectory() {
+  return window['go']['app']['App']['PickVPNDirectory']();
 }
 
 export function PreviewHostStorageCleanup(arg1, arg2) {
@@ -674,6 +710,10 @@ export function SearchMCPRegistry(arg1) {
   return window['go']['app']['App']['SearchMCPRegistry'](arg1);
 }
 
+export function SelectVPNNode(arg1, arg2) {
+  return window['go']['app']['App']['SelectVPNNode'](arg1, arg2);
+}
+
 export function ServiceAction(arg1, arg2, arg3) {
   return window['go']['app']['App']['ServiceAction'](arg1, arg2, arg3);
 }
@@ -712,6 +752,10 @@ export function SetScriptFavorite(arg1, arg2) {
 
 export function SetSkillSync(arg1, arg2, arg3) {
   return window['go']['app']['App']['SetSkillSync'](arg1, arg2, arg3);
+}
+
+export function SetVPNMode(arg1) {
+  return window['go']['app']['App']['SetVPNMode'](arg1);
 }
 
 export function SpeakVocabWord(arg1) {
@@ -780,6 +824,10 @@ export function TestAIConfig(arg1) {
 
 export function TestHostAlertNotification() {
   return window['go']['app']['App']['TestHostAlertNotification']();
+}
+
+export function TestVPNGroupDelay(arg1) {
+  return window['go']['app']['App']['TestVPNGroupDelay'](arg1);
 }
 
 export function TestVPNNodeDelay(arg1) {

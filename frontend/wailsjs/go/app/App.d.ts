@@ -42,6 +42,8 @@ export function CheckPathHealth():Promise<diagnostics.PathHealth>;
 
 export function CheckScriptHealth(arg1:string):Promise<diagnostics.HealthCheckResult>;
 
+export function CheckVPNEndpoints():Promise<Array<vpn.EndpointCheck>>;
+
 export function CheckZshrc():Promise<app.ZshrcInfo>;
 
 export function CleanupDataDir(arg1:string):Promise<string>;
@@ -49,6 +51,8 @@ export function CleanupDataDir(arg1:string):Promise<string>;
 export function CleanupMemoFiles():Promise<number>;
 
 export function ClearAITraces():Promise<void>;
+
+export function CloseVPNConnections(arg1:string):Promise<void>;
 
 export function CopyMCPEntry(arg1:string,arg2:string,arg3:Array<string>):Promise<void>;
 
@@ -85,6 +89,8 @@ export function DiscardLegacyMCP(arg1:string):Promise<void>;
 export function ExportBackup(arg1:string):Promise<backup.Result>;
 
 export function ExportVPNBackup():Promise<vpn.BackupResult>;
+
+export function FlushVPNFakeIP():Promise<void>;
 
 export function GetAIProviders():Promise<app.AIProvidersResult>;
 
@@ -184,17 +190,23 @@ export function GetVPNBroadbandAddress():Promise<vpn.BroadbandAddress>;
 
 export function GetVPNConfigFile(arg1:string):Promise<vpn.ConfigFile>;
 
+export function GetVPNConnections():Promise<Array<vpn.LiveConnection>>;
+
 export function GetVPNCurrentIP():Promise<vpn.CurrentIP>;
 
 export function GetVPNEnhanceInfo(arg1:string):Promise<vpn.EnhanceInfo>;
 
 export function GetVPNHealthReport():Promise<vpn.HealthReport>;
 
+export function GetVPNLiveGroups():Promise<Array<vpn.LiveGroup>>;
+
 export function GetVPNLocalNetwork():Promise<vpn.LocalNetwork>;
 
 export function GetVPNProfileContent(arg1:string):Promise<string>;
 
 export function GetVPNProfiles():Promise<Array<vpn.Profile>>;
+
+export function GetVPNProxyPorts():Promise<vpn.ProxyPorts>;
 
 export function GetVPNRules():Promise<vpn.RulesState>;
 
@@ -232,11 +244,13 @@ export function ListRuns(arg1:string):Promise<Array<executor.RunRecord>>;
 
 export function ListSchedules():Promise<Array<app.ScheduleInfo>>;
 
-export function ListVPNBackups():Promise<Array<string>>;
+export function ListVPNBackups():Promise<Array<vpn.BackupInfo>>;
 
 export function ListVocabEntries():Promise<Array<memo.VocabEntry>>;
 
 export function LookupMCPRegistry(arg1:string):Promise<Array<mcp.Draft>>;
+
+export function LookupVPNDNS(arg1:string):Promise<vpn.DNSResult>;
 
 export function LookupVocabWord(arg1:string):Promise<memo.LookupResult>;
 
@@ -257,6 +271,10 @@ export function ParseMCPInput(arg1:string):Promise<mcp.ParseResult>;
 export function ParseVPNRuleLines(arg1:string,arg2:string):Promise<Array<vpn.RuleItem>>;
 
 export function ParseZshrc():Promise<Array<zshrc.Entry>>;
+
+export function PickVPNBackupZip():Promise<string>;
+
+export function PickVPNDirectory():Promise<string>;
 
 export function PreviewHostStorageCleanup(arg1:string,arg2:Array<string>):Promise<hostmonitor.StorageCleanupPreview>;
 
@@ -354,6 +372,8 @@ export function ScheduleMemoReminders():Promise<void>;
 
 export function SearchMCPRegistry(arg1:string):Promise<Array<mcp.RegistryHit>>;
 
+export function SelectVPNNode(arg1:string,arg2:string):Promise<void>;
+
 export function ServiceAction(arg1:string,arg2:string,arg3:Array<string>):Promise<void>;
 
 export function SetAntigravityModel(arg1:string,arg2:string):Promise<agent.AntigravityConfig>;
@@ -373,6 +393,8 @@ export function SetMCPEnabled(arg1:string,arg2:string,arg3:boolean):Promise<void
 export function SetScriptFavorite(arg1:string,arg2:boolean):Promise<void>;
 
 export function SetSkillSync(arg1:string,arg2:string,arg3:boolean):Promise<void>;
+
+export function SetVPNMode(arg1:string):Promise<void>;
 
 export function SpeakVocabWord(arg1:string):Promise<void>;
 
@@ -407,6 +429,8 @@ export function SuggestZshrcOrganization(arg1:string):Promise<app.ZshrcOrganizat
 export function TestAIConfig(arg1:config.AIConfig):Promise<string>;
 
 export function TestHostAlertNotification():Promise<void>;
+
+export function TestVPNGroupDelay(arg1:string):Promise<Record<string, number>>;
 
 export function TestVPNNodeDelay(arg1:string):Promise<number>;
 
