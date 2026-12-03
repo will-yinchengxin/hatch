@@ -1,3 +1,5 @@
+import { BrowserOpenURL, GetModelLeaderboards, RefreshModelLeaderboards } from './api.js';
+
 // AI › 模型榜单. Boards come from GetModelLeaderboards (cache, instant) and
 // RefreshModelLeaderboards (network, stale feeds only unless forced). Each board
 // keeps its source ranking; scores are never combined or compared across boards.
@@ -103,7 +105,7 @@ export function leaderboardState() {
       if (this.lbLoading) return;
       this.lbLoading = true; this.lbError = '';
       let snap = null;
-      try { snap = await window.go.app.App.GetModelLeaderboards(); this.lbApply(snap); }
+      try { snap = await GetModelLeaderboards(); this.lbApply(snap); }
       catch (e) { this.lbError = String(e); }
       finally { this.lbLoading = false; }
       // A refresh already running (page reopened mid-flight) is joined, not duplicated.
@@ -112,11 +114,11 @@ export function leaderboardState() {
     async refreshLeaderboards(force) {
       if (this.lbRefreshing) return;
       this.lbRefreshing = true; this.lbError = '';
-      try { this.lbApply(await window.go.app.App.RefreshModelLeaderboards(!!force)); }
+      try { this.lbApply(await RefreshModelLeaderboards(!!force)); }
       catch (e) { this.lbError = String(e); }
       finally { this.lbRefreshing = false; }
     },
-    lbOpen(url) { if (url) window.runtime.BrowserOpenURL(url); },
+    lbOpen(url) { if (url) BrowserOpenURL(url); },
 
     lbDomainBoards(domain) { return this.lbBoards.filter(b => b.domain === domain); },
     lbBoard() {

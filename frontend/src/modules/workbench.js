@@ -1,0 +1,1239 @@
+import {
+  AddDirectory,
+  CheckScriptHealth,
+  CreateScriptFile,
+  DeleteRun,
+  DeleteScriptMeta,
+  GetAllServiceStatuses,
+  GetRunLog,
+  ListRecentRunsSorted,
+  ListRuns,
+  ReadScriptFile,
+  RemoveDirectory,
+  RevealFile,
+  RunScript,
+  SaveExports,
+  SaveScriptMeta,
+  ScanAll,
+  ServiceAction,
+  SetScriptFavorite,
+  SuggestScriptContent,
+  SuggestScriptMeta,
+  TrashScriptFile,
+  UpdateDirectoryExport,
+  WriteScriptFile,
+} from '../api.js';
+
+export function workbenchState() {
+  return {
+    allScripts: [],
+
+    // Workbench (工作台): sidebar sub-page, master list filter, selected script + detail pane
+    wbSubTab: 'scripts',   // scripts | env | dirs | runs
+    wbQuery: '',
+    wbFilter: 'all',       // all | fav | service | scheduled
+    wbSelected: null,      // script path
+    wbPane: 'run',         // run | code | config | history
+    wbArgValues: {},       // path → { argIndex: value } for declared @hatch.arg fields
+    wbCode: { path: '', content: '', original: '', loading: false, saving: false, blocked: '', size: 0 },
+    wbHealth: { path: '', result: null, loading: false },   // @hatch.requires / health URL check for the selected script   // blocked: '' | 'binary' | 'large'
+    wbAI: { instruction: '', busy: false, result: null, diff: [], stats: { add: 0, del: 0 } },
+    wbFormSnapshot: '',
+    wbRecentRuns: [],
+    wbRunsFailedOnly: false,
+    // Global env editor (rows mirror cfg.exports plus UI-only fields)
+    envRows: [],
+    envDirty: false,
+    envQuery: '',
+    envReveal: {},
+    envImportOpen: false,
+    envImportText: '',
+    // New script dialog + ⌘K palette
+    newScript: { open: false, dir: '', filename: '', mode: 'template', template: 'zsh', instruction: '', content: '', busy: false, saving: false },
+    palette: { open: false, query: '', index: 0 },
+
+    statuses: {},
+    runningSet: {},
+    scriptArgs: {},
+    scriptLogs: {},
+    scriptExitCodes: {},   // path → exit code (number)
+
+    aiBusyScript: null,
+    zshrcInfo: null,
+    newDir: { path: '' },
+    savingExports: false,
+
+    inlineExportDir: null,
+    inlineExportName: '',
+
+    // Script config form (workbench 配置 pane)
+    editForm: {},
+    editSaving: false,
+
+    // v1.1: run history
+    historyTarget: null,
+    historyRecords: [],
+    historyLoading: false,
+    historyOpenId: null,
+    historyLogText: '',
+
+    // ── Computed ───────────────────────────────────────────────────────
+    get scriptDirs() {
+      return (this.cfg.directories || []).filter(d => d.isScriptDir);
+    },
+
+    get dirScriptCount() {
+      const counts = {};
+      for (const s of this.allScripts) {
+        const dir = this.cfg.directories?.find(d =>
+          s.path.startsWith(d.path + '/') || s.path.startsWith(d.path + '\\')
+        );
+        if (dir) counts[dir.path] = (counts[dir.path] || 0) + 1;
+      }
+      return counts;
+    },
+
+    // ── Workbench (工作台) ─────────────────────────────────────────────
+    get wbFilterOptions() {
+      const all = this.allScripts;
+      return [
+        { id: 'all', label: '全部', count: 0 },
+        { id: 'fav', label: '★ 收藏', count: all.filter(s => s.favorite).length },
+        { id: 'service', label: '服务', count: all.filter(s => s.type === 'service').length },
+        { id: 'scheduled', label: '定时', count: all.filter(s => s.schedule).length },
+      ].filter(f => f.id === 'all' || f.count > 0);
+    },
+
+    // Scripts matching the search + filter, ranked by fuzzy score when searching.
+    get wbVisibleScripts() {
+      const q = this.wbQuery.trim();
+      let list = this.allScripts.filter(s =>
+        this.wbFilter === 'fav' ? s.favorite :
+        this.wbFilter === 'service' ? s.type === 'service' :
+        this.wbFilter === 'scheduled' ? !!s.schedule : true);
+      if (!q) return list;
+      return list
+        .map(s => ({ s, score: this.fuzzyScore(q, this.wbSearchText(s)) }))
+        .filter(x => x.score > 0)
+        .sort((a, b) => b.score - a.score)
+        .map(x => x.s);
+    },
+
+    // List groups: 收藏 first, then one group per script directory.
+    // While searching, a single ranked "结果" group keeps the best match on top.
+    get wbGroups() {
+      const list = this.wbVisibleScripts;
+      if (this.wbQuery.trim()) return list.length ? [{ key: 'q', label: '搜索结果', items: list }] : [];
+      const byName = (a, b) => (a.name || '').localeCompare(b.name || '', 'zh');
+      const groups = [];
+      const favs = this.wbFilter === 'fav' ? [] : list.filter(s => s.favorite).sort(byName);
+      if (favs.length) groups.push({ key: 'fav', label: '★ 收藏', items: favs });
+      for (const d of this.scriptDirs) {
+        const items = list.filter(s => this.wbDirOf(s.path) === d.path).sort(byName);
+        if (items.length) groups.push({ key: d.path, label: d.exportName ? '$' + d.exportName : this.baseName(d.path), items });
+      }
+      return groups;
+    },
+
+    get wbCurrent() {
+      return this.wbSelected ? this.allScripts.find(s => s.path === this.wbSelected) || null : null;
+    },
+
+    get wbRunningCount() {
+      const svc = this.allScripts.filter(s => s.type === 'service' && this.statuses[s.path] === 'running').length;
+      return svc + Object.keys(this.runningSet).length;
+    },
+
+    get wbCodeDirty() {
+      return !!this.wbCode.path && this.wbCode.content !== this.wbCode.original;
+    },
+
+    get wbFormDirty() {
+      return !!this.wbFormSnapshot && JSON.stringify(this.editForm) !== this.wbFormSnapshot;
+    },
+
+    get wbScriptEnvList() {
+      return this.allScripts.filter(s => Object.keys(s.env || {}).length > 0);
+    },
+
+    get envHasIssues() {
+      return this.envRows.some(e => this.envIssue(e));
+    },
+
+    get envImportPreview() {
+      return this.parseDotenv(this.envImportText);
+    },
+
+    // ⌘K items: scripts, their presets, and a few navigation actions.
+    get paletteItems() {
+      const q = this.palette.query.trim();
+      const items = [];
+      for (const s of this.allScripts) {
+        items.push({ key: 's:' + s.path, kind: 'script', script: s, icon: s.favorite ? '★' : this.langIcon(s.language),
+          title: s.name, sub: s.desc || this.wbDisplayPath(s), hint: s.type === 'service' ? '服务' : '运行',
+          text: this.wbSearchText(s), boost: s.favorite ? 2 : 0 });
+        for (const p of this.normalizedPresets(s)) {
+          items.push({ key: 'p:' + s.path + ':' + p.name, kind: 'preset', script: s, preset: p, icon: '🔖',
+            title: s.name + ' › ' + p.name, sub: p.args, hint: '运行预设', text: s.name + ' ' + p.name + ' ' + p.args, boost: 0 });
+        }
+      }
+      items.push({ key: 'a:new', kind: 'action', action: 'new', icon: '＋', title: '新建脚本', sub: '从模板或 AI 草稿创建', hint: '', text: '新建脚本 new script create', boost: -1 });
+      items.push({ key: 'a:env', kind: 'action', action: 'env', icon: '🔑', title: '环境变量', sub: '编辑 ~/.zshrc 中的 Hatch 变量', hint: '', text: '环境变量 env export path', boost: -1 });
+      if (!q) {
+        const recent = new Map(this.wbRecentRuns.map((r, i) => [r.script, i]));
+        return items.filter(it => it.kind !== 'preset')
+          .sort((a, b) => (b.boost - a.boost) || ((recent.get(a.script?.path) ?? 999) - (recent.get(b.script?.path) ?? 999)))
+          .slice(0, 50);
+      }
+      return items
+        .map(it => { const m = this.fuzzyScore(q, it.text); return { it, score: m && m + (it.boost > 0 ? 1 : 0) }; })  // boost ranks matches, never adds non-matches
+        .filter(x => x.score > 0)
+        .sort((a, b) => b.score - a.score)
+        .slice(0, 50)
+        .map(x => x.it);
+    },
+
+    scriptTemplates: [
+      { id: 'zsh', label: 'zsh 脚本', hint: '日常自动化，带参数与错误处理', ext: '.sh', body:
+`#!/bin/zsh
+# @hatch.name: {{name}}
+# @hatch.desc: 一句话说明这个脚本做什么
+# @hatch.arg: 目标 | | | required
+set -euo pipefail
+
+target="\${1:?用法: {{file}} <目标>}"
+echo "处理: $target"
+` },
+      { id: 'python', label: 'Python 脚本', hint: 'argparse 参数，适合数据处理', ext: '.py', body:
+`#!/usr/bin/env python3
+# @hatch.name: {{name}}
+# @hatch.desc: 一句话说明这个脚本做什么
+# @hatch.arg: 输入文件 | | | required
+# @hatch.arg: 输出目录 | --out | . | optional
+import argparse
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("input")
+    parser.add_argument("--out", default=".")
+    args = parser.parse_args()
+    print(f"input={args.input} out={args.out}")
+
+
+if __name__ == "__main__":
+    main()
+` },
+      { id: 'node', label: 'Node 脚本', hint: '调用 HTTP API、处理 JSON', ext: '.js', body:
+`#!/usr/bin/env node
+// @hatch.name: {{name}}
+// @hatch.desc: 一句话说明这个脚本做什么
+// @hatch.arg: URL | | https://example.com | optional
+const url = process.argv[2] || 'https://example.com';
+
+const res = await fetch(url);
+console.log(res.status, (await res.text()).slice(0, 200));
+` },
+      { id: 'service', label: '常驻服务', hint: 'start / stop / status，Hatch 管理进程', ext: '.sh', body:
+`#!/bin/zsh
+# @hatch.name: {{name}}
+# @hatch.desc: 启停一个后台进程
+# @hatch.type: service
+# @hatch.commands: start, stop, restart, status
+case "\${1:-}" in
+  start)   exec python3 -m http.server 8000 ;;
+  stop)    echo "Hatch 会向进程组发送 SIGTERM" ;;
+  restart) "$0" stop; exec "$0" start ;;
+  status)  echo "running" ;;
+  *)       echo "用法: $0 {start|stop|restart|status}"; exit 2 ;;
+esac
+` },
+    ],
+
+    get totalScriptCount() {
+      return this.allScripts.length;
+    },
+
+    get serviceScriptCount() {
+      return this.allScripts.filter(s => s.type === 'service').length;
+    },
+
+    get oneshotScriptCount() {
+      return this.allScripts.filter(s => s.type === 'oneshot').length;
+    },
+
+    get exportCount() {
+      return (this.cfg.exports || []).filter(e => e.name).length;
+    },
+
+    get directoryCount() {
+      return (this.cfg.directories || []).length;
+    },
+
+    async scanAll() {
+      this.loading = true;
+      try {
+        this.allScripts = await ScanAll() || [];
+        this.wbEnsureSelection();
+        await this.refreshStatuses();
+      } catch (e) { this.showError(`扫描失败: ${e}`);   }
+      finally { this.loading = false; }
+    },
+
+    // ── Workbench: navigation + selection ─────────────────────────────
+    wbGo(sub) {
+      this.wbSubTab = sub;
+      if (sub === 'env') { if (!this.envDirty) this.envLoad(); }
+      else if (sub === 'runs') this.loadRecentRuns();
+    },
+
+    wbDirOf(path) {
+      const d = this.scriptDirs.find(d => path.startsWith(d.path + '/'));
+      return d ? d.path : '';
+    },
+
+    wbSearchText(s) {
+      return [s.name, this.baseName(s.path), s.desc, (s.tags || []).join(' '), s.language].filter(Boolean).join(' ');
+    },
+
+    // Subsequence match; contiguous runs and word starts score higher. 0 = no match.
+    fuzzyScore(query, text) {
+      const q = query.toLowerCase().replace(/\s+/g, '');
+      const t = String(text || '').toLowerCase();
+      if (!q) return 1;
+      const direct = t.indexOf(q);
+      if (direct >= 0) return 100 - Math.min(direct, 50) + q.length;
+      let score = 0, ti = 0, run = 0;
+      for (const ch of q) {
+        const found = t.indexOf(ch, ti);
+        if (found < 0) return 0;
+        run = found === ti ? run + 1 : 1;
+        score += run + (found === 0 || /[\s\-_./]/.test(t[found - 1]) ? 2 : 0);
+        ti = found + 1;
+      }
+      return score;
+    },
+
+    async wbSelect(script, pane) {
+      if (!script) return;
+      if (this.wbSelected !== script.path) {
+        if ((this.wbCodeDirty || this.wbFormDirty) &&
+            !(await this.askConfirm('当前脚本有未保存的修改，切换后会丢失。', { title: '放弃修改？', confirmText: '放弃修改' }))) return;
+        this.wbSelected = script.path;
+        this.wbCode = { path: '', content: '', original: '', loading: false, saving: false };
+        this.wbAIDiscard();
+        this.wbAI.instruction = '';
+        this.wbFormSnapshot = '';
+        this.$nextTick(() => document.querySelector('.wb-item.active')?.scrollIntoView({ block: 'nearest' }));
+      }
+      this.wbOpenPane(pane || this.wbPane);
+    },
+
+    // Only scripts that declare dependencies or a health URL are checked.
+    async wbCheckHealth(s, force = false) {
+      if (!s || !((s.requires || []).length || s.healthUrl)) { this.wbHealth = { path: s?.path || '', result: null, loading: false }; return; }
+      if (!force && this.wbHealth.path === s.path && this.wbHealth.result) return;
+      this.wbHealth = { path: s.path, result: null, loading: true };
+      try {
+        const result = await CheckScriptHealth(s.path);
+        if (this.wbHealth.path === s.path) this.wbHealth = { path: s.path, result, loading: false };
+      } catch (_) {
+        if (this.wbHealth.path === s.path) this.wbHealth.loading = false;
+      }
+    },
+
+    wbMoveSelection(delta) {
+      const flat = this.wbGroups.flatMap(g => g.items);
+      if (!flat.length) return;
+      const i = flat.findIndex(s => s.path === this.wbSelected);
+      const next = flat[Math.max(0, Math.min(flat.length - 1, i + delta))] || flat[0];
+      this.wbSelect(next);
+      this.$nextTick(() => document.querySelector('.wb-item.active')?.scrollIntoView({ block: 'nearest' }));
+    },
+
+    wbOpenPane(pane) {
+      this.wbPane = pane;
+      const s = this.wbCurrent;
+      if (!s) return;
+      if (pane === 'code' && this.wbCode.path !== s.path) this.wbLoadCode(s);
+      if (pane === 'config' && !this.wbFormSnapshot) this.wbLoadForm(s);
+      if (pane === 'history') this.openHistory(s);
+    },
+
+    wbEnsureSelection() {
+      if (this.wbCurrent || !this.allScripts.length) return;
+      const recent = this.wbRecentRuns.find(r => this.allScripts.some(s => s.path === r.script));
+      const first = this.wbGroups[0]?.items[0];
+      this.wbSelected = recent ? recent.script : first?.path || null;
+    },
+
+    wbStatusClass(s) {
+      if (this.runningSet[s.path] || this.statuses[s.path] === 'running') return 'is-running';
+      const code = this.scriptExitCodes[s.path] ?? this.wbLastRun(s.path)?.exitCode;
+      if (code === undefined) return '';
+      return code === 0 ? 'is-ok' : 'is-err';
+    },
+
+    wbLastRun(path) {
+      return this.wbRecentRuns.find(r => r.script === path);
+    },
+
+    wbScriptName(path) {
+      return this.allScripts.find(s => s.path === path)?.name || this.baseName(path);
+    },
+
+    wbOpenRun(r) {
+      const s = this.allScripts.find(x => x.path === r.script);
+      if (!s) { this.showError('脚本已不在扫描目录中'); return; }
+      this.wbGo('scripts');
+      this.wbSelect(s, 'history');
+    },
+
+    async loadRecentRuns() {
+      try { this.wbRecentRuns = await ListRecentRunsSorted(80) || []; } catch (_) {}
+    },
+
+    wbDisplayPath(s) {
+      const dir = this.scriptDirs.find(d => s.path.startsWith(d.path + '/'));
+      return dir?.exportName ? '$' + dir.exportName + s.path.slice(dir.path.length) : s.path.replace(/^\/Users\/[^/]+/, '~');
+    },
+
+    // Command the user can paste into a terminal. Uses the directory's PATH
+    // variable when it has one so the line keeps working if the folder moves.
+    wbShellCommand(s, withArgs = false) {
+      const dir = this.scriptDirs.find(d => s.path.startsWith(d.path + '/'));
+      const cmd = dir?.exportName ? `"$${dir.exportName}/${this.baseName(s.path)}"` : this.shellArg(s.path);
+      if (!withArgs && !this.wbHasArgs(s)) return cmd;
+      const args = this.wbArgs(s, { lenient: true }).args.map(a => this.shellArg(a));
+      return [cmd, ...args].join(' ');
+    },
+
+    wbHasArgs(s) {
+      return (s.args || []).length > 0 || !!(this.scriptArgs[s.path] || '').trim();
+    },
+
+    shellArg(v) {
+      return /^[A-Za-z0-9_\-+=.,/:@%]+$/.test(v) ? v : this.shellSingleQuote(v);
+    },
+
+    revealFile(path) {
+      RevealFile(path).catch(e => this.showError(`打开 Finder 失败: ${e}`));
+    },
+
+    async toggleFavorite(s) {
+      const next = !s.favorite;
+      try {
+        await SetScriptFavorite(s.path, next);
+        s.favorite = next;
+        this.allScripts = [...this.allScripts];
+      } catch (e) { this.showError(`收藏失败: ${e}`); }
+    },
+
+    async trashScript(s) {
+      if (!(await this.askConfirm(`把「${this.baseName(s.path)}」移到废纸篓？\n可以在 Finder 的废纸篓中恢复，Hatch 中的配置会一并清除。`, { title: '删除脚本', confirmText: '移到废纸篓' }))) return;
+      try {
+        await TrashScriptFile(s.path);
+        this.wbSelected = null;
+        this.wbFormSnapshot = '';
+        this.wbCode = { path: '', content: '', original: '', loading: false, saving: false };
+        await this.scanAll();
+        this.showSuccess('已移到废纸篓');
+      } catch (e) { this.showError(`删除失败: ${e}`); }
+    },
+
+    // ── Workbench: run ────────────────────────────────────────────────
+    wbArgValue(path, i) {
+      const v = this.wbArgValues[path]?.[i];
+      return v === undefined ? '' : v;
+    },
+
+    wbSetArgValue(path, i, value) {
+      this.wbArgValues = { ...this.wbArgValues, [path]: { ...(this.wbArgValues[path] || {}), [i]: value } };
+    },
+
+    // Build argv from declared fields (flag + value, or positional) or the free-text box.
+    // An empty field is omitted so the script applies its own default (the
+    // declared default is only a placeholder; argv is not shell-expanded).
+    // Positional args stop at the first empty one to keep later ones in place.
+    wbArgs(s, { lenient = false } = {}) {
+      const defs = s.args || [];
+      if (!defs.length) return { args: this.splitArgs(this.scriptArgs[s.path] || ''), missing: [] };
+      const args = [], missing = [];
+      let positionalGap = false;
+      defs.forEach((d, i) => {
+        const v = this.wbArgValue(s.path, i).trim() ? this.wbArgValue(s.path, i) : '';
+        if (!v) {
+          if (d.required) { missing.push(d.name); if (lenient) args.push(`<${d.name}>`); }
+          if (!d.flag) positionalGap = true;
+          return;
+        }
+        if (d.flag) args.push(d.flag, v);
+        else if (!positionalGap) args.push(v);
+      });
+      return { args, missing };
+    },
+
+    async wbRun(s, argsOverride = null) {
+      if (!s || this.runningSet[s.path]) return;
+      let args = argsOverride;
+      if (!args) {
+        const built = this.wbArgs(s);
+        if (built.missing.length) { this.showError(`请填写必填参数：${built.missing.join('、')}`); return; }
+        args = built.args;
+      }
+      const id = s.path;
+      this.runningSet = { ...this.runningSet, [id]: true };
+      this.scriptLogs[id] = [];
+      const codes = { ...this.scriptExitCodes };
+      delete codes[id];
+      this.scriptExitCodes = codes;
+      try {
+        await RunScript(id, s.path, args);
+      } catch (e) {
+        this.showError(`运行失败: ${e}`);
+        const next = { ...this.runningSet };
+        delete next[id];
+        this.runningSet = next;
+      }
+    },
+
+    wbRunPreset(s, p) {
+      const action = this.presetAction(p);
+      if (s.type === 'service' && action) {
+        this.serviceAction(s, action, this.splitArgs(p.args).slice(1));
+        return;
+      }
+      this.wbPane = 'run';
+      this.wbRun(s, this.splitArgs(p.args));
+    },
+
+    wbServiceCommands(s) {
+      const cmds = (s.commands || []).length ? s.commands : ['start', 'stop', 'restart'];
+      return cmds;
+    },
+
+    wbRelTime(t) {
+      const ms = typeof t === 'number' ? t : Date.parse(t);
+      if (!ms) return '';
+      const diff = (Date.now() - ms) / 1000;
+      if (diff < 60) return '刚刚';
+      if (diff < 3600) return Math.floor(diff / 60) + ' 分钟前';
+      if (diff < 86400) return Math.floor(diff / 3600) + ' 小时前';
+      if (diff < 86400 * 7) return Math.floor(diff / 86400) + ' 天前';
+      return new Date(ms).toLocaleDateString();
+    },
+
+    wbDuration(ms) {
+      if (ms == null) return '';
+      if (ms < 1000) return ms + 'ms';
+      if (ms < 60000) return (ms / 1000).toFixed(1) + 's';
+      return Math.floor(ms / 60000) + 'm' + Math.round((ms % 60000) / 1000) + 's';
+    },
+
+    // ── Workbench: code editor + AI diff ──────────────────────────────
+    async wbLoadCode(s) {
+      this.wbCode = { path: s.path, content: '', original: '', loading: true, saving: false, blocked: '', size: 0 };
+      try {
+        const f = await ReadScriptFile(s.path);
+        const blocked = f.binary ? 'binary' : f.truncated ? 'large' : '';
+        const text = f.content || '';
+        if (this.wbCode.path === s.path) this.wbCode = { ...this.wbCode, content: text, original: text, loading: false, blocked, size: f.size };
+      } catch (e) {
+        this.wbCode.loading = false;
+        this.showError(`读取文件失败: ${e}`);
+      }
+    },
+
+    async wbSaveCode() {
+      if (!this.wbCodeDirty || this.wbCode.saving) return;
+      this.wbCode.saving = true;
+      try {
+        await WriteScriptFile(this.wbCode.path, this.wbCode.content);
+        this.wbCode.original = this.wbCode.content;
+        await this.scanAll();
+        this.showSuccess('脚本已保存');
+      } catch (e) {
+        this.showError(`保存失败: ${e}`);
+      } finally {
+        this.wbCode.saving = false;
+      }
+    },
+
+    async wbRevertCode() {
+      if (!(await this.askConfirm('撤销编辑器中所有未保存的修改？', { title: '还原', confirmText: '还原' }))) return;
+      this.wbCode.content = this.wbCode.original;
+    },
+
+    wbInsertTab(e) {
+      const el = e.target;
+      const { selectionStart: a, selectionEnd: b, value } = el;
+      el.value = value.slice(0, a) + '  ' + value.slice(b);
+      el.selectionStart = el.selectionEnd = a + 2;
+      el.dispatchEvent(new Event('input'));
+    },
+
+    async wbAIGenerate() {
+      const s = this.wbCurrent;
+      if (!s || !this.wbAI.instruction.trim()) return;
+      if (!this.aiReady) { this.showError('请先在 ✦ AI → 连接 中配置并启用 AI'); return; }
+      if (this.wbCode.path !== s.path) await this.wbLoadCode(s);
+      if (this.wbCode.blocked) { this.showError(this.wbCode.blocked === 'binary' ? '二进制文件无法用 AI 修改' : '文件过大，无法用 AI 修改'); return; }
+      this.wbAI.busy = true;
+      try {
+        const result = await SuggestScriptContent(s.path, this.wbCode.content, this.wbAI.instruction);
+        const diff = this.lineDiff(this.wbCode.content, result);
+        this.wbAI = {
+          ...this.wbAI, result,
+          diff: this.compactDiff(diff),
+          stats: { add: diff.filter(d => d.type === 'add').length, del: diff.filter(d => d.type === 'del').length },
+        };
+      } catch (e) {
+        this.showError(`AI 生成失败: ${e}`);
+      } finally {
+        this.wbAI.busy = false;
+      }
+    },
+
+    wbAIAccept() {
+      if (this.wbAI.result === null) return;
+      this.wbCode.content = this.wbAI.result;
+      this.wbAI = { ...this.wbAI, result: null, diff: [], instruction: '' };
+      this.showSuccess('已放入编辑器，确认后点「保存」写入文件');
+    },
+
+    wbAIDiscard() {
+      this.wbAI = { ...this.wbAI, result: null, diff: [], stats: { add: 0, del: 0 } };
+    },
+
+    // Line-level LCS diff → [{type: same|add|del, text}]
+    lineDiff(a, b) {
+      const x = String(a || '').split('\n'), y = String(b || '').split('\n');
+      const n = x.length, m = y.length;
+      if (n * m > 4_000_000) return [...x.map(t => ({ type: 'del', text: t })), ...y.map(t => ({ type: 'add', text: t }))];
+      const dp = Array.from({ length: n + 1 }, () => new Uint16Array(m + 1));
+      for (let i = n - 1; i >= 0; i--)
+        for (let j = m - 1; j >= 0; j--)
+          dp[i][j] = x[i] === y[j] ? dp[i + 1][j + 1] + 1 : Math.max(dp[i + 1][j], dp[i][j + 1]);
+      const out = [];
+      let i = 0, j = 0;
+      while (i < n && j < m) {
+        if (x[i] === y[j]) { out.push({ type: 'same', text: x[i] }); i++; j++; }
+        else if (dp[i + 1][j] >= dp[i][j + 1]) out.push({ type: 'del', text: x[i++] });
+        else out.push({ type: 'add', text: y[j++] });
+      }
+      while (i < n) out.push({ type: 'del', text: x[i++] });
+      while (j < m) out.push({ type: 'add', text: y[j++] });
+      return out;
+    },
+
+    // Keep 2 lines of context around changes; fold the rest into "… N 行未改动".
+    compactDiff(diff, ctx = 2) {
+      const keep = diff.map(() => false);
+      diff.forEach((d, i) => {
+        if (d.type === 'same') return;
+        for (let k = Math.max(0, i - ctx); k <= Math.min(diff.length - 1, i + ctx); k++) keep[k] = true;
+      });
+      const out = [];
+      let skipped = 0;
+      diff.forEach((d, i) => {
+        if (keep[i]) {
+          if (skipped) out.push({ type: 'gap', text: `… ${skipped} 行未改动` });
+          skipped = 0;
+          out.push(d);
+        } else skipped++;
+      });
+      if (skipped) out.push({ type: 'gap', text: `… ${skipped} 行未改动` });
+      return out;
+    },
+
+    // ── Workbench: config form ────────────────────────────────────────
+    wbLoadForm(s) {
+      const defs = (s.args || []).map(a => ({ name: a.name || '', flag: a.flag || '', default: a.default || '', required: !!a.required }));
+      this.editForm = {
+        name: s.name || '',
+        desc: s.desc || '',
+        type: s.type || 'oneshot',
+        commandsRaw: (s.commands || []).join(', '),
+        pidFile: s.pidFile || '',
+        tagsRaw: (s.tags || []).join(', '),
+        argMode: defs.length ? 'fields' : (Array.isArray(s.args) ? 'none' : 'free'),
+        argDefs: defs,
+        presets: this.normalizedPresets(s),
+        envPairs: Object.entries(s.env || {}).map(([key, value]) => ({ key, value })),
+        notifyOnDone: !!s.notifyOnDone,
+        schedule: s.schedule || '',
+        requiresRaw: (s.requires || []).join(', '),
+        healthUrl: s.healthUrl || '',
+        preScriptsRaw: (s.preScripts || []).join('\n'),
+      };
+      this.wbFormSnapshot = JSON.stringify(this.editForm);
+    },
+
+    async wbSaveConfig() {
+      const s = this.wbCurrent;
+      if (!s) return;
+      const f = this.editForm;
+      const list = raw => (raw || '').split(',').map(x => x.trim()).filter(Boolean);
+      const defs = f.argDefs.filter(a => a.name.trim()).map(a => ({ ...a, name: a.name.trim(), flag: a.flag.trim() }));
+      this.editSaving = true;
+      try {
+        await SaveScriptMeta({
+          ...s,
+          name: f.name.trim(),
+          desc: f.desc.trim(),
+          type: f.type,
+          commands: f.type === 'service' ? list(f.commandsRaw) : [],
+          pidFile: f.type === 'service' ? f.pidFile : '',
+          tags: list(f.tagsRaw),
+          // nil = free-text box, [] = no args, [...] = generated fields
+          args: f.type !== 'oneshot' ? null : f.argMode === 'none' ? [] : f.argMode === 'fields' && defs.length ? defs : null,
+          presets: this.normalizePresetList(f.presets),
+          env: f.envPairs.reduce((acc, p) => { const k = (p.key || '').trim(); if (k) acc[k] = p.value || ''; return acc; }, {}),
+          notifyOnDone: !!f.notifyOnDone,
+          schedule: f.schedule.trim(),
+          requires: list(f.requiresRaw),
+          healthUrl: f.healthUrl.trim(),
+          preScripts: f.preScriptsRaw.split('\n').map(x => x.trim()).filter(Boolean),
+        });
+        await this.scanAll();
+        const fresh = this.allScripts.find(x => x.path === s.path);
+        if (fresh) { this.wbLoadForm(fresh); this.wbCheckHealth(fresh, true); }
+        this.showSuccess('配置已保存');
+      } catch (e) {
+        this.showError(`保存失败: ${e}`);
+      } finally {
+        this.editSaving = false;
+      }
+    },
+
+    async wbResetConfig() {
+      const s = this.wbCurrent;
+      if (!s) return;
+      if (!(await this.askConfirm(`清除「${s.name}」在 Hatch 中的手动配置（参数、预设、变量、定时等），恢复为脚本头部注释与自动检测的结果？`, { title: '恢复自动检测', confirmText: '恢复' }))) return;
+      try {
+        await DeleteScriptMeta(s.path);
+        await this.scanAll();
+        const fresh = this.allScripts.find(x => x.path === s.path);
+        if (fresh) this.wbLoadForm(fresh);
+        this.showSuccess('已恢复自动检测');
+      } catch (e) { this.showError(`重置失败: ${e}`); }
+    },
+
+    async wbAIFillConfig() {
+      const s = this.wbCurrent;
+      if (!s) return;
+      if (!this.aiReady) { this.showError('请先在 ✦ AI → 连接 中配置并启用 AI'); return; }
+      this.aiBusyScript = s.path;
+      try {
+        const sug = await SuggestScriptMeta(s);
+        if (!this.wbFormSnapshot) this.wbLoadForm(s);
+        const f = this.editForm;
+        f.name = sug.name || f.name;
+        f.desc = sug.desc || f.desc;
+        f.type = sug.type || f.type;
+        if ((sug.commands || []).length) f.commandsRaw = sug.commands.join(', ');
+        if (sug.pidFile) f.pidFile = sug.pidFile;
+        if ((sug.tags || []).length) f.tagsRaw = sug.tags.join(', ');
+        if ((sug.args || []).length) {
+          f.argMode = 'fields';
+          f.argDefs = sug.args.map(a => ({ name: a.name || '', flag: a.flag || '', default: a.default || '', required: !!a.required }));
+        } else if (f.type === 'oneshot' && !f.argDefs.length) {
+          f.argMode = sug.needsArgs ? 'free' : 'none';
+        }
+        const presets = this.normalizePresetList(sug.presets || []);
+        if (presets.length) f.presets = presets;
+        this.showSuccess('AI 已填写，检查后点「保存配置」');
+      } catch (e) {
+        this.showError(`AI 分析失败: ${e}`);
+      } finally {
+        this.aiBusyScript = null;
+      }
+    },
+
+    // ── Workbench: global env editor ──────────────────────────────────
+    envLoad() {
+      const dirVars = new Map(this.scriptDirs.filter(d => d.exportName).map(d => [d.exportName, d.path]));
+      this.envRows = (this.cfg.exports || []).map((e, i) => {
+        const inPath = e.kind ? e.kind === 'path' : /^(\/|~\/|\$)/.test((e.value || '').trim());
+        return { _id: 'e' + i + Date.now(), _dir: dirVars.get(e.name) || '', name: e.name || '', value: e.value || '',
+          kind: inPath ? 'path' : 'var', secret: !!e.secret, note: e.note || '' };
+      });
+      this.envDirty = false;
+      this.envReveal = {};
+    },
+
+    envAdd(row = {}) {
+      this.envRows = [...this.envRows, { _id: 'n' + Date.now() + Math.random(), _dir: '', name: '', value: '', kind: 'var', secret: false, note: '', ...row }];
+      this.envDirty = true;
+      if (!row.name) this.$nextTick(() => {
+        const inputs = document.querySelectorAll('.wb-env-name input');
+        inputs[inputs.length - 1]?.focus();
+      });
+    },
+
+    async envRemove(i) {
+      const e = this.envRows[i];
+      if (e.name && !(await this.askConfirm(`删除变量 ${e.name}？保存后会从 ~/.zshrc 中移除。`, { title: '删除变量', confirmText: '删除' }))) return;
+      this.envRows = this.envRows.filter((_, idx) => idx !== i);
+      this.envDirty = true;
+    },
+
+    envMatches(e) {
+      const q = this.envQuery.trim().toLowerCase();
+      return !q || (e.name + ' ' + e.note + ' ' + (e.secret ? '' : e.value)).toLowerCase().includes(q);
+    },
+
+    envIssue(e) {
+      if (!e.name.trim()) return e.value ? '缺少名称' : '';
+      if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(e.name.trim())) return '只能用字母、数字、下划线，且不以数字开头';
+      if (['PATH', 'HOME', 'SHELL', 'USER'].includes(e.name.trim())) return '系统变量，不建议在这里覆盖';
+      if (this.envRows.filter(x => x.name.trim() === e.name.trim()).length > 1) return '名称重复';
+      return '';
+    },
+
+    async envSave() {
+      if (this.envHasIssues) return;
+      this.savingExports = true;
+      try {
+        const exports = this.envRows.filter(e => e.name.trim()).map(e => ({
+          name: e.name.trim(), value: e.value, kind: e.kind, secret: !!e.secret, note: e.note.trim(),
+        }));
+        await SaveExports(exports);
+        await this.loadConfig();
+        this.envLoad();
+        this.showSuccess('已写入 ~/.zshrc，新开的终端生效');
+      } catch (e) { this.showError(`保存失败: ${e}`); }
+      finally { this.savingExports = false; }
+    },
+
+    // KEY=value lines; tolerates `export`, quotes and comments.
+    parseDotenv(text) {
+      const out = [];
+      for (const raw of String(text || '').split('\n')) {
+        const line = raw.trim();
+        if (!line || line.startsWith('#')) continue;
+        const m = line.match(/^(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*)$/);
+        if (!m) continue;
+        let v = m[2].trim();
+        if ((v.startsWith('"') && v.endsWith('"')) || (v.startsWith("'") && v.endsWith("'"))) v = v.slice(1, -1);
+        else v = v.replace(/\s+#.*$/, '');
+        out.push({ name: m[1], value: v });
+      }
+      return out;
+    },
+
+    envImport() {
+      const rows = this.envImportPreview;
+      for (const r of rows) {
+        const existing = this.envRows.find(e => e.name === r.name && !e._dir);
+        const secret = /KEY|TOKEN|SECRET|PASSWORD|PASS/i.test(r.name);
+        // Only executable dirs join $PATH; a FOO_DIR=/some/dir is an ordinary variable.
+        const binDir = /^(\/|~\/|\$)/.test(r.value) && (/\/s?bin\/?$/.test(r.value) || /BIN$/i.test(r.name));
+        if (existing) existing.value = r.value;
+        else this.envAdd({ name: r.name, value: r.value, secret, kind: binDir ? 'path' : 'var' });
+      }
+      this.envDirty = true;
+      this.envImportOpen = false;
+      this.envImportText = '';
+      this.showSuccess(`已导入 ${rows.length} 个变量，确认后保存`);
+    },
+
+    envPreview() {
+      const rows = this.envRows.filter(e => e.name.trim()).sort((a, b) => a.name.localeCompare(b.name));
+      const lines = ['# >>> Hatch managed block >>>'];
+      const home = (this.zshrcInfo?.zshrcPath || '').replace(/\/\.zshrc$/, '');
+      const expand = v => (home && /^~(\/|$)/.test(v) ? home + v.slice(1) : v);
+      for (const e of rows) lines.push(`export ${e.name.trim()}=${this.shellValue(expand(e.value))}`);
+      const paths = rows.filter(e => e.kind === 'path').map(e => '$' + e.name.trim());
+      if (paths.length) lines.push(`export PATH=${paths.join(':')}:$PATH`);
+      lines.push('# <<< Hatch managed block <<<');
+      return lines.join('\n');
+    },
+
+    // ── Workbench: new script dialog ──────────────────────────────────
+    openNewScriptDialog() {
+      const dir = this.wbCurrent ? this.wbDirOf(this.wbCurrent.path) : this.scriptDirs[0]?.path || '';
+      if (!dir) { this.wbGo('dirs'); this.showError('先添加一个脚本目录'); return; }
+      this.newScript = { open: true, dir, filename: '', mode: 'template', template: '', instruction: '', content: '', rendered: '', busy: false, saving: false };
+      this.applyScriptTemplate(this.scriptTemplates[0]);
+    },
+
+    scriptTemplateExt() {
+      return this.scriptTemplates.find(t => t.id === this.newScript.template)?.ext || '.sh';
+    },
+
+    renderScriptTemplate(t, file) {
+      return t.body.replaceAll('{{name}}', file.replace(/\.[^.]+$/, '')).replaceAll('{{file}}', file);
+    },
+
+    closeNewScriptDialog() {
+      this.newScript = { ...this.newScript, open: false };
+    },
+
+    // Switching template swaps a known extension on the typed name and
+    // re-renders the body (unless the user already edited it).
+    applyScriptTemplate(t) {
+      const ns = this.newScript;
+      const name = ns.filename.trim();
+      if (name && this.scriptTemplates.some(x => name.endsWith(x.ext))) ns.filename = name.replace(/\.[^.]+$/, '') + t.ext;
+      ns.template = t.id;
+      ns.content = ns.rendered = this.renderScriptTemplate(t, this.newScriptFileName());
+    },
+
+    // Final file name: typed name, plus the template extension when it has none.
+    newScriptFileName() {
+      const name = this.newScript.filename.trim() || 'my-script';
+      return /\.[A-Za-z0-9]+$/.test(name) ? name : name + this.scriptTemplateExt();
+    },
+
+    async newScriptAIGenerateDraft() {
+      const ns = this.newScript;
+      if (!this.aiReady || !ns.instruction.trim()) return;
+      ns.busy = true;
+      try {
+        ns.content = await SuggestScriptContent(this.newScriptFileName(), '', ns.instruction);
+        ns.rendered = '';
+        const py = /^#!.*python/.test(ns.content), js = /^#!.*node/.test(ns.content);
+        ns.template = py ? 'python' : js ? 'node' : 'zsh';
+      } catch (e) {
+        this.showError(`AI 生成失败: ${e}`);
+      } finally {
+        ns.busy = false;
+      }
+    },
+
+    async createNewScript() {
+      const ns = this.newScript;
+      if (!ns.filename.trim() || !ns.dir) return;
+      const name = this.newScriptFileName();
+      const t = this.scriptTemplates.find(x => x.id === ns.template);
+      if (t && ns.mode === 'template' && ns.content === ns.rendered) ns.content = this.renderScriptTemplate(t, name);
+      if (name.includes('/') || name.startsWith('.')) { this.showError('文件名不能包含 / 或以 . 开头'); return; }
+      ns.saving = true;
+      try {
+        const path = await CreateScriptFile(ns.dir, name, ns.content);
+        await this.scanAll();
+        this.closeNewScriptDialog();
+        this.wbGo('scripts');
+        this.wbQuery = '';
+        const s = this.allScripts.find(x => x.path === path);
+        if (s) await this.wbSelect(s, 'run');
+        this.showSuccess(`已创建 ${name}`);
+      } catch (e) {
+        this.showError(`创建失败: ${e}`);
+      } finally {
+        ns.saving = false;
+      }
+    },
+
+    // ── Workbench: ⌘K command palette ─────────────────────────────────
+    openPalette() {
+      if (!this.moduleOn('scripts')) return;
+      this.palette = { open: true, query: '', index: 0 };
+      if (!this.wbRecentRuns.length) this.loadRecentRuns();
+    },
+
+    closePalette() {
+      this.palette = { ...this.palette, open: false };
+    },
+
+    paletteMove(delta) {
+      const n = this.paletteItems.length;
+      if (!n) return;
+      this.palette.index = (this.palette.index + delta + n) % n;
+      this.$nextTick(() => document.querySelector('.wb-palette-item.active')?.scrollIntoView({ block: 'nearest' }));
+    },
+
+    // Enter runs (when no required input is missing); ⌘Enter / missing args opens the detail page.
+    async paletteExec(it, openOnly = false) {
+      if (!it) return;
+      this.closePalette();
+      if (this.tab !== 'scripts') this.openTab('scripts');
+      if (it.kind === 'action') {
+        if (it.action === 'new') this.openNewScriptDialog();
+        else this.wbGo(it.action);
+        return;
+      }
+      this.wbGo('scripts');
+      this.wbQuery = '';
+      await this.wbSelect(it.script, 'run');
+      if (openOnly) return;
+      if (it.kind === 'preset') { this.wbRunPreset(it.script, it.preset); return; }
+      if (it.script.type === 'service') return;
+      const { missing } = this.wbArgs(it.script);
+      if (missing.length) {
+        this.$nextTick(() => document.querySelector('.wb-arg input')?.focus());
+        return;
+      }
+      this.wbRun(it.script);
+    },
+
+    setupWorkbenchKeys() {
+      if (window.__hatchWbKeys) window.removeEventListener('keydown', window.__hatchWbKeys);
+      window.__hatchWbKeys = (e) => {
+        if (e.metaKey && e.key.toLowerCase() === 'k') {
+          e.preventDefault();
+          this.palette.open ? this.closePalette() : this.openPalette();
+        } else if (e.metaKey && e.key === 'Enter' && this.tab === 'scripts' && this.wbSubTab === 'scripts' && this.wbPane === 'run' && this.wbCurrent && !this.palette.open) {
+          e.preventDefault();
+          this.wbRun(this.wbCurrent);
+        }
+      };
+      window.addEventListener('keydown', window.__hatchWbKeys);
+    },
+
+    async refreshStatuses() {
+      try { this.statuses = await GetAllServiceStatuses() || {}; } catch (_) {}
+    },
+
+    scrollLog(id) {
+      this.$nextTick(() => {
+        const el = document.getElementById('log-' + this.safeId(id));
+        if (el) el.scrollTop = el.scrollHeight;
+      });
+    },
+
+    async serviceAction(script, action, args = []) {
+      const id = script.path;
+      if (!this.scriptLogs[id]) this.scriptLogs[id] = [];
+      this.scriptLogs[id].push({ line: `[hatch] ${action}…`, stream: 'stdout' });
+      try {
+        await ServiceAction(id, action, args);
+        this.scriptLogs[id].push({ line: `[hatch] ${action} OK`, stream: 'stdout' });
+        await this.refreshStatuses();
+      } catch (e) {
+        this.scriptLogs[id].push({ line: `[hatch] ${action} error: ${e}`, stream: 'stderr' });
+        this.showError(`${action} 失败: ${e}`);
+      }
+      this.scrollLog(id);
+    },
+
+    logLines(path) { return this.scriptLogs[path] || []; },
+
+    presetAction(preset) {
+      const action = this.splitArgs(preset?.args || '')[0] || '';
+      return ['start', 'stop', 'restart'].includes(action) ? action : '';
+    },
+
+    presetButtonLabel(preset) {
+      const action = this.presetAction(preset);
+      const prefix = action === 'start' ? '▶ ' : action === 'stop' ? '■ ' : action === 'restart' ? '↺ ' : '🔖 ';
+      return prefix + (preset?.name || preset?.args || '预设');
+    },
+
+    presetClass(preset) {
+      const action = this.presetAction(preset);
+      return {
+        'preset-action-btn': !!action,
+        'preset-start': action === 'start',
+        'preset-stop': action === 'stop',
+        'preset-restart': action === 'restart',
+      };
+    },
+
+    isPresetDisabled(script, preset) {
+      const action = this.presetAction(preset);
+      if (action) return false;
+      return !!this.runningSet[script.path];
+    },
+
+    clearLog(path) {
+      this.scriptLogs[path] = [];
+      delete this.scriptExitCodes[path];
+      this.scriptExitCodes = { ...this.scriptExitCodes };
+    },
+
+    // ── Settings ───────────────────────────────────────────────────────
+    async addDirectory() {
+      if (!this.newDir.path) return;
+      try {
+        await AddDirectory(this.newDir.path, '', true);
+        await this.loadConfig();
+        await this.scanAll();
+        this.newDir = { path: '' };
+        this.showSuccess('目录已添加');
+      } catch (e) { this.showError(`添加目录失败: ${e}`);   }
+    },
+
+    async removeDirectory(path) {
+      if (!(await this.askConfirm(`移除目录「${path}」？\n脚本文件不会被删除，但该目录的导出与 Hatch 中的配置会被移除。`, { title: '确认移除', confirmText: '移除' }))) return;
+      try {
+        await RemoveDirectory(path);
+        await this.loadConfig();
+        await this.scanAll();
+        this.showSuccess('目录已移除');
+      } catch (e) { this.showError(`移除目录失败: ${e}`);   }
+    },
+
+    startInlineExport(dir) {
+      const seg = dir.path.split('/').filter(Boolean).pop() || '';
+      this.inlineExportName = dir.exportName || seg.replace(/[^a-zA-Z0-9_]/g, '_').toUpperCase();
+      this.inlineExportDir = dir.path;
+      this.$nextTick(() => {
+        const el = document.querySelector('.inline-export-input');
+        if (el) { el.focus(); el.select(); }
+      });
+    },
+
+    cancelInlineExport() {
+      this.inlineExportDir = null;
+      this.inlineExportName = '';
+    },
+
+    async confirmInlineExport() {
+      if (!this.inlineExportDir || !this.inlineExportName) return;
+      try {
+        await UpdateDirectoryExport(this.inlineExportDir, this.inlineExportName);
+        await this.loadConfig();
+        const name = this.inlineExportName;
+        this.inlineExportDir = null;
+        this.inlineExportName = '';
+        this.showSuccess(`$${name} 已写入 ~/.zshrc`);
+      } catch (e) { this.showError(`设置导出失败: ${e}`);   }
+    },
+
+    async clearExport(dir) {
+      if (!(await this.askConfirm(`取消「${dir.path}」的路径导出？\n会从 ~/.zshrc 的 Hatch 区块中移除该导出。`, { title: '取消路径导出', confirmText: '取消导出' }))) return;
+      try {
+        await UpdateDirectoryExport(dir.path, '');
+        await this.loadConfig();
+        this.showSuccess('路径导出已取消');
+      } catch (e) { this.showError(`取消导出失败: ${e}`);   }
+    },
+
+    shellValue(value) {
+      const text = String(value || '');
+      if (!text) return '""';
+      return /^[A-Za-z0-9/._\-+:]+$/.test(text) ? text : this.shellSingleQuote(text);
+    },
+
+    shellSingleQuote(value) {
+      return "'" + String(value).replaceAll("'", "'\\''") + "'";
+    },
+
+    // v1.1: Run history.
+    async openHistory(script) {
+      this.historyTarget = script;
+      this.historyRecords = [];
+      this.historyOpenId = null;
+      this.historyLogText = '';
+      this.historyLoading = true;
+      try {
+        this.historyRecords = (await ListRuns(script.path)) || [];
+      } catch (e) {
+        this.showError(`加载历史失败: ${e}`);
+      } finally {
+        this.historyLoading = false;
+      }
+    },
+    closeHistory() {
+      this.historyTarget = null;
+      this.historyRecords = [];
+      this.historyOpenId = null;
+      this.historyLogText = '';
+    },
+    async viewHistoryLog(r) {
+      if (this.historyOpenId === r.id) {
+        this.historyOpenId = null;
+        return;
+      }
+      this.historyOpenId = r.id;
+      this.historyLogText = '加载日志中…';
+      try {
+        this.historyLogText = await GetRunLog(this.historyTarget.path, r.id);
+      } catch (e) {
+        this.historyLogText = `读取失败: ${e}`;
+      }
+    },
+    async deleteHistory(r) {
+      if (!(await this.askConfirm('删除这条运行记录及其日志？此操作不可撤销。'))) return;
+      try {
+        await DeleteRun(this.historyTarget.path, r.id);
+        this.historyRecords = this.historyRecords.filter(x => x.id !== r.id);
+      } catch (e) {
+        this.showError(`删除失败: ${e}`);
+      }
+    },
+    rerunFromHistory(r) {
+      const script = this.allScripts.find(s => s.path === this.historyTarget?.path);
+      if (!script) return;
+      this.wbPane = 'run';
+      this.wbRun(script, r.args || []);
+    },
+
+    addEnvPair() {
+      if (!this.editForm.envPairs) this.editForm.envPairs = [];
+      this.editForm.envPairs = [...this.editForm.envPairs, { key: '', value: '' }];
+    },
+    removeEnvPair(i) {
+      this.editForm.envPairs = this.editForm.envPairs.filter((_, idx) => idx !== i);
+    },
+
+    removePreset(i) {
+      this.editForm.presets = this.editForm.presets.filter((_, idx) => idx !== i);
+    },
+
+    langIcon(lang) {
+      return { python: '🐍', shell: '🐚', ruby: '💎', node: '🟩', binary: '⚙️' }[lang] || '📄';
+    },
+
+    cmdLabel(cmd) {
+      return {
+        start:   '▶ start',
+        stop:    '■ stop',
+        restart: '↺ restart',
+        reload:  '↺ reload',
+        status:  '? status',
+      }[cmd] || cmd;
+    },
+
+    // List subtitle: description, else the file name when it differs from the
+    // display name, else the kind of file — never the name repeated.
+    wbItemSub(s) {
+      if (s.desc) return s.desc;
+      const file = this.baseName(s.path);
+      if (file !== s.name) return file;
+      const lang = { shell: 'Shell 脚本', python: 'Python 脚本', ruby: 'Ruby 脚本', node: 'Node 脚本', binary: '可执行文件' }[s.language];
+      return lang || '脚本';
+    },
+
+    // Shell-like split: whitespace separates, '…' and "…" group, \ escapes.
+    splitArgs(raw) {
+      const out = [];
+      let cur = '', quote = '', has = false;
+      const text = String(raw || '');
+      for (let i = 0; i < text.length; i++) {
+        const c = text[i];
+        if (quote) {
+          if (c === quote) quote = '';
+          else if (c === '\\' && quote === '"' && i + 1 < text.length) cur += text[++i];
+          else cur += c;
+        } else if (c === '"' || c === "'") { quote = c; has = true; }
+        else if (c === '\\' && i + 1 < text.length) { cur += text[++i]; has = true; }
+        else if (/\s/.test(c)) { if (has || cur) out.push(cur); cur = ''; has = false; }
+        else { cur += c; has = true; }
+      }
+      if (has || cur) out.push(cur);
+      return out;
+    },
+
+    // Safe DOM id from a path (avoids btoa encoding issues)
+    safeId(path) {
+      return path.replace(/[^a-zA-Z0-9]/g, '_');
+    },
+
+    normalizePresetList(presets) {
+      return (presets || [])
+        .map(p => ({
+          name: String(p?.name ?? p?.Name ?? '').trim(),
+          args: String(p?.args ?? p?.Args ?? '').trim(),
+        }))
+        .filter(p => p.name || p.args)
+        .map(p => ({ ...p, name: p.name || p.args }));
+    },
+
+    normalizedPresets(script) {
+      return this.normalizePresetList(script?.presets || script?.Presets || []);
+    },
+  };
+}

@@ -1,0 +1,201 @@
+/* ── Shell status bar ──────────────────────────────────────────────────── */
+.ws-shell-bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 8px 14px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  margin-bottom: 12px;
+}
+
+.ws-shell-chip {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+.ws-shell-chip code {
+  font-size: 11px;
+  background: var(--surface-3);
+  padding: 1px 5px;
+  border-radius: 3px;
+  color: var(--text);
+}
+
+.ws-shell-label {
+  font-size: 11px;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--text-dim);
+}
+
+.badge-sm {
+  font-size: 10px;
+  padding: 1px 5px;
+}
+
+/* ── Directory inline export editor ───────────────────────────────────── */
+.dir-setting-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  margin-bottom: 4px;
+}
+
+.dir-setting-info {
+  flex: 1;
+  min-width: 0;
+}
+
+.dir-setting-path {
+  font-size: 12px;
+  color: var(--text-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  display: block;
+}
+
+.dir-export-cell {
+  display: flex;
+  align-items: center;
+  flex-shrink: 0;
+}
+
+.dir-export-active {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.icon-btn-xs {
+  background: none;
+  border: none;
+  padding: 2px 4px;
+  cursor: pointer;
+  font-size: 11px;
+  border-radius: 3px;
+  line-height: 1;
+}
+
+.icon-btn-xs:hover {
+  background: var(--surface-3);
+}
+
+.btn-add-export {
+  height: 26px;
+  padding: 0 10px;
+  font-size: 12px;
+  border: 1px dashed var(--border-light);
+  border-radius: var(--radius-xs);
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.btn-add-export:hover {
+  border-color: var(--primary);
+  color: var(--primary);
+  background: var(--primary-dim);
+}
+
+.dir-export-edit {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.mono-eq {
+  font-family: var(--font-mono);
+  font-size: 13px;
+  color: var(--text-muted);
+  flex-shrink: 0;
+}
+
+.inline-export-input {
+  width: 120px;
+  height: 28px;
+  padding: 0 8px;
+  border: 1px solid var(--primary);
+  border-radius: var(--radius-xs);
+  background: var(--surface);
+  color: var(--text);
+  font-size: 12px;
+  font-family: var(--font-mono);
+  outline: none;
+  box-shadow: 0 0 0 2px var(--primary-glow);
+}
+
+/* ── Env vars dirty state & preview ───────────────────────────────────── */
+.badge-dirty {
+  background: rgba(167,119,46,0.15);
+  color: var(--yellow);
+  border: 1px solid rgba(167,119,46,0.3);
+  font-size: 11px;
+  animation: pulse-dot 1.5s ease-in-out infinite;
+}
+
+@keyframes pulse-dot {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.5; }
+}
+
+.btn-save-dirty {
+  background: var(--primary) !important;
+  color: #fff !important;
+  box-shadow: 0 0 0 3px var(--primary-glow);
+  animation: save-glow 2s ease-in-out infinite;
+}
+
+@keyframes save-glow {
+  0%, 100% { box-shadow: 0 0 0 3px var(--primary-glow); }
+  50% { box-shadow: 0 0 0 5px var(--primary-glow); }
+}
+
+.empty-exports {
+  padding: 6px 0;
+}
+
+.export-preview-details {
+  margin-top: 12px;
+}
+
+.export-preview-toggle {
+  cursor: pointer;
+  user-select: none;
+  padding: 4px 0;
+  list-style: none;
+}
+
+.export-preview-toggle::-webkit-details-marker {
+  display: none;
+}
+
+.export-preview-toggle::before {
+  content: '▶ ';
+  font-size: 10px;
+}
+
+details[open] .export-preview-toggle::before {
+  content: '▼ ';
+}
+
+.export-preview-pre {
+  margin-top: 8px;
+  background: var(--surface-3);
+  color: var(--text);   /* .preview-pre's light-on-dark text is unreadable on this light panel */
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  padding: 10px 12px;
+  font-size: 11px;
+  overflow-x: auto;
+}

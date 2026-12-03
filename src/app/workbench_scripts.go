@@ -4,16 +4,19 @@ import (
 	"hatch/core/config"
 	"hatch/workbench/executor"
 	"hatch/workbench/scanner"
+	"slices"
 )
 
 // ─── 工作台 · 脚本扫描与元信息 ───────────────────────────────────────────────
 
 // ScanAll rescans every configured script directory and returns the full list.
 func (a *App) ScanAll() ([]config.ScriptMeta, error) {
+	a.backupMu.Lock()
+	defer a.backupMu.Unlock()
 	a.mu.RLock()
 	dirs := make([]config.Directory, len(a.cfg.Directories))
 	copy(dirs, a.cfg.Directories)
-	overrides := a.cfg.OverrideMeta
+	overrides := config.CloneScriptMetas(a.cfg.OverrideMeta)
 	a.mu.RUnlock()
 
 	var all []config.ScriptMeta
@@ -32,15 +35,18 @@ func (a *App) ScanAll() ([]config.ScriptMeta, error) {
 	if a.store != nil {
 		_ = a.store.Replace(all)
 	}
+	go a.ApplyAllSchedules()
 	return all, nil
 }
 
 // GetScriptsByDir scans a single directory and returns its scripts in the
 // user's saved order.
 func (a *App) GetScriptsByDir(dirPath string) ([]config.ScriptMeta, error) {
+	a.backupMu.Lock()
+	defer a.backupMu.Unlock()
 	a.mu.RLock()
-	overrides := a.cfg.OverrideMeta
-	order := a.cfg.ScriptOrders[dirPath]
+	overrides := config.CloneScriptMetas(a.cfg.OverrideMeta)
+	order := slices.Clone(a.cfg.ScriptOrders[dirPath])
 	a.mu.RUnlock()
 
 	scripts, err := scanner.ScanDir(dirPath, overrides)
@@ -57,6 +63,7 @@ func (a *App) GetScriptsByDir(dirPath string) ([]config.ScriptMeta, error) {
 			_ = a.store.UpdateMeta(s)
 		}
 	}
+	go a.ApplyAllSchedules()
 	return scripts, nil
 }
 
@@ -67,7 +74,8 @@ func (a *App) SaveScriptMeta(meta config.ScriptMeta) error {
 	if a.cfg.OverrideMeta == nil {
 		a.cfg.OverrideMeta = make(map[string]config.ScriptMeta)
 	}
-	a.cfg.OverrideMeta[meta.Path] = meta
+	meta.ScheduleOverride = true
+	a.cfg.OverrideMeta[meta.Path] = meta.Clone()
 	err := a.cfg.Save()
 	a.mu.Unlock()
 	if err != nil {
@@ -102,7 +110,11 @@ func (a *App) DeleteScriptMeta(path string) error {
 	} else {
 		delete(a.cfg.OverrideMeta, path)
 	}
-	return a.cfg.Save()
+	if err := a.cfg.Save(); err != nil {
+		return err
+	}
+	go a.ApplyAllSchedules()
+	return nil
 }
 
 // SaveScriptOrder persists the display order for scripts in a directory.
@@ -112,7 +124,7 @@ func (a *App) SaveScriptOrder(dirPath string, paths []string) error {
 	if a.cfg.ScriptOrders == nil {
 		a.cfg.ScriptOrders = make(map[string][]string)
 	}
-	a.cfg.ScriptOrders[dirPath] = paths
+	a.cfg.ScriptOrders[dirPath] = slices.Clone(paths)
 	return a.cfg.Save()
 }
 
@@ -138,7 +150,7 @@ func (a *App) trackServices(scripts []config.ScriptMeta) {
 // /tmp/hatch is treated as the script's own.
 func (a *App) newServiceManager(s config.ScriptMeta) *executor.ServiceManager {
 	hatchPid, scriptPid := executor.SplitPidFile(s.PidFile)
-	sm := executor.NewServiceManager(s.Path, hatchPid, executor.NewEmitter(a.ctx))
+	sm := executor.NewServiceManager(s.Path, hatchPid, executor.NewEmitter(a.emit))
 	sm.Configure(s.Commands, scriptPid)
 	return sm
 }
@@ -148,9 +160,11 @@ func (a *App) newServiceManager(s config.ScriptMeta) *executor.ServiceManager {
 func (a *App) scriptMetas(path string) (override config.ScriptMeta, hasOverride bool, scanned config.ScriptMeta, hasScanned bool) {
 	a.mu.RLock()
 	override, hasOverride = a.cfg.OverrideMeta[path]
+	override = override.Clone()
+	st := a.store
 	a.mu.RUnlock()
-	if a.store != nil {
-		for _, s := range a.store.All() {
+	if st != nil {
+		for _, s := range st.All() {
 			if s.Path == path {
 				return override, hasOverride, s, true
 			}

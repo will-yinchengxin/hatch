@@ -1,0 +1,177 @@
+        <!-- ══ 连接 ══════════════════════════════════════════════════ -->
+        <div x-show="aiSubTab==='connect'">
+          <!-- Global enable toggle -->
+          <section class="settings-section ai-config-section">
+            <div class="section-header-row">
+              <h3>✦ 模型连接</h3>
+              <span class="badge" :class="aiReady ? 'badge-ok' : 'badge-warn'" x-text="aiReady ? '可用' : '未完成'"></span>
+            </div>
+
+            <label class="checkbox-label ai-enable">
+              <input type="checkbox" x-model="aiForm.enabled" @change="saveAIConfig()" />
+              启用 AI 智能功能
+            </label>
+
+            <!-- Provider list -->
+            <div class="provider-list" x-show="aiProviders.length > 0">
+              <template x-for="p in aiProviders" :key="p.id">
+                <div class="provider-row" :class="activeProviderID === p.id ? 'provider-active' : ''">
+                  <div class="provider-active-dot">
+                    <span x-show="activeProviderID === p.id" class="dot-active" title="当前活跃">●</span>
+                    <span x-show="activeProviderID !== p.id" class="dot-inactive">○</span>
+                  </div>
+                  <div class="ai-clickable provider-info" @click="setActiveProvider(p.id)" title="点击切换为活跃提供商">
+                    <span class="provider-name" x-text="p.name"></span>
+                    <span class="provider-model muted text-xs" x-text="p.model"></span>
+                  </div>
+                  <div class="provider-actions">
+                    <span class="provider-secondary">
+                      <button class="btn-sm" @click="copyToClipboard(p.baseUrl, 'Base URL')" title="复制 Base URL 到剪贴板">⧉ URL</button>
+                      <button class="btn-sm" @click="copyToClipboard(p.model, '模型名')" title="复制模型名到剪贴板">⧉ 模型</button>
+                      <button class="btn-sm" @click="duplicateProvider(p)" title="基于此条目新建一个提供商">另存为新</button>
+                    </span>
+                    <button class="btn-sm" x-show="activeProviderID !== p.id"
+                      @click="setActiveProvider(p.id)">切换</button>
+                    <span class="badge badge-ok provider-badge-active" x-show="activeProviderID === p.id">活跃</span>
+                    <button class="btn-sm" @click="openProviderEditor(p)">编辑</button>
+                    <button class="btn-sm btn-danger-sm" @click="deleteProvider(p.id)">✕</button>
+                  </div>
+                </div>
+              </template>
+            </div>
+
+            <!-- Add / quick presets -->
+            <div class="provider-add-row">
+              <button class="btn-sm btn-primary" @click="openProviderEditor(null)">+ 新增提供商</button>
+              <span class="muted text-xs">快速填充：</span>
+              <button class="preset-btn text-xs" @click="fillProviderPreset('deepseek')">DeepSeek</button>
+              <button class="preset-btn text-xs" @click="fillProviderPreset('glm')">GLM</button>
+              <button class="preset-btn text-xs" @click="fillProviderPreset('kimi')">Kimi</button>
+              <button class="preset-btn text-xs" @click="fillProviderPreset('claude')">Claude</button>
+              <button class="preset-btn text-xs" @click="fillProviderPreset('openai')">OpenAI</button>
+              <button class="preset-btn text-xs" @click="fillProviderPreset('qwen')">Qwen</button>
+            </div>
+
+            <!-- Provider editor form -->
+            <template x-if="providerForm">
+            <div class="provider-editor" x-show="providerForm !== null" x-transition>
+              <div class="provider-editor-header">
+                <strong x-text="providerForm?._isNew ? '新增提供商' : '编辑提供商'"></strong>
+                <button class="icon-btn" @click="closeProviderEditor()">✕</button>
+              </div>
+              <div class="provider-editor-body">
+                <div class="provider-field-row">
+                  <label class="provider-field-model field-stack">
+                    <span>名称</span>
+                    <input type="text" x-model="providerForm.name" placeholder="DeepSeek" class="field-input" />
+                  </label>
+                  <label class="provider-field-url field-stack">
+                    <span>API Base URL</span>
+                    <input type="text" x-model="providerForm.baseUrl" placeholder="https://api.deepseek.com/v1" class="field-input" />
+                  </label>
+                </div>
+                <label class="field-stack">
+                  <span>API Key</span>
+                  <input type="password" x-model="providerForm.apiKey" placeholder="sk-..." class="field-input" autocomplete="off" />
+                </label>
+                <label class="field-stack">
+                  <span>模型名</span>
+                  <input type="text" x-model="providerForm.model" placeholder="deepseek-chat" class="field-input" />
+                </label>
+                <div class="provider-editor-footer">
+                  <button @click="saveProviderForm()">💾 保存</button>
+                  <button class="secondary" @click="testProviderForm()" :aria-busy="providerTesting"
+                    :disabled="!providerForm?.baseUrl || !providerForm?.apiKey || !providerForm?.model">
+                    测试连接
+                  </button>
+                  <span class="text-sm" x-show="providerTestResult"
+                    :class="providerTestResult.startsWith('✓') ? 'text-ok' : 'text-err'"
+                    x-text="providerTestResult"></span>
+                  <button class="provider-cancel secondary" @click="closeProviderEditor()">取消</button>
+                </div>
+              </div>
+            </div>
+            </template>
+          </section>
+
+          <!-- Trace log -->
+          <section class="settings-section ai-trace-section">
+            <div class="ai-clickable section-header-row ai-trace-header" @click="aiTraceCollapsed=!aiTraceCollapsed; if(!aiTraceCollapsed){loadAITraces(); loadTraceStorage()}">
+              <h3>📡 调用日志 <span class="muted text-sm" x-show="aiTraces.length" x-text="'(' + aiTraces.length + ' 条)'"></span></h3>
+              <div class="ai-trace-actions" @click.stop>
+                <button class="btn-sm" @click="clearAITracesLog()" x-show="aiTraces.length > 0">清空</button>
+                <span class="muted" x-text="aiTraceCollapsed ? '▼' : '▲'"></span>
+              </div>
+            </div>
+
+            <div x-show="!aiTraceCollapsed">
+              <div class="ai-trace-meta">
+                <div class="ai-trace-meta-row">
+                  <span class="muted text-sm" x-show="aiTraceStorage">
+                    <template x-if="aiTraceStorage">
+                      <span>
+                        <code class="inline-code" x-text="aiTraceStorage.dir"></code>
+                        &nbsp;·&nbsp;<span x-text="aiTraceStorage.files?.length || 0"></span> 个文件
+                        &nbsp;·&nbsp;<span x-text="formatBytes(aiTraceStorage.totalBytes || 0)"></span>
+                      </span>
+                    </template>
+                  </span>
+                  <div class="ai-trace-retain-row">
+                    <label class="retain-label muted text-sm">保留</label>
+                    <input type="number" class="retain-input" :value="aiForm.traceRetainDays || 3" min="1" max="30"
+                      @change="saveRetainDays($event.target.value)" :disabled="aiRetainDaysSaving" />
+                    <span class="muted text-sm">天</span>
+                    <span class="muted text-sm" x-show="aiRetainDaysSaving">…</span>
+                  </div>
+                </div>
+                <template x-if="aiTraceStorage && aiTraceStorage.files && aiTraceStorage.files.length > 0">
+                  <div class="ai-trace-files">
+                    <template x-for="f in (aiTraceStorage.files||[]).slice().sort((a,b)=>b.date.localeCompare(a.date))" :key="f.date">
+                      <span class="ai-trace-file-chip">
+                        <span x-text="f.date"></span>
+                        <span class="muted" x-text="'('+f.count+'条, '+formatBytes(f.bytes)+')'"></span>
+                      </span>
+                    </template>
+                  </div>
+                </template>
+              </div>
+
+              <div x-show="aiTraces.length === 0" class="ai-trace-empty muted text-sm">
+                暂无记录。发起任意 AI 操作后，完整的请求与响应会实时出现在这里。
+              </div>
+
+              <div class="ai-trace-list" x-show="aiTraces.length > 0">
+                <template x-for="t in aiTraces" :key="t.id">
+                  <div class="ai-trace-item" :class="t.error ? 'ai-trace-error' : 'ai-trace-ok'">
+                    <div class="ai-trace-row" @click="toggleAITrace(t.id)">
+                      <span class="ai-trace-status-dot" :class="t.error ? 'dot-error' : 'dot-ok'"></span>
+                      <span class="ai-trace-op" x-text="t.op"></span>
+                      <span class="ai-trace-model muted text-sm" x-text="t.model"></span>
+                      <span class="ai-trace-dur text-sm" x-text="t.durationMs + 'ms'"></span>
+                      <span class="ai-trace-time muted text-sm" x-text="t.at"></span>
+                      <span class="ai-trace-chevron muted" x-text="aiTraceExpanded[t.id] ? '▲' : '▼'"></span>
+                    </div>
+                    <div x-show="t.error" class="ai-trace-error-line text-sm" x-text="t.error"></div>
+                    <div x-show="aiTraceExpanded[t.id]" class="ai-trace-detail">
+                      <div class="ai-trace-block-label">URL</div>
+                      <pre class="ai-trace-block ai-trace-url" x-text="t.url"></pre>
+                      <div class="ai-trace-block-label">System Prompt
+                        <button class="btn-sm copy-inline" @click.stop="copyToClipboard(t.systemPrompt, 'System Prompt')">⧉</button>
+                      </div>
+                      <pre class="ai-trace-block" x-text="t.systemPrompt"></pre>
+                      <div class="ai-trace-block-label">User Prompt
+                        <button class="btn-sm copy-inline" @click.stop="copyToClipboard(t.userPrompt, 'User Prompt')">⧉</button>
+                      </div>
+                      <pre class="ai-trace-block" x-text="t.userPrompt"></pre>
+                      <div class="ai-trace-block-label">
+                        <span x-text="t.error ? '原始响应 / 错误' : '原始响应'"></span>
+                        <button class="btn-sm copy-inline" @click.stop="copyToClipboard(t.rawResponse || t.error, '响应')">⧉</button>
+                      </div>
+                      <pre class="ai-trace-block" :class="t.error ? 'ai-trace-block-err' : ''" x-text="t.rawResponse || t.error"></pre>
+                    </div>
+                  </div>
+                </template>
+              </div>
+            </div>
+          </section>
+        </div>

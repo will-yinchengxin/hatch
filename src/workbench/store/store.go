@@ -7,6 +7,7 @@ import (
 	"sync"
 
 	"hatch/core/config"
+	"hatch/core/fsutil"
 )
 
 // Store persists the scanned script list between app restarts.
@@ -73,7 +74,7 @@ func (s *Store) save() error {
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(s.path, data, 0o600)
+	return fsutil.AtomicWriteFile(s.path, data, 0o600)
 }
 
 // All returns a copy of all stored scripts.
@@ -81,7 +82,9 @@ func (s *Store) All() []config.ScriptMeta {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	out := make([]config.ScriptMeta, len(s.data.Scripts))
-	copy(out, s.data.Scripts)
+	for i, meta := range s.data.Scripts {
+		out[i] = meta.Clone()
+	}
 	return out
 }
 
@@ -89,8 +92,16 @@ func (s *Store) All() []config.ScriptMeta {
 func (s *Store) Replace(scripts []config.ScriptMeta) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.data.Scripts = scripts
-	return s.save()
+	previous := s.data.Scripts
+	s.data.Scripts = make([]config.ScriptMeta, len(scripts))
+	for i, meta := range scripts {
+		s.data.Scripts[i] = meta.Clone()
+	}
+	if err := s.save(); err != nil {
+		s.data.Scripts = previous
+		return err
+	}
+	return nil
 }
 
 // UpdateMeta updates a single script's metadata by path and persists.
@@ -99,10 +110,18 @@ func (s *Store) UpdateMeta(meta config.ScriptMeta) error {
 	defer s.mu.Unlock()
 	for i, sc := range s.data.Scripts {
 		if sc.Path == meta.Path {
-			s.data.Scripts[i] = meta
-			return s.save()
+			s.data.Scripts[i] = meta.Clone()
+			if err := s.save(); err != nil {
+				s.data.Scripts[i] = sc
+				return err
+			}
+			return nil
 		}
 	}
-	s.data.Scripts = append(s.data.Scripts, meta)
-	return s.save()
+	s.data.Scripts = append(s.data.Scripts, meta.Clone())
+	if err := s.save(); err != nil {
+		s.data.Scripts = s.data.Scripts[:len(s.data.Scripts)-1]
+		return err
+	}
+	return nil
 }

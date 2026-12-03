@@ -39,7 +39,11 @@ func (a *App) memoFilesDir() string {
 		dir = strings.TrimSpace(a.cfg.Memo.FilesDir)
 	}
 	a.mu.RUnlock()
-	if dir != "" {
+	return resolvedMemoFilesDir(dir)
+}
+
+func resolvedMemoFilesDir(dir string) string {
+	if dir := strings.TrimSpace(dir); dir != "" {
 		return fsutil.ExpandHome(dir)
 	}
 	return memo.DefaultFilesDir()
@@ -130,7 +134,12 @@ func (a *App) ScheduleMemoReminders() {
 }
 
 func (a *App) scheduleMemoReminder(item memo.Item) {
-	a.removeMemoReminder(item.ID)
+	a.memoMu.Lock()
+	defer a.memoMu.Unlock()
+	if a.memoStopped {
+		return
+	}
+	a.removeMemoReminderLocked(item.ID)
 	if item.ID == "" || item.Status == "done" || item.ReminderAt <= time.Now().Unix() || item.ReminderSentAt > 0 {
 		return
 	}
@@ -138,30 +147,46 @@ func (a *App) scheduleMemoReminder(item memo.Item) {
 	if delay <= 0 {
 		return
 	}
-	timer := time.AfterFunc(delay, func() {
-		a.fireMemoReminder(item.ID)
+	ready := make(chan struct{})
+	var timer *time.Timer
+	timer = time.AfterFunc(delay, func() {
+		<-ready
+		a.fireMemoReminder(item.ID, item.ReminderAt, timer)
 	})
-	a.memoMu.Lock()
 	a.memoTimers[item.ID] = timer
-	a.memoMu.Unlock()
+	close(ready)
 }
 
 func (a *App) removeMemoReminder(id string) {
 	a.memoMu.Lock()
 	defer a.memoMu.Unlock()
+	a.removeMemoReminderLocked(id)
+}
+
+func (a *App) removeMemoReminderLocked(id string) {
 	if timer, ok := a.memoTimers[id]; ok {
 		timer.Stop()
 		delete(a.memoTimers, id)
 	}
 }
 
-func (a *App) fireMemoReminder(id string) {
+func (a *App) fireMemoReminder(id string, reminderAt int64, timer *time.Timer) {
+	a.memoReminderMu.Lock()
+	defer a.memoReminderMu.Unlock()
+	a.memoMu.Lock()
+	if a.memoStopped || a.memoTimers[id] != timer {
+		a.memoMu.Unlock()
+		return
+	}
+	delete(a.memoTimers, id)
+	a.memoMu.Unlock()
+
 	st, err := a.ensureMemoStore()
 	if err != nil {
 		return
 	}
 	item, ok := st.Memo(id)
-	if !ok || item.Status == "done" || item.ReminderSentAt > 0 {
+	if !ok || item.Status == "done" || item.ReminderSentAt > 0 || item.ReminderAt != reminderAt {
 		return
 	}
 	mode := item.ReminderMode
@@ -175,7 +200,6 @@ func (a *App) fireMemoReminder(id string) {
 	item.UpdatedAt = item.ReminderSentAt
 	_, _ = st.SaveMemo(item)
 	a.emit("memo:reminder", item)
-	a.removeMemoReminder(id)
 }
 
 // ─── Attachments & storage policy ────────────────────────────────────────────

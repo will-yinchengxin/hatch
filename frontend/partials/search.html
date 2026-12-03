@@ -1,0 +1,42 @@
+  <!-- ══════════════════════════════════════════════════════════════════
+       GLOBAL SEARCH / REPLACE OVERLAY  (Cmd+F / Cmd+R)
+  ══════════════════════════════════════════════════════════════════ -->
+  <div class="search-bar-overlay" x-show="searchOpen" x-transition.opacity.duration.100ms
+    @keydown.escape.window="if(searchOpen) closeSearchBar()">
+    <div class="search-bar-panel">
+      <div class="search-bar-row">
+        <input
+          id="search-bar-input"
+          type="text"
+          class="search-bar-input"
+          x-model="searchQuery"
+          @input="updateSearchMatches()"
+          @keydown.enter="searchNext()"
+          @keydown.shift.enter.prevent="searchPrev()"
+          placeholder="搜索…"
+        />
+        <span class="search-bar-count" x-show="searchQuery"
+          x-text="searchMatches.length ? (searchCurrentIdx+1)+'/'+searchMatches.length : '无匹配'"
+          :class="!searchMatches.length && searchQuery ? 'search-no-match' : ''"></span>
+        <button class="search-bar-btn" @click="searchPrev()" title="上一个 (Shift+Enter)" :disabled="!searchMatches.length">↑</button>
+        <button class="search-bar-btn" @click="searchNext()" title="下一个 (Enter)" :disabled="!searchMatches.length">↓</button>
+        <button class="search-bar-btn search-bar-mode" @click="searchReplaceMode=!searchReplaceMode"
+          :class="searchReplaceMode ? 'active' : ''" title="切换替换模式 (Cmd+R)">↔</button>
+        <button class="search-bar-close" @click="closeSearchBar()">✕</button>
+      </div>
+      <div class="search-bar-replace-row" x-show="searchReplaceMode" x-transition>
+        <input
+          type="text"
+          class="search-bar-input"
+          x-model="searchReplaceText"
+          placeholder="替换为…"
+          @keydown.enter="searchReplaceOne()"
+        />
+        <button class="search-bar-btn" @click="searchReplaceOne()" :disabled="!searchMatches.length">替换</button>
+        <button class="search-bar-btn" @click="searchReplaceAll()" :disabled="!searchMatches.length">全部</button>
+      </div>
+      <div class="search-bar-hint muted" x-show="!searchActiveEl && searchOpen">
+        <span>请先点击一个文本编辑区域，再使用 Cmd+F</span>
+      </div>
+    </div>
+  </div>

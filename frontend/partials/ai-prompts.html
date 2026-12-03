@@ -1,0 +1,46 @@
+        <!-- ══ 提示词 ═════════════════════════════════════════════════ -->
+        <div x-show="aiSubTab==='prompts'">
+          <section class="settings-section ai-section">
+            <h3 class="ai-section-title">📝 自定义提示词模板</h3>
+            <p class="ai-section-desc">
+              覆盖每个 AI 操作的 system prompt。留空则用 Hatch 内置的默认提示。改完点保存即生效（无需重启）。
+            </p>
+            <template x-for="(op, index) in promptOps" :key="op.key">
+              <div>
+                <div class="prompt-group-header" x-show="index === 0 || promptOps[index-1].group !== op.group" x-text="op.group"></div>
+              <div class="prompt-card">
+                <label class="field-label prompt-card-header">
+                  <span class="prompt-card-title">
+                    <span x-text="op.label"></span>
+                    <span class="prompt-card-op" x-text="'(' + op.key + ')'"></span>
+                  </span>
+                  <span class="prompt-card-actions">
+                    <span class="prompt-status-on" x-show="(promptTemplates[op.key]||'').trim()">● 已覆盖</span>
+                    <span class="prompt-status-off" x-show="!(promptTemplates[op.key]||'').trim()">○ 使用默认</span>
+                    <button class="btn-edit" type="button" @click="togglePromptDefault(op.key)" x-text="promptDefaultsOpen[op.key] ? '收起默认' : '查看默认'"></button>
+                    <button class="btn-edit" type="button" @click="copyToClipboard(promptDefaults[op.key], '默认 Prompt')" title="复制默认 Prompt 到剪贴板">⧉ 复制默认</button>
+                    <button class="btn-edit" type="button" @click="useDefaultAsTemplate(op.key)" title="把默认 Prompt 复制到下面，方便基于它修改">↓ 以默认为模板</button>
+                  </span>
+                </label>
+
+                <pre
+                  class="prompt-default-block"
+                  x-show="promptDefaultsOpen[op.key]"
+                  x-text="promptDefaults[op.key] || '(加载中…)'"
+                ></pre>
+
+                <textarea
+                  x-model="promptTemplates[op.key]"
+                  placeholder="留空 = 使用上方默认；填入内容则完全替换。"
+                  class="field-textarea"
+                  rows="4"
+                ></textarea>
+              </div>
+              </div>
+            </template>
+            <div class="prompt-actions-row prompt-save-bar">
+              <button @click="savePromptTemplates()" :aria-busy="promptSaving">💾 保存模板</button>
+              <button class="secondary" @click="resetPromptTemplate()">↺ 全部清空（恢复默认）</button>
+            </div>
+          </section>
+        </div>

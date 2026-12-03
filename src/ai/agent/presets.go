@@ -65,17 +65,15 @@ func MigrateLegacyCodexPresets(presets []config.CodexPreset) ([]config.CodexPres
 
 // migratePresets replaces every preset that still equals one of its former
 // defaults (any generation) with the current default of the same ID.
-func migratePresets[P interface {
-	config.ClaudeCodePreset | config.CodexPreset
-}](presets []P, legacy []P, defaults []P) ([]P, bool) {
-	current := make(map[string]P, len(defaults))
+func migratePresets(presets, legacy, defaults []config.AgentPreset) ([]config.AgentPreset, bool) {
+	current := make(map[string]config.AgentPreset, len(defaults))
 	for _, p := range defaults {
-		current[idOf(p)] = p
+		current[p.ID] = p
 	}
-	out := make([]P, len(presets))
+	out := make([]config.AgentPreset, len(presets))
 	copy(out, presets)
 	changed := false
-	isLegacy := func(p P) bool {
+	isLegacy := func(p config.AgentPreset) bool {
 		for _, old := range legacy {
 			if old == p {
 				return true
@@ -87,18 +85,8 @@ func migratePresets[P interface {
 		if !isLegacy(p) {
 			continue
 		}
-		out[i] = current[idOf(p)]
+		out[i] = current[p.ID]
 		changed = true
 	}
 	return out, changed
-}
-
-func idOf[P config.ClaudeCodePreset | config.CodexPreset](p P) string {
-	switch v := any(p).(type) {
-	case config.ClaudeCodePreset:
-		return v.ID
-	case config.CodexPreset:
-		return v.ID
-	}
-	return ""
 }

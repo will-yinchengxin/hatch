@@ -42,3 +42,8 @@ memory/
 /*TEST*.md
 /docs/plans/
 /scratch/
+
+.agent-handoff/
+/output/
+/outputs/
+/excalidraw.log

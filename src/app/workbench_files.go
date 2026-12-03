@@ -83,6 +83,7 @@ func (a *App) TrashScriptFile(path string) (string, error) {
 		}
 		a.cfg.ScriptOrders[dir] = kept
 	}
+	go a.ApplyAllSchedules()
 	return dst, a.cfg.Save()
 }
 

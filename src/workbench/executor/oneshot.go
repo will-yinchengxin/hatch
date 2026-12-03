@@ -2,12 +2,16 @@ package executor
 
 import (
 	"bufio"
+	"bytes"
+	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"sort"
 	"strings"
 	"sync"
+	"unicode/utf8"
 )
 
 // OneshotResult is returned when the process exits.
@@ -92,39 +96,32 @@ func runOneshotInternal(
 
 	stdoutPipe, err := cmd.StdoutPipe()
 	if err != nil {
+		doneFnOnError(doneFn)
 		return nil, fmt.Errorf("stdout pipe: %w", err)
 	}
 	stderrPipe, err := cmd.StderrPipe()
 	if err != nil {
+		doneFnOnError(doneFn)
 		return nil, fmt.Errorf("stderr pipe: %w", err)
 	}
 
 	if err := cmd.Start(); err != nil {
+		doneFnOnError(doneFn)
 		return nil, fmt.Errorf("start: %w", err)
 	}
 
-	var (
-		stdoutBuf, stderrBuf []byte
-		mu                   sync.Mutex
-		wg                   sync.WaitGroup
-	)
-
-	collect := func(scanner *bufio.Scanner, stream string, buf *[]byte) {
-		defer wg.Done()
-		for scanner.Scan() {
-			line := scanner.Text()
-			mu.Lock()
-			*buf = append(*buf, []byte(line+"\n")...)
-			mu.Unlock()
-			if logFn != nil {
-				logFn(line, stream)
-			}
-		}
-	}
-
+	var stdout, stderr string
+	var stdoutErr, stderrErr error
+	var wg sync.WaitGroup
 	wg.Add(2)
-	go collect(bufio.NewScanner(stdoutPipe), "stdout", &stdoutBuf)
-	go collect(bufio.NewScanner(stderrPipe), "stderr", &stderrBuf)
+	go func() {
+		defer wg.Done()
+		stdout, stdoutErr = collectOutput(stdoutPipe, "stdout", logFn)
+	}()
+	go func() {
+		defer wg.Done()
+		stderr, stderrErr = collectOutput(stderrPipe, "stderr", logFn)
+	}()
 	wg.Wait()
 
 	exitCode := 0
@@ -132,8 +129,14 @@ func runOneshotInternal(
 		if exitErr, ok := err.(*exec.ExitError); ok {
 			exitCode = exitErr.ExitCode()
 		} else {
+			doneFnOnError(doneFn)
 			return nil, err
 		}
+	}
+
+	if readErr := errors.Join(stdoutErr, stderrErr); readErr != nil {
+		doneFnOnError(doneFn)
+		return nil, readErr
 	}
 
 	if doneFn != nil {
@@ -142,9 +145,70 @@ func runOneshotInternal(
 
 	return &OneshotResult{
 		ExitCode: exitCode,
-		Stdout:   string(stdoutBuf),
-		Stderr:   string(stderrBuf),
+		Stdout:   stdout,
+		Stderr:   stderr,
 	}, nil
+}
+
+func doneFnOnError(doneFn func(int)) {
+	if doneFn != nil {
+		doneFn(-1)
+	}
+}
+
+const outputTailLimit = 64 << 10
+
+// collectOutput emits ordinary lines as before and breaks very long lines into
+// bounded chunks. Only the last outputTailLimit bytes are retained in the result.
+func collectOutput(src io.Reader, stream string, logFn func(line, stream string)) (string, error) {
+	r := bufio.NewReaderSize(src, outputTailLimit)
+	tail := make([]byte, 0, outputTailLimit)
+	var pending []byte
+	fragmented := false
+	for {
+		part, err := r.ReadSlice('\n')
+		if excess := len(tail) + len(part) - outputTailLimit; excess > 0 {
+			tail = tail[:copy(tail, tail[excess:])]
+		}
+		tail = append(tail, part...)
+
+		chunk := part
+		if len(pending) > 0 {
+			chunk = append(pending, part...)
+			pending = nil
+		}
+		endOfLine := bytes.HasSuffix(chunk, []byte{'\n'})
+		if endOfLine {
+			chunk = bytes.TrimSuffix(chunk[:len(chunk)-1], []byte{'\r'})
+		}
+		if err == bufio.ErrBufferFull {
+			// Keep a split UTF-8 sequence (or a potential CRLF) for the next chunk.
+			split := len(chunk)
+			for i := split - 1; i >= 0 && i >= split-utf8.UTFMax; i-- {
+				if utf8.RuneStart(chunk[i]) {
+					if !utf8.FullRune(chunk[i:]) || chunk[i] == '\r' {
+						pending = bytes.Clone(chunk[i:])
+						chunk = chunk[:i]
+					}
+					break
+				}
+			}
+		}
+		if logFn != nil && (len(chunk) > 0 || (endOfLine && !fragmented)) {
+			logFn(string(chunk), stream)
+		}
+		if err == bufio.ErrBufferFull {
+			fragmented = true
+			continue
+		}
+		if err == io.EOF {
+			return string(tail), nil
+		}
+		if err != nil {
+			return string(tail), fmt.Errorf("%s: %w", stream, err)
+		}
+		fragmented = false
+	}
 }
 
 // mergeEnv combines os.Environ() with override map (override wins).

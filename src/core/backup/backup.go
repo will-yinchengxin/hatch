@@ -1,11 +1,12 @@
-// Package backup exports and restores Hatch's own data (config.json,
-// scripts.json and the skills master store) as a single zip.
+// Package backup exports and restores Hatch application data as a ZIP archive.
 package backup
 
 import (
 	"archive/zip"
+	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -21,109 +22,197 @@ type Result struct {
 	NumFiles int    `json:"numFiles"`
 }
 
-// Export writes <targetDir>/hatch-backup-<ts>.zip (default ~/Desktop) holding
-// config.json, scripts.json (if any) and every file under skillsDir.
-func Export(targetDir, skillsDir string) (Result, error) {
+var dataFiles = []string{"config.json", "scripts.json", "memos.json"}
+
+func trees(hatchDir, skillsDir string, memoFilesDir []string) []struct{ prefix, dir string } {
+	memoDir := filepath.Join(hatchDir, "memo-files")
+	if len(memoFilesDir) > 0 && memoFilesDir[0] != "" {
+		memoDir = memoFilesDir[0]
+	}
+	return []struct{ prefix, dir string }{
+		{"skills/", skillsDir},
+		{"memo-files/", memoDir},
+		{"mcp-parked/", filepath.Join(hatchDir, "mcp-parked")},
+	}
+}
+
+// Export writes a private archive of Hatch data, including optional custom memo attachments.
+func Export(targetDir, skillsDir string, memoFilesDir ...string) (Result, error) {
 	if strings.TrimSpace(targetDir) == "" {
-		home, _ := os.UserHomeDir()
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return Result{}, err
+		}
 		targetDir = filepath.Join(home, "Desktop")
 	}
 	if err := os.MkdirAll(targetDir, 0o755); err != nil {
 		return Result{}, err
 	}
-	zipPath := filepath.Join(targetDir, "hatch-backup-"+time.Now().Format("20060102-150405")+".zip")
-	f, err := os.Create(zipPath)
+	hatchDir, err := fsutil.AppDataDir()
 	if err != nil {
 		return Result{}, err
 	}
-	defer f.Close()
-
+	stamp := time.Now().Format("20060102-150405")
+	f, err := os.CreateTemp(targetDir, "hatch-backup-"+stamp+"-*.zip")
+	if err != nil {
+		return Result{}, err
+	}
+	completed := false
+	defer func() {
+		_ = f.Close()
+		if !completed {
+			_ = os.Remove(f.Name())
+		}
+	}()
 	zw := zip.NewWriter(f)
 	numFiles := 0
-	addFile := func(srcPath, rel string) error {
-		data, err := os.ReadFile(srcPath)
-		if err != nil {
-			return nil // skip missing
-		}
-		w, err := zw.Create(rel)
+	addFile := func(src, name string) error {
+		in, err := os.Open(src)
 		if err != nil {
 			return err
 		}
-		if _, err := w.Write(data); err != nil {
+		defer in.Close()
+		header := &zip.FileHeader{Name: name, Method: zip.Deflate}
+		header.SetMode(0o600)
+		w, err := zw.CreateHeader(header)
+		if err != nil {
+			return err
+		}
+		if _, err := io.Copy(w, in); err != nil {
 			return err
 		}
 		numFiles++
 		return nil
 	}
 
-	if hatchDir, err := fsutil.AppDataDir(); err == nil {
-		_ = addFile(filepath.Join(hatchDir, "config.json"), "config.json")
-		_ = addFile(filepath.Join(hatchDir, "scripts.json"), "scripts.json")
+	for _, name := range dataFiles {
+		if err := addFile(filepath.Join(hatchDir, name), name); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return Result{}, fmt.Errorf("backup %s: %w", name, err)
+		}
 	}
-
-	// skills dir (best-effort, recursively)
-	if skillsDir != "" {
-		_ = filepath.WalkDir(skillsDir, func(path string, d os.DirEntry, err error) error {
-			if err != nil || d.IsDir() {
+	for _, tree := range trees(hatchDir, skillsDir, memoFilesDir) {
+		if tree.dir == "" {
+			continue
+		}
+		err := filepath.WalkDir(tree.dir, func(path string, entry fs.DirEntry, err error) error {
+			if path == tree.dir && errors.Is(err, fs.ErrNotExist) {
 				return nil
 			}
-			// Relative to skillsDir itself: entries are skills/<name>/…, which is
-			// what Import expects (older builds wrote skills/skills/<name>/…).
-			rel, _ := filepath.Rel(skillsDir, path)
-			return addFile(path, filepath.ToSlash(filepath.Join("skills", rel)))
+			if err != nil {
+				return err
+			}
+			if !entry.Type().IsRegular() || filepath.Clean(path) == filepath.Clean(f.Name()) {
+				return nil
+			}
+			rel, err := filepath.Rel(tree.dir, path)
+			if err != nil {
+				return err
+			}
+			return addFile(path, tree.prefix+filepath.ToSlash(rel))
 		})
+		if err != nil {
+			return Result{}, fmt.Errorf("backup %s: %w", tree.prefix, err)
+		}
 	}
-
 	if err := zw.Close(); err != nil {
 		return Result{}, err
 	}
-	fi, _ := f.Stat()
-	return Result{Path: zipPath, Size: fi.Size(), NumFiles: numFiles}, nil
+	info, err := f.Stat()
+	if err != nil {
+		return Result{}, err
+	}
+	if err := f.Close(); err != nil {
+		return Result{}, err
+	}
+	completed = true
+	return Result{Path: f.Name(), Size: info.Size(), NumFiles: numFiles}, nil
 }
 
-// Import restores config.json / scripts.json into the Hatch data dir and
-// skills/* into skillsDir. It returns how many files were written; the caller
-// reloads config.
-func Import(zipPath, skillsDir string) (int, error) {
+// Import restores known files to caller-selected data locations. Each file is
+// replaced atomically. If a later entry fails, the count reports completed writes.
+func Import(zipPath, skillsDir string, memoFilesDir ...string) (int, error) {
 	r, err := zip.OpenReader(zipPath)
 	if err != nil {
 		return 0, err
 	}
 	defer r.Close()
-
 	hatchDir, err := fsutil.AppDataDir()
 	if err != nil {
-		return 0, fmt.Errorf("无法定位 user config dir")
-	}
-	if err := os.MkdirAll(hatchDir, 0o755); err != nil {
 		return 0, err
 	}
-
 	legacy := legacySkillsPrefix(r.File)
+	roots := trees(hatchDir, skillsDir, memoFilesDir)
+
 	restored := 0
 	for _, f := range r.File {
-		var dst string
-		switch {
-		case f.Name == "config.json", f.Name == "scripts.json":
-			dst = filepath.Join(hatchDir, f.Name)
-			// Keep the current file restorable: a wrong zip shouldn't cost the config.
-			if err := fsutil.BackupIfExists(dst); err != nil {
-				return restored, err
-			}
-		case strings.HasPrefix(f.Name, "skills/"):
-			dst = filepath.Join(skillsDir, strings.TrimPrefix(strings.TrimPrefix(f.Name, "skills/"), legacy))
-			if !fsutil.IsPathInside(dst, skillsDir) { // zip-slip: "skills/../../x"
-				continue
-			}
-			_ = os.MkdirAll(filepath.Dir(dst), 0o755)
-		default:
+		if !f.Mode().IsRegular() {
 			continue
 		}
-		if err := writeZipEntry(f, dst); err == nil {
-			restored++
+		dst, root := "", hatchDir
+		core := f.Name == "config.json" || f.Name == "scripts.json" || f.Name == "memos.json"
+		if core {
+			dst = filepath.Join(root, f.Name)
+		} else {
+			for _, tree := range roots {
+				relative, ok := strings.CutPrefix(f.Name, tree.prefix)
+				if !ok || tree.dir == "" {
+					continue
+				}
+				if tree.prefix == "skills/" {
+					relative = strings.TrimPrefix(relative, legacy)
+				}
+				root = tree.dir
+				dst = filepath.Join(root, relative)
+				break
+			}
 		}
+		if dst == "" || !fsutil.IsPathInside(dst, root) || filepath.Clean(dst) == filepath.Clean(root) {
+			continue
+		}
+		if err := ensureRestoreParent(root, dst); err != nil {
+			return restored, fmt.Errorf("restore %s: %w", f.Name, err)
+		}
+		if core {
+			if err := fsutil.BackupIfExists(dst); err != nil {
+				return restored, fmt.Errorf("backup %s before restore: %w", f.Name, err)
+			}
+		}
+		if err := writeZipEntry(f, dst); err != nil {
+			return restored, fmt.Errorf("restore %s: %w", f.Name, err)
+		}
+		restored++
 	}
 	return restored, nil
+}
+
+// Resolve a configured root as the operator's chosen destination. Reject
+// symlink components beneath it so an archive cannot write outside that root.
+func ensureRestoreParent(root, dst string) error {
+	if err := os.MkdirAll(root, 0o700); err != nil {
+		return err
+	}
+	relative, err := filepath.Rel(root, dst)
+	if err != nil {
+		return err
+	}
+	current := root
+	parts := strings.Split(relative, string(filepath.Separator))
+	for i, part := range parts {
+		current = filepath.Join(current, part)
+		info, err := os.Lstat(current)
+		last := i == len(parts)-1
+		switch {
+		case err == nil && info.Mode()&os.ModeSymlink != 0:
+			return fmt.Errorf("symbolic link in destination: %s", current)
+		case errors.Is(err, fs.ErrNotExist) && !last:
+			if err := os.Mkdir(current, 0o700); err != nil && !errors.Is(err, fs.ErrExist) {
+				return err
+			}
+		case err != nil && !errors.Is(err, fs.ErrNotExist):
+			return err
+		}
+	}
+	return nil
 }
 
 // legacySkillsPrefix detects zips from builds that nested skills one level too
@@ -152,19 +241,13 @@ func legacySkillsPrefix(files []*zip.File) string {
 }
 
 func writeZipEntry(f *zip.File, dst string) error {
-	if f.FileInfo().IsDir() {
-		return nil
-	}
-	rc, err := f.Open()
-	if err != nil {
+	return fsutil.AtomicWrite(dst, 0o600, func(out io.Writer) error {
+		in, err := f.Open()
+		if err != nil {
+			return err
+		}
+		defer in.Close()
+		_, err = io.Copy(out, in)
 		return err
-	}
-	defer rc.Close()
-	out, err := os.Create(dst)
-	if err != nil {
-		return err
-	}
-	defer out.Close()
-	_, err = io.Copy(out, rc)
-	return err
+	})
 }

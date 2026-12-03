@@ -1,0 +1,570 @@
+  <!-- ══════════════════════════════════════════════════════════════════
+       WORKBENCH — scripts · env · directories · runs
+  ══════════════════════════════════════════════════════════════════ -->
+  <main x-show="tab==='scripts'" class="ai-main wb-main">
+    <section class="page-hero ai-hero hero-compact scripts-hero">
+      <div>
+        <p class="eyebrow">Script Workbench</p>
+        <h1>脚本工作台</h1>
+        <p class="page-subtitle">维护本地脚本与环境变量；按 <kbd>⌘K</kbd> 搜索即可运行，AI 起草的修改需确认后才会写入。</p>
+      </div>
+      <div class="hero-stats">
+        <div class="hero-stat-card">
+          <div class="hero-stat-label">脚本</div>
+          <div class="hero-stat-body"><span class="hero-stat-total" x-text="totalScriptCount"></span></div>
+        </div>
+        <div class="hero-stat-card">
+          <div class="hero-stat-label">运行中</div>
+          <div class="hero-stat-body"><span class="hero-stat-total" x-text="wbRunningCount"></span></div>
+        </div>
+        <div class="hero-stat-card">
+          <div class="hero-stat-label">环境变量</div>
+          <div class="hero-stat-body"><span class="hero-stat-total" x-text="exportCount"></span></div>
+        </div>
+      </div>
+    </section>
+
+    <div class="ai-layout">
+      <nav class="ai-sidenav">
+        <button class="ai-sidenav-item" :class="wbSubTab==='scripts' ? 'active' : ''" @click="wbGo('scripts')">
+          <span class="ai-sidenav-icon">📜</span><span>脚本</span>
+          <span class="ai-sidenav-count" x-show="totalScriptCount > 0" x-text="totalScriptCount"></span>
+        </button>
+        <button class="ai-sidenav-item" :class="wbSubTab==='env' ? 'active' : ''" @click="wbGo('env')">
+          <span class="ai-sidenav-icon">🔑</span><span>环境变量</span>
+          <span class="ai-sidenav-badge badge-warn" x-show="envDirty">●</span>
+        </button>
+        <button class="ai-sidenav-item" :class="wbSubTab==='dirs' ? 'active' : ''" @click="wbGo('dirs')">
+          <span class="ai-sidenav-icon">📁</span><span>目录</span>
+          <span class="ai-sidenav-count" x-show="scriptDirs.length > 0" x-text="scriptDirs.length"></span>
+        </button>
+        <button class="ai-sidenav-item" :class="wbSubTab==='runs' ? 'active' : ''" @click="wbGo('runs')">
+          <span class="ai-sidenav-icon">🕘</span><span>运行记录</span>
+        </button>
+      </nav>
+
+      <div class="ai-content">
+
+        <!-- ══ 脚本 ════════════════════════════════════════════════════ -->
+        <div x-show="wbSubTab==='scripts'">
+          <div class="empty-state wb-empty" x-show="!loading && scriptDirs.length===0">
+            <p><strong>还没有脚本目录</strong></p>
+            <p class="muted">添加一个存放脚本的目录，Hatch 会扫描其中的可执行文件。</p>
+            <div class="add-dir-form wb-add-dir">
+              <input type="text" x-model="newDir.path" placeholder="/Users/you/tools" class="path-input" @keyup.enter="addDirectory()" />
+              <button class="btn-sm active" @click="addDirectory()" :disabled="!newDir.path.trim()">添加目录</button>
+            </div>
+          </div>
+
+          <div class="wb-split" x-show="scriptDirs.length > 0">
+            <!-- ── Master list ── -->
+            <aside class="wb-list">
+              <div class="wb-list-head">
+                <input type="search" class="search-input wb-search" x-model="wbQuery" placeholder="搜索名称、描述、标签…" @keydown.down.prevent="wbMoveSelection(1)" @keydown.up.prevent="wbMoveSelection(-1)" @keydown.enter.prevent="wbCurrent && wbOpenPane('run')" />
+                <button class="btn-sm active wb-new-btn" @click="openNewScriptDialog()" title="新建脚本">＋</button>
+              </div>
+              <div class="wb-filters">
+                <template x-for="f in wbFilterOptions" :key="f.id">
+                  <button class="wb-filter" :class="wbFilter===f.id ? 'active' : ''" @click="wbFilter=f.id" x-text="f.label + (f.count ? ' ' + f.count : '')"></button>
+                </template>
+              </div>
+              <div class="wb-list-body">
+                <div class="loading-wrap wb-list-loading" x-show="loading && !allScripts.length"><progress></progress></div>
+                <p class="muted wb-list-empty" x-show="!loading && wbGroups.length===0">没有匹配的脚本</p>
+                <template x-for="g in wbGroups" :key="g.key">
+                  <div class="wb-group">
+                    <div class="wb-group-label">
+                      <span x-text="g.label"></span>
+                      <span class="wb-group-count" x-text="g.items.length"></span>
+                    </div>
+                    <template x-for="s in g.items" :key="g.key + s.path">
+                      <button class="wb-item" :class="{ active: wbSelected===s.path }" @click="wbSelect(s)" :title="s.path">
+                        <span class="wb-item-dot" :class="wbStatusClass(s)"></span>
+                        <span class="wb-item-main">
+                          <span class="wb-item-name" x-text="s.name"></span>
+                          <span class="wb-item-desc" x-text="wbItemSub(s)"></span>
+                        </span>
+                        <span class="wb-item-meta">
+                          <span class="wb-item-star" x-show="s.favorite">★</span>
+                          <span class="wb-item-type" x-show="s.type==='service'">服务</span>
+                          <span class="wb-item-type" x-show="s.schedule">⏱</span>
+                        </span>
+                      </button>
+                    </template>
+                  </div>
+                </template>
+              </div>
+              <div class="wb-list-foot muted">
+                <span><kbd>⌘K</kbd> 快速运行</span>
+                <span><kbd>↑</kbd><kbd>↓</kbd> 切换</span>
+              </div>
+            </aside>
+
+            <!-- ── Detail ── -->
+            <section class="wb-detail">
+              <template x-if="!wbCurrent">
+                <div class="empty-state wb-detail-empty">
+                  <p><strong>选择左侧的脚本</strong></p>
+                  <p class="muted">或按 <kbd>⌘K</kbd> 搜索后直接运行。</p>
+                  <button class="btn-sm" @click="openNewScriptDialog()">＋ 新建脚本</button>
+                </div>
+              </template>
+
+              <template x-if="wbCurrent">
+                <div class="wb-detail-inner">
+                  <header class="wb-detail-head">
+                    <div class="wb-detail-title">
+                      <span class="wb-lang" x-text="langIcon(wbCurrent.language)"></span>
+                      <div class="wb-detail-title-text">
+                        <h2 x-text="wbCurrent.name"></h2>
+                        <button class="wb-path" @click="copyToClipboard(wbCurrent.path, '路径')" :title="'复制路径 ' + wbCurrent.path" x-text="wbDisplayPath(wbCurrent)"></button>
+                      </div>
+                    </div>
+                    <div class="wb-detail-actions">
+                      <button class="icon-btn wb-star" :class="{ on: wbCurrent.favorite }" @click="toggleFavorite(wbCurrent)" :title="wbCurrent.favorite ? '取消收藏' : '收藏（置顶）'" x-text="wbCurrent.favorite ? '★' : '☆'"></button>
+                      <button class="btn-sm" @click="copyToClipboard(wbShellCommand(wbCurrent), '终端命令')" title="复制可在终端执行的命令">⧉ 命令</button>
+                      <button class="btn-sm" @click="revealFile(wbCurrent.path)" title="在 Finder 中显示">Finder</button>
+                      <button class="icon-btn danger" @click="trashScript(wbCurrent)" title="移到废纸篓">🗑</button>
+                    </div>
+                  </header>
+                  <p class="wb-desc" :class="!wbCurrent.desc ? 'muted' : ''" x-text="wbCurrent.desc || '暂无描述 — 在「配置」里补充，或用 ✦ AI 补全'"></p>
+                  <div class="wb-chips">
+                    <span class="badge" :class="'lang-' + wbCurrent.language" x-text="wbCurrent.language"></span>
+                    <span class="badge" :class="'type-' + wbCurrent.type" x-text="wbCurrent.type === 'service' ? '服务' : '一次性'"></span>
+                    <span class="badge" x-show="wbCurrent.schedule" x-text="'⏱ ' + wbCurrent.schedule"></span>
+                    <span class="badge" x-show="Object.keys(wbCurrent.env || {}).length" x-text="'env ' + Object.keys(wbCurrent.env || {}).length"></span>
+                    <template x-for="t in (wbCurrent.tags || [])" :key="t"><span class="cmd-tag tag-chip" x-text="t"></span></template>
+                  </div>
+
+                  <nav class="wb-tabs">
+                    <button :class="wbPane==='run' ? 'active' : ''" @click="wbOpenPane('run')">▶ 运行</button>
+                    <button :class="wbPane==='code' ? 'active' : ''" @click="wbOpenPane('code')">代码<span class="wb-dirty-dot" x-show="wbCodeDirty">●</span></button>
+                    <button :class="wbPane==='config' ? 'active' : ''" @click="wbOpenPane('config')">配置<span class="wb-dirty-dot" x-show="wbFormDirty">●</span></button>
+                    <button :class="wbPane==='history' ? 'active' : ''" @click="wbOpenPane('history')">历史</button>
+                  </nav>
+
+                  <!-- ── 运行 ── -->
+                  <div class="wb-pane" x-show="wbPane==='run'">
+                    <template x-if="wbHealth.path === wbCurrent.path && wbHealth.result">
+                      <div class="wb-health" :class="(wbHealth.result.missingDeps || []).length || (wbHealth.result.healthUrl && !wbHealth.result.healthOk) ? 'is-warn' : 'is-ok'">
+                        <template x-if="(wbHealth.result.missingDeps || []).length">
+                          <span>⚠ 缺少依赖命令：<code x-text="wbHealth.result.missingDeps.join(', ')"></code>，运行可能失败</span>
+                        </template>
+                        <template x-if="!(wbHealth.result.missingDeps || []).length && (wbCurrent.requires || []).length">
+                          <span>✓ 依赖齐全</span>
+                        </template>
+                        <template x-if="wbHealth.result.healthUrl">
+                          <span x-text="wbHealth.result.healthOk ? '✓ 健康检查 ' + wbHealth.result.healthStatus + ' · ' + wbHealth.result.healthLatencyMs + 'ms' : '✗ 健康检查失败：' + (wbHealth.result.healthError || ('HTTP ' + wbHealth.result.healthStatus))"></span>
+                        </template>
+                        <button class="icon-btn" @click="wbCheckHealth(wbCurrent, true)" :aria-busy="wbHealth.loading" title="重新检查">↻</button>
+                      </div>
+                    </template>
+                    <template x-if="wbCurrent.type==='service'">
+                      <div class="wb-service">
+                        <div class="status-info">
+                          <span class="status-dot" :class="statuses[wbCurrent.path]==='running' ? 'dot-running' : 'dot-stopped'"></span>
+                          <span class="status-label" x-text="statuses[wbCurrent.path]==='running' ? '运行中' : '已停止'"></span>
+                        </div>
+                        <div class="service-actions">
+                          <template x-for="cmd in wbServiceCommands(wbCurrent)" :key="cmd">
+                            <button @click="serviceAction(wbCurrent, cmd)"
+                              :disabled="(cmd==='start' && statuses[wbCurrent.path]==='running') || (cmd==='stop' && statuses[wbCurrent.path]!=='running' && !(wbCurrent.commands || []).includes('stop'))"
+                              :class="cmd==='start' ? 'btn-start' : cmd==='stop' ? 'btn-stop' : 'btn-restart'"
+                              x-text="cmdLabel(cmd)"></button>
+                          </template>
+                        </div>
+                      </div>
+                    </template>
+
+                    <template x-if="wbCurrent.type!=='service'">
+                      <div class="wb-run-form">
+                        <template x-if="(wbCurrent.args || []).length > 0">
+                          <div class="wb-arg-grid">
+                            <template x-for="(a, i) in wbCurrent.args" :key="i">
+                              <label class="wb-arg">
+                                <span class="wb-arg-label">
+                                  <span x-text="a.name"></span>
+                                  <code x-show="a.flag" x-text="a.flag"></code>
+                                  <span class="wb-req" x-show="a.required">必填</span>
+                                </span>
+                                <input type="text" class="field-input" :placeholder="a.default ? '默认 ' + a.default : (a.required ? '必填' : '可选，留空用脚本默认')"
+                                  :value="wbArgValue(wbCurrent.path, i)" @input="wbSetArgValue(wbCurrent.path, i, $event.target.value)"
+                                  @keydown.meta.enter.prevent="wbRun(wbCurrent)" @keydown.enter.prevent="wbRun(wbCurrent)" />
+                              </label>
+                            </template>
+                          </div>
+                        </template>
+                        <template x-if="wbCurrent.args === null || wbCurrent.args === undefined">
+                          <input type="text" class="field-input wb-raw-args" x-model="scriptArgs[wbCurrent.path]"
+                            placeholder="运行参数（可选，支持引号）" @keydown.enter.prevent="wbRun(wbCurrent)" />
+                        </template>
+                        <div class="wb-run-row">
+                          <button class="run-btn" @click="wbRun(wbCurrent)" :disabled="!!runningSet[wbCurrent.path]" :aria-busy="runningSet[wbCurrent.path] ? true : null">▶ 运行</button>
+                          <span class="wb-run-preview" :title="wbShellCommand(wbCurrent, true)" x-text="'$ ' + wbShellCommand(wbCurrent, true)"></span>
+                        </div>
+                      </div>
+                    </template>
+
+                    <div class="wb-presets" x-show="normalizedPresets(wbCurrent).length > 0">
+                      <span class="wb-presets-label">预设</span>
+                      <template x-for="p in normalizedPresets(wbCurrent)" :key="p.name + ':' + p.args">
+                        <button class="preset-btn" :class="presetClass(p)" @click="wbRunPreset(wbCurrent, p)" :disabled="isPresetDisabled(wbCurrent, p)" :title="'参数: ' + p.args" x-text="presetButtonLabel(p)"></button>
+                      </template>
+                    </div>
+
+                    <p class="wb-env-note muted" x-show="Object.keys(wbCurrent.env || {}).length || exportCount">
+                      运行环境：登录 shell + <code>~/.zshrc</code>（含 <span x-text="exportCount"></span> 个全局变量）<template x-if="Object.keys(wbCurrent.env || {}).length"><span>，再叠加脚本变量 <code x-text="Object.keys(wbCurrent.env || {}).join(', ')"></code></span></template>
+                    </p>
+
+                    <div class="wb-console">
+                      <div class="wb-console-bar">
+                        <span x-show="runningSet[wbCurrent.path]" class="log-status-running">● 运行中</span>
+                        <template x-if="!runningSet[wbCurrent.path] && scriptExitCodes[wbCurrent.path] !== undefined">
+                          <span :class="scriptExitCodes[wbCurrent.path]===0 ? 'log-status-ok' : 'log-status-err'" x-text="scriptExitCodes[wbCurrent.path]===0 ? '✓ 成功 · exit 0' : '✗ 失败 · exit ' + scriptExitCodes[wbCurrent.path]"></span>
+                        </template>
+                        <span class="log-status-default" x-show="!runningSet[wbCurrent.path] && scriptExitCodes[wbCurrent.path] === undefined" x-text="logLines(wbCurrent.path).length ? logLines(wbCurrent.path).length + ' 行输出' : '输出'"></span>
+                        <span class="wb-console-actions">
+                          <button class="icon-btn" @click="copyToClipboard(logLines(wbCurrent.path).map(l => l.line).join('\n'), '输出')" :disabled="!logLines(wbCurrent.path).length" title="复制输出">⧉</button>
+                          <button class="icon-btn" @click="clearLog(wbCurrent.path)" :disabled="!logLines(wbCurrent.path).length" title="清空">✕</button>
+                        </span>
+                      </div>
+                      <pre class="log-pre wb-console-pre" :id="'log-' + safeId(wbCurrent.path)"><template x-if="!logLines(wbCurrent.path).length"><span class="log-empty" x-text="runningSet[wbCurrent.path] ? '等待输出…' : '运行后输出显示在这里'"></span></template><template x-for="(l, i) in logLines(wbCurrent.path)" :key="i"><span :class="l.stream==='stderr' ? 'log-stderr' : 'log-stdout'" x-text="l.line + '\n'"></span></template></pre>
+                    </div>
+                  </div>
+
+                  <!-- ── 代码 ── -->
+                  <div class="wb-pane" x-show="wbPane==='code'">
+                    <div class="wb-ai-bar">
+                      <span class="wb-ai-label">✦ AI</span>
+                      <input type="text" class="field-input" x-model="wbAI.instruction" placeholder="让 AI 修改：如「加参数校验」「失败时发通知」「改写成 python3」" @keydown.enter.prevent="wbAIGenerate()" :disabled="wbAI.busy || !!wbCode.blocked" />
+                      <button class="btn-sm active" @click="wbAIGenerate()" :aria-busy="wbAI.busy" :disabled="wbAI.busy || !!wbCode.blocked || !wbAI.instruction.trim()">生成修改</button>
+                    </div>
+                    <p class="field-hint" x-show="!aiReady">AI 未启用：请先在 ✦ AI → 连接 中配置。</p>
+
+                    <template x-if="wbAI.result !== null">
+                      <div class="wb-diff">
+                        <div class="wb-diff-head">
+                          <strong>AI 建议的修改</strong>
+                          <span class="muted" x-text="'+' + wbAI.stats.add + ' / -' + wbAI.stats.del + ' 行'"></span>
+                          <span class="wb-diff-actions">
+                            <button class="btn-sm" @click="wbAIDiscard()">放弃</button>
+                            <button class="btn-sm active" @click="wbAIAccept()">采用到编辑器</button>
+                          </span>
+                        </div>
+                        <pre class="wb-diff-body"><template x-for="(d, i) in wbAI.diff" :key="i"><span :class="'wb-diff-' + d.type" x-text="(d.type==='add' ? '+ ' : d.type==='del' ? '- ' : d.type==='gap' ? '  ' : '  ') + d.text + '\n'"></span></template></pre>
+                      </div>
+                    </template>
+
+                    <div class="wb-editor">
+                      <div class="wb-editor-bar">
+                        <span class="muted" x-text="wbCode.loading ? '读取中…' : wbCode.blocked ? '只读 · ' + formatBytes(wbCode.size) : (wbCodeDirty ? '● 未保存' : '已保存')"></span>
+                        <span class="wb-editor-actions" x-show="!wbCode.blocked">
+                          <button class="btn-sm" @click="wbRevertCode()" :disabled="!wbCodeDirty">还原</button>
+                          <button class="btn-sm active" @click="wbSaveCode()" :aria-busy="wbCode.saving" :disabled="!wbCodeDirty || wbCode.saving">保存 <kbd>⌘S</kbd></button>
+                        </span>
+                      </div>
+                      <div class="wb-code-blocked" x-show="wbCode.blocked">
+                        <strong x-text="wbCode.blocked === 'binary' ? '这是二进制文件，无法作为文本显示' : '文件超过 1 MB，编辑器不加载以免卡顿'"></strong>
+                        <p class="muted" x-text="wbCode.blocked === 'binary' ? '可执行程序（如 kubectl）可以照常在「运行」中使用；名称、描述、参数请在「配置」里手动填写。' : '请用外部编辑器打开修改。'"></p>
+                        <div class="wb-code-blocked-actions">
+                          <button class="btn-sm" @click="revealFile(wbCode.path)">在 Finder 中显示</button>
+                          <button class="btn-sm active" @click="wbOpenPane('config')">去配置</button>
+                        </div>
+                      </div>
+                      <textarea class="wb-code" x-show="!wbCode.blocked" x-model="wbCode.content" spellcheck="false" @keydown.meta.s.prevent="wbSaveCode()" @keydown.tab.prevent="wbInsertTab($event)"></textarea>
+                    </div>
+                  </div>
+
+                  <!-- ── 配置 ── -->
+                  <div class="wb-pane" x-show="wbPane==='config'">
+                    <div class="wb-form-bar">
+                      <button class="btn-sm" @click="wbAIFillConfig()" :aria-busy="aiBusyScript===wbCurrent.path" :disabled="!!aiBusyScript" title="AI 阅读脚本后填写名称、描述、参数等，保存前可修改">✦ AI 补全</button>
+                      <span class="wb-form-bar-spacer"></span>
+                      <button class="btn-sm secondary danger-text" @click="wbResetConfig()" title="清除手动配置，恢复自动检测">恢复自动检测</button>
+                      <button class="btn-sm active" @click="wbSaveConfig()" :aria-busy="editSaving" :disabled="!wbFormDirty || editSaving">保存配置</button>
+                    </div>
+
+                    <div class="wb-form-section">
+                      <h4>基本信息</h4>
+                      <div class="wb-form-grid">
+                        <label><span class="field-label">显示名称</span><input type="text" class="field-input" x-model="editForm.name" /></label>
+                        <label><span class="field-label">标签 <span class="muted text-xs">逗号分隔</span></span><input type="text" class="field-input" x-model="editForm.tagsRaw" placeholder="日报, 运维" /></label>
+                        <label class="wb-span-2"><span class="field-label">描述</span><input type="text" class="field-input" x-model="editForm.desc" placeholder="一句话说明脚本做什么" /></label>
+                      </div>
+                      <div class="wb-seg">
+                        <button :class="editForm.type==='oneshot' ? 'active' : ''" @click="editForm.type='oneshot'">一次性脚本</button>
+                        <button :class="editForm.type==='service' ? 'active' : ''" @click="editForm.type='service'">常驻服务（start / stop）</button>
+                      </div>
+                    </div>
+
+                    <div class="wb-form-section" x-show="editForm.type==='oneshot'">
+                      <div class="wb-form-section-head">
+                        <h4>参数</h4>
+                        <div class="wb-seg wb-seg-sm">
+                          <button :class="editForm.argMode==='fields' ? 'active' : ''" @click="editForm.argMode='fields'">字段</button>
+                          <button :class="editForm.argMode==='free' ? 'active' : ''" @click="editForm.argMode='free'">自由输入</button>
+                          <button :class="editForm.argMode==='none' ? 'active' : ''" @click="editForm.argMode='none'">无参数</button>
+                        </div>
+                      </div>
+                      <template x-if="editForm.argMode==='fields'">
+                        <div>
+                          <div class="wb-rows">
+                            <template x-for="(a, i) in editForm.argDefs" :key="i">
+                              <div class="wb-row wb-row-arg">
+                                <input type="text" class="field-input" x-model="a.name" placeholder="名称" />
+                                <input type="text" class="field-input" x-model="a.flag" placeholder="--flag（空=位置参数）" />
+                                <input type="text" class="field-input" x-model="a.default" placeholder="默认值（仅提示）" />
+                                <label class="wb-check"><input type="checkbox" x-model="a.required" />必填</label>
+                                <button class="icon-btn danger" @click="editForm.argDefs.splice(i, 1)">✕</button>
+                              </div>
+                            </template>
+                          </div>
+                          <button class="btn-sm" @click="editForm.argDefs.push({ name: '', flag: '', default: '', required: false })">＋ 参数</button>
+                          <p class="field-hint">运行页会按顺序生成输入框；留空的参数不会传入，由脚本使用自己的默认值。也可在脚本头部写 <code># @hatch.arg: 名称 | --flag | 默认值 | required</code>。</p>
+                        </div>
+                      </template>
+                    </div>
+
+                    <div class="wb-form-section" x-show="editForm.type==='service'">
+                      <h4>服务控制</h4>
+                      <div class="wb-form-grid">
+                        <label><span class="field-label">子命令</span><input type="text" class="field-input" x-model="editForm.commandsRaw" placeholder="start, stop, restart, status" /></label>
+                        <label><span class="field-label">PID 文件</span><input type="text" class="field-input" x-model="editForm.pidFile" :placeholder="'/tmp/hatch/' + baseName(wbCurrent.path) + '.pid'" /></label>
+                        <label class="wb-span-2"><span class="field-label">健康检查 URL</span><input type="text" class="field-input" x-model="editForm.healthUrl" placeholder="http://localhost:8080/healthz" /></label>
+                      </div>
+                    </div>
+
+                    <div class="wb-form-section">
+                      <h4>预设 <span class="muted text-xs">一键运行的固定参数</span></h4>
+                      <div class="wb-rows">
+                        <template x-for="(p, i) in editForm.presets" :key="i">
+                          <div class="wb-row wb-row-pair">
+                            <input type="text" class="field-input" x-model="p.name" placeholder="名称，如：本月报表" />
+                            <input type="text" class="field-input" x-model="p.args" placeholder="参数，如：--month 2026-10" />
+                            <button class="icon-btn danger" @click="removePreset(i)">✕</button>
+                          </div>
+                        </template>
+                      </div>
+                      <button class="btn-sm" @click="editForm.presets.push({ name: '', args: '' })">＋ 预设</button>
+                    </div>
+
+                    <div class="wb-form-section">
+                      <h4>脚本环境变量 <span class="muted text-xs">只对这个脚本生效，覆盖同名全局变量</span></h4>
+                      <div class="wb-rows">
+                        <template x-for="(p, i) in editForm.envPairs" :key="i">
+                          <div class="wb-row wb-row-pair">
+                            <input type="text" class="field-input mono" x-model="p.key" placeholder="KEY" />
+                            <input type="text" class="field-input mono" x-model="p.value" placeholder="value" />
+                            <button class="icon-btn danger" @click="removeEnvPair(i)">✕</button>
+                          </div>
+                        </template>
+                      </div>
+                      <button class="btn-sm" @click="addEnvPair()">＋ 变量</button>
+                    </div>
+
+                    <details class="wb-form-section wb-advanced">
+                      <summary><h4>自动化与高级</h4></summary>
+                      <div class="wb-form-grid">
+                        <label><span class="field-label">定时执行</span><input type="text" class="field-input" x-model="editForm.schedule" placeholder="@every 30m / @daily 09:00 / @hourly :15" /></label>
+                        <label><span class="field-label">依赖命令</span><input type="text" class="field-input" x-model="editForm.requiresRaw" placeholder="jq, curl" /></label>
+                        <label class="wb-span-2"><span class="field-label">前置脚本 <span class="muted text-xs">每行一个路径，失败则中止</span></span><textarea class="field-textarea" rows="2" x-model="editForm.preScriptsRaw"></textarea></label>
+                      </div>
+                      <label class="form-checkbox"><input type="checkbox" x-model="editForm.notifyOnDone" /><span>运行结束后发送 macOS 通知</span></label>
+                    </details>
+                  </div>
+
+                  <!-- ── 历史 ── -->
+                  <div class="wb-pane" x-show="wbPane==='history'">
+                    <p class="muted" x-show="historyLoading">加载中…</p>
+                    <p class="muted wb-empty-inline" x-show="!historyLoading && !historyRecords.length">还没有运行记录。<button class="btn-sm" @click="wbOpenPane('run')">▶ 去运行</button></p>
+                    <div class="wb-history">
+                      <template x-for="r in historyRecords" :key="r.id">
+                        <div class="wb-history-item" :class="{ open: historyOpenId===r.id }">
+                          <div class="wb-history-row" @click="viewHistoryLog(r)">
+                            <span :class="r.exitCode===0 ? 'ok-mark' : 'err-mark'" x-text="r.exitCode===0 ? '✓' : '✗'"></span>
+                            <span class="wb-history-time" x-text="wbRelTime(r.startedAt)"></span>
+                            <code class="wb-history-args" :class="(r.args || []).length ? '' : 'is-empty'" x-text="(r.args || []).join(' ') || '无参数'"></code>
+                            <span class="muted" x-text="wbDuration(r.durationMs)"></span>
+                            <span class="wb-history-actions" @click.stop>
+                              <button class="btn-sm" @click="rerunFromHistory(r)">重跑</button>
+                              <button class="icon-btn danger" @click="deleteHistory(r)">✕</button>
+                            </span>
+                          </div>
+                          <pre class="history-record-log" x-show="historyOpenId===r.id" x-text="historyLogText"></pre>
+                        </div>
+                      </template>
+                    </div>
+                  </div>
+                </div>
+              </template>
+            </section>
+          </div>
+        </div>
+
+        <!-- ══ 环境变量 ═════════════════════════════════════════════════ -->
+        <div x-show="wbSubTab==='env'">
+          <section class="settings-section">
+            <div class="section-header-row">
+              <h3>全局环境变量</h3>
+              <div class="wb-head-actions">
+                <input type="search" class="search-input wb-env-search" x-model="envQuery" placeholder="筛选变量…" />
+                <button class="btn-sm" @click="envImportOpen = !envImportOpen">粘贴 .env</button>
+                <button class="btn-sm active" @click="envAdd()">＋ 变量</button>
+              </div>
+            </div>
+            <p class="ai-section-desc">写入 <code>~/.zshrc</code> 的 Hatch 区块：新开的终端和 Hatch 运行的脚本都会读取。<b>PATH</b> 类型会把值追加到 <code>$PATH</code>，用于存放可执行文件的目录。</p>
+
+            <div class="wb-env-import" x-show="envImportOpen" x-transition>
+              <textarea class="field-textarea mono" rows="4" x-model="envImportText" placeholder="KEY=value&#10;export OTHER=&quot;value&quot;&#10;# 注释行会被忽略"></textarea>
+              <div class="wb-env-import-actions">
+                <span class="muted" x-text="envImportPreview.length ? '识别到 ' + envImportPreview.length + ' 个变量（同名会覆盖）' : '每行一个 KEY=value'"></span>
+                <button class="btn-sm" @click="envImportOpen=false; envImportText=''">取消</button>
+                <button class="btn-sm active" @click="envImport()" :disabled="!envImportPreview.length">导入</button>
+              </div>
+            </div>
+
+            <div class="wb-env-table">
+              <div class="wb-env-row wb-env-header">
+                <span>名称</span><span>值</span><span>类型</span><span>备注</span><span></span>
+              </div>
+              <template x-for="(e, i) in envRows" :key="e._id">
+                <div class="wb-env-row" x-show="envMatches(e)" :class="{ 'has-issue': envIssue(e) }">
+                  <span class="wb-env-name">
+                    <input type="text" class="field-input mono" x-model="e.name" @input="envDirty=true" placeholder="VAR_NAME" :disabled="!!e._dir" />
+                    <small class="wb-env-issue" x-show="envIssue(e)" x-text="envIssue(e)"></small>
+                    <small class="muted" x-show="e._dir" x-text="'来自目录 ' + baseName(e._dir)"></small>
+                  </span>
+                  <span class="wb-env-value">
+                    <input :type="e.secret && !envReveal[e._id] ? 'password' : 'text'" class="field-input mono" x-model="e.value" @input="envDirty=true" placeholder="value" :disabled="!!e._dir" />
+                    <button class="icon-btn" x-show="e.secret" @click="envReveal[e._id] = !envReveal[e._id]" :title="envReveal[e._id] ? '隐藏' : '显示'" x-text="envReveal[e._id] ? '🙈' : '👁'"></button>
+                  </span>
+                  <span class="wb-env-kind">
+                    <select class="field-input" x-model="e.kind" @change="envDirty=true" :disabled="!!e._dir">
+                      <option value="var">变量</option>
+                      <option value="path">PATH</option>
+                    </select>
+                    <label class="wb-check" title="界面中隐藏值（仍以明文写入 ~/.zshrc）"><input type="checkbox" x-model="e.secret" @change="envDirty=true" />敏感</label>
+                  </span>
+                  <input type="text" class="field-input wb-env-note-input" x-model="e.note" @input="envDirty=true" placeholder="用途说明" />
+                  <span class="wb-env-ops">
+                    <button class="icon-btn" @click="copyToClipboard('$' + e.name, e.name)" :disabled="!e.name" title="复制 $变量名">⧉</button>
+                    <button class="icon-btn danger" @click="envRemove(i)" :disabled="!!e._dir" :title="e._dir ? '在「目录」中取消导出' : '删除'">✕</button>
+                  </span>
+                </div>
+              </template>
+              <p class="muted wb-env-empty" x-show="!envRows.length">还没有变量。点「＋ 变量」，或粘贴已有的 .env 内容。</p>
+            </div>
+
+            <details class="export-preview-details">
+              <summary class="export-preview-toggle muted text-sm">预览写入 ~/.zshrc 的内容</summary>
+              <pre class="preview-pre export-preview-pre" x-text="envPreview()"></pre>
+            </details>
+
+            <div class="wb-save-bar" x-show="envDirty" x-transition>
+              <span>有未保存的修改<span class="wb-env-issue" x-show="envHasIssues"> · 请先修正标红的变量</span></span>
+              <button class="btn-sm" @click="envLoad()">放弃</button>
+              <button class="btn-sm active" @click="envSave()" :aria-busy="savingExports" :disabled="envHasIssues || savingExports">保存到 ~/.zshrc</button>
+            </div>
+          </section>
+
+          <section class="settings-section">
+            <h3>脚本级变量</h3>
+            <p class="ai-section-desc">只在运行对应脚本时注入，优先级高于全局变量。在脚本的「配置」里编辑。</p>
+            <p class="muted" x-show="!wbScriptEnvList.length">暂无脚本单独设置变量。</p>
+            <div class="wb-script-env-list">
+              <template x-for="s in wbScriptEnvList" :key="s.path">
+                <button class="wb-script-env" @click="wbSelect(s, 'config'); wbGo('scripts')">
+                  <strong x-text="s.name"></strong>
+                  <code x-text="Object.keys(s.env).join('  ')"></code>
+                </button>
+              </template>
+            </div>
+          </section>
+
+          <section class="settings-section" x-show="zshrcInfo">
+            <h3>Shell</h3>
+            <div class="ws-shell-bar wb-shell-bar">
+              <span class="ws-shell-chip"><span class="ws-shell-label">Shell</span><code x-text="zshrcInfo?.shell || '-'"></code>
+                <span class="badge badge-sm" :class="zshrcInfo?.isZsh ? 'badge-ok' : 'badge-warn'" x-text="zshrcInfo?.isZsh ? '✓ zsh' : '⚠ 非 zsh'"></span></span>
+              <span class="ws-shell-chip" x-show="zshrcInfo?.zshrcPath"><span class="ws-shell-label">zshrc</span><code x-text="zshrcInfo?.zshrcPath || '-'"></code></span>
+              <span class="ws-shell-chip"><span class="ws-shell-label">Hatch 区块</span><code x-text="(zshrcInfo?.hatchLines?.length || 0) + ' 行'"></code></span>
+              <button class="btn-sm" @click="zshrcInfo?.zshrcPath && revealFile(zshrcInfo.zshrcPath)">Finder</button>
+            </div>
+          </section>
+        </div>
+
+        <!-- ══ 目录 ════════════════════════════════════════════════════ -->
+        <div x-show="wbSubTab==='dirs'">
+          <section class="settings-section">
+            <h3>脚本目录</h3>
+            <p class="ai-section-desc">Hatch 扫描这些目录中的可执行文件（不递归子目录）。给目录设置变量名后，它会作为 PATH 变量写入 <code>~/.zshrc</code>，终端里可以直接输入脚本名运行。</p>
+            <div class="dir-setting-list">
+              <template x-for="d in (cfg.directories || [])" :key="d.path">
+                <div class="dir-setting-row wb-dir-row">
+                  <div class="dir-setting-info">
+                    <strong x-text="d.exportName || baseName(d.path)"></strong>
+                    <code x-text="d.path" class="dir-setting-path"></code>
+                    <span class="muted text-xs" x-text="(dirScriptCount[d.path] || 0) + ' 个脚本'"></span>
+                  </div>
+                  <div class="dir-export-cell">
+                    <template x-if="inlineExportDir !== d.path && d.exportName">
+                      <div class="dir-export-active">
+                        <button class="badge badge-export wb-badge-btn" @click="startInlineExport(d)" title="修改变量名" x-text="'$' + d.exportName"></button>
+                        <button class="icon-btn-xs danger-text" @click="clearExport(d)" title="取消 PATH 导出">✕</button>
+                      </div>
+                    </template>
+                    <template x-if="inlineExportDir !== d.path && !d.exportName">
+                      <button class="btn-add-export" @click="startInlineExport(d)">＋ 加入 PATH</button>
+                    </template>
+                    <template x-if="inlineExportDir === d.path">
+                      <div class="dir-export-edit">
+                        <span class="mono-eq">$</span>
+                        <input type="text" x-model="inlineExportName" class="inline-export-input" placeholder="MY_SCRIPTS" @keyup.enter="confirmInlineExport()" @keyup.escape="cancelInlineExport()" />
+                        <button class="btn-sm" @click="confirmInlineExport()" :disabled="!inlineExportName.trim()">✓</button>
+                        <button class="btn-sm secondary" @click="cancelInlineExport()">✕</button>
+                      </div>
+                    </template>
+                  </div>
+                  <button class="btn-sm" @click="revealFile(d.path)">Finder</button>
+                  <button class="icon-btn danger" @click="removeDirectory(d.path)" title="移除目录（不删除文件）">✕</button>
+                </div>
+              </template>
+            </div>
+            <div class="add-dir-form">
+              <input type="text" x-model="newDir.path" placeholder="粘贴目录路径，回车添加" class="path-input" @keyup.enter="addDirectory()" />
+              <button class="btn-sm active" @click="addDirectory()" :disabled="!newDir.path.trim()">＋ 添加</button>
+            </div>
+          </section>
+        </div>
+
+        <!-- ══ 运行记录 ═════════════════════════════════════════════════ -->
+        <div x-show="wbSubTab==='runs'">
+          <section class="settings-section">
+            <div class="section-header-row">
+              <h3>最近运行</h3>
+              <span class="wb-head-actions">
+                <span class="wb-seg wb-seg-sm">
+                  <button :class="!wbRunsFailedOnly ? 'active' : ''" @click="wbRunsFailedOnly = false">全部</button>
+                  <button :class="wbRunsFailedOnly ? 'active' : ''" @click="wbRunsFailedOnly = true" x-text="'仅失败 ' + wbRecentRuns.filter(r => r.exitCode !== 0).length"></button>
+                </span>
+                <button class="btn-sm" @click="loadRecentRuns()">↻ 刷新</button>
+              </span>
+            </div>
+            <p class="muted" x-show="!wbRecentRuns.length">还没有运行记录。</p>
+            <div class="wb-history">
+              <template x-for="r in (wbRunsFailedOnly ? wbRecentRuns.filter(r => r.exitCode !== 0) : wbRecentRuns)" :key="r.id">
+                <div class="wb-history-row wb-run-row-item" @click="wbOpenRun(r)">
+                  <span :class="r.exitCode===0 ? 'ok-mark' : 'err-mark'" x-text="r.exitCode===0 ? '✓' : '✗'"></span>
+                  <strong class="wb-history-name" x-text="wbScriptName(r.script)"></strong>
+                  <code class="wb-history-args" :class="(r.args || []).length ? '' : 'is-empty'" x-text="(r.args || []).join(' ') || '无参数'"></code>
+                  <span class="muted" x-text="wbDuration(r.durationMs)"></span>
+                  <span class="wb-history-time" x-text="wbRelTime(r.startedAt)"></span>
+                </div>
+              </template>
+            </div>
+          </section>
+        </div>
+
+      </div>
+    </div>
+  </main>

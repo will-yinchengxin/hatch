@@ -1,11 +1,5 @@
 package executor
 
-import (
-	"context"
-
-	"github.com/wailsapp/wails/v2/pkg/runtime"
-)
-
 const (
 	EventLog    = "executor:log"    // {id, line, stream}  stream: stdout|stderr
 	EventDone   = "executor:done"   // {id, exitCode}
@@ -28,23 +22,30 @@ type StatusEvent struct {
 	Status string `json:"status"` // "running" | "stopped" | "error"
 }
 
-// Emitter wraps a Wails context and provides typed event helpers.
+// Emitter wraps an event callback and provides typed event helpers.
 type Emitter struct {
-	ctx context.Context
+	emit func(event string, payload any)
 }
 
-func NewEmitter(ctx context.Context) *Emitter {
-	return &Emitter{ctx: ctx}
+func NewEmitter(emit func(event string, payload any)) *Emitter {
+	return &Emitter{emit: emit}
 }
 
 func (e *Emitter) Log(id, line, stream string) {
-	runtime.EventsEmit(e.ctx, EventLog, LogEvent{ID: id, Line: line, Stream: stream})
+	e.send(EventLog, LogEvent{ID: id, Line: line, Stream: stream})
 }
 
 func (e *Emitter) Done(id string, exitCode int) {
-	runtime.EventsEmit(e.ctx, EventDone, DoneEvent{ID: id, ExitCode: exitCode})
+	e.send(EventDone, DoneEvent{ID: id, ExitCode: exitCode})
 }
 
 func (e *Emitter) Status(id, status string) {
-	runtime.EventsEmit(e.ctx, EventStatus, StatusEvent{ID: id, Status: status})
+	e.send(EventStatus, StatusEvent{ID: id, Status: status})
+}
+
+// An absent emitter or callback discards events.
+func (e *Emitter) send(event string, payload any) {
+	if e != nil && e.emit != nil {
+		e.emit(event, payload)
+	}
 }

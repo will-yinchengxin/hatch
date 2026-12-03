@@ -482,6 +482,24 @@ export namespace config {
 	        this.model = source["model"];
 	    }
 	}
+	export class AgentPreset {
+	    id: string;
+	    name: string;
+	    model: string;
+	    effortLevel: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new AgentPreset(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.id = source["id"];
+	        this.name = source["name"];
+	        this.model = source["model"];
+	        this.effortLevel = source["effortLevel"];
+	    }
+	}
 	export class ArgDef {
 	    name: string;
 	    flag: string;
@@ -498,42 +516,6 @@ export namespace config {
 	        this.flag = source["flag"];
 	        this.default = source["default"];
 	        this.required = source["required"];
-	    }
-	}
-	export class ClaudeCodePreset {
-	    id: string;
-	    name: string;
-	    model: string;
-	    effortLevel: string;
-	
-	    static createFrom(source: any = {}) {
-	        return new ClaudeCodePreset(source);
-	    }
-	
-	    constructor(source: any = {}) {
-	        if ('string' === typeof source) source = JSON.parse(source);
-	        this.id = source["id"];
-	        this.name = source["name"];
-	        this.model = source["model"];
-	        this.effortLevel = source["effortLevel"];
-	    }
-	}
-	export class CodexPreset {
-	    id: string;
-	    name: string;
-	    model: string;
-	    effortLevel: string;
-	
-	    static createFrom(source: any = {}) {
-	        return new CodexPreset(source);
-	    }
-	
-	    constructor(source: any = {}) {
-	        if ('string' === typeof source) source = JSON.parse(source);
-	        this.id = source["id"];
-	        this.name = source["name"];
-	        this.model = source["model"];
-	        this.effortLevel = source["effortLevel"];
 	    }
 	}
 	export class CommandPreset {
@@ -779,6 +761,7 @@ export namespace config {
 	    tags: string[];
 	    env?: Record<string, string>;
 	    notifyOnDone?: boolean;
+	    scheduleOverride?: boolean;
 	    schedule?: string;
 	    requires?: string[];
 	    healthUrl?: string;
@@ -805,6 +788,7 @@ export namespace config {
 	        this.tags = source["tags"];
 	        this.env = source["env"];
 	        this.notifyOnDone = source["notifyOnDone"];
+	        this.scheduleOverride = source["scheduleOverride"];
 	        this.schedule = source["schedule"];
 	        this.requires = source["requires"];
 	        this.healthUrl = source["healthUrl"];
@@ -906,9 +890,9 @@ export namespace config {
 	    memo?: MemoSettings;
 	    vpnAppDir?: string;
 	    vpnBackupDir?: string;
-	    claudeCodePresets?: ClaudeCodePreset[];
+	    claudeCodePresets?: AgentPreset[];
 	    claudeCodePresetsSeeded?: boolean;
-	    codexPresets?: CodexPreset[];
+	    codexPresets?: AgentPreset[];
 	    codexPresetsSeeded?: boolean;
 	    scriptOrders?: Record<string, Array<string>>;
 	    mcpServers?: LegacyMCPServer[];
@@ -939,9 +923,9 @@ export namespace config {
 	        this.memo = this.convertValues(source["memo"], MemoSettings);
 	        this.vpnAppDir = source["vpnAppDir"];
 	        this.vpnBackupDir = source["vpnBackupDir"];
-	        this.claudeCodePresets = this.convertValues(source["claudeCodePresets"], ClaudeCodePreset);
+	        this.claudeCodePresets = this.convertValues(source["claudeCodePresets"], AgentPreset);
 	        this.claudeCodePresetsSeeded = source["claudeCodePresetsSeeded"];
-	        this.codexPresets = this.convertValues(source["codexPresets"], CodexPreset);
+	        this.codexPresets = this.convertValues(source["codexPresets"], AgentPreset);
 	        this.codexPresetsSeeded = source["codexPresetsSeeded"];
 	        this.scriptOrders = source["scriptOrders"];
 	        this.mcpServers = this.convertValues(source["mcpServers"], LegacyMCPServer);

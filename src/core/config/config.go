@@ -5,6 +5,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+
+	"hatch/core/fsutil"
 )
 
 type ScriptType string
@@ -28,25 +30,26 @@ type CommandPreset struct {
 }
 
 type ScriptMeta struct {
-	Path         string            `json:"path"`
-	Name         string            `json:"name"`
-	Desc         string            `json:"desc"`
-	Type         ScriptType        `json:"type"`
-	Language     string            `json:"language"`
-	Commands     []string          `json:"commands"`
-	PidFile      string            `json:"pidFile"`
-	Args         []ArgDef          `json:"args"`
-	Presets      []CommandPreset   `json:"presets,omitempty"`
-	Tags         []string          `json:"tags"`
-	Env          map[string]string `json:"env,omitempty"`          // v1.1: per-script env overrides
-	NotifyOnDone bool              `json:"notifyOnDone,omitempty"` // v1.1: send macOS notification when oneshot completes
-	Schedule     string            `json:"schedule,omitempty"`     // v1.2: scheduler spec (@every 30s / @daily HH:MM / @hourly :MM)
-	Requires     []string          `json:"requires,omitempty"`     // v1.2: required CLI commands
-	HealthURL    string            `json:"healthUrl,omitempty"`    // v1.2: health-check URL for service scripts
-	PreScripts   []string          `json:"preScripts,omitempty"`   // v1.3: scripts to run (in order) before this one; failure aborts
-	Favorite     bool              `json:"favorite,omitempty"`     // pinned to the top of the workbench list
-	LastRunAt    int64             `json:"lastRunAt"`
-	UpdatedAt    int64             `json:"updatedAt"`
+	Path             string            `json:"path"`
+	Name             string            `json:"name"`
+	Desc             string            `json:"desc"`
+	Type             ScriptType        `json:"type"`
+	Language         string            `json:"language"`
+	Commands         []string          `json:"commands"`
+	PidFile          string            `json:"pidFile"`
+	Args             []ArgDef          `json:"args"`
+	Presets          []CommandPreset   `json:"presets,omitempty"`
+	Tags             []string          `json:"tags"`
+	Env              map[string]string `json:"env,omitempty"`              // v1.1: per-script env overrides
+	NotifyOnDone     bool              `json:"notifyOnDone,omitempty"`     // v1.1: send macOS notification when oneshot completes
+	ScheduleOverride bool              `json:"scheduleOverride,omitempty"` // explicit empty schedule disables the header schedule
+	Schedule         string            `json:"schedule,omitempty"`         // v1.2: scheduler spec (@every 30s / @daily HH:MM / @hourly :MM)
+	Requires         []string          `json:"requires,omitempty"`         // v1.2: required CLI commands
+	HealthURL        string            `json:"healthUrl,omitempty"`        // v1.2: health-check URL for service scripts
+	PreScripts       []string          `json:"preScripts,omitempty"`       // v1.3: scripts to run (in order) before this one; failure aborts
+	Favorite         bool              `json:"favorite,omitempty"`         // pinned to the top of the workbench list
+	LastRunAt        int64             `json:"lastRunAt"`
+	UpdatedAt        int64             `json:"updatedAt"`
 }
 
 type Directory struct {
@@ -114,21 +117,16 @@ type DocLink struct {
 	Label string `json:"label"`
 }
 
-// ClaudeCodePreset is a named combination of model + effort level for Claude Code.
-type ClaudeCodePreset struct {
+// AgentPreset is a named assistant model and effort combination.
+type AgentPreset struct {
 	ID          string `json:"id"`
 	Name        string `json:"name"`
 	Model       string `json:"model"`
 	EffortLevel string `json:"effortLevel"`
 }
 
-// CodexPreset is a named combination of model + reasoning effort for Codex.
-type CodexPreset struct {
-	ID          string `json:"id"`
-	Name        string `json:"name"`
-	Model       string `json:"model"`
-	EffortLevel string `json:"effortLevel"`
-}
+type ClaudeCodePreset = AgentPreset
+type CodexPreset = AgentPreset
 
 // LegacyMCPServer is the pre-redesign Hatch MCP registry entry. Only read so
 // servers that were never synced to a client can be offered as drafts once.
@@ -334,5 +332,5 @@ func (c *Config) Save() error {
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(path, data, 0o600)
+	return fsutil.AtomicWriteFile(path, data, 0o600)
 }
