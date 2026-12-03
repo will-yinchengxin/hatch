@@ -1,0 +1,108 @@
+        <!-- ══ 数据目录 / 清理 ══════════════════════════════════════════ -->
+        <div x-show="aiSubTab==='data'">
+          <section class="settings-section">
+            <h3>存储位置</h3>
+            <p class="ai-section-desc">AI 调用日志与 Skills 主目录的位置，留空使用默认路径。</p>
+            <div class="data-paths-grid">
+              <div class="data-path-row">
+                <div class="data-path-info">
+                  <span class="data-path-label">AI 调试日志</span>
+                  <code class="data-path-val" x-text="dataPaths.traceLogDir || dataPaths.defaultTraceDir"></code>
+                  <span class="badge badge-ok text-xs" x-show="dataPaths.traceLogDirIsSet">自定义</span>
+                </div>
+                <input type="text" class="data-path-input field-input" x-model="dataPathsForm.traceLogDir" :placeholder="dataPaths.defaultTraceDir" />
+              </div>
+              <div class="data-path-row">
+                <div class="data-path-info">
+                  <span class="data-path-label">Skills 主目录</span>
+                  <code class="data-path-val" x-text="dataPaths.skillsDir || dataPaths.defaultSkillsDir"></code>
+                  <span class="badge badge-ok text-xs" x-show="dataPaths.skillsDirIsSet">自定义</span>
+                </div>
+                <input type="text" class="data-path-input field-input" x-model="dataPathsForm.skillsDir" :placeholder="dataPaths.defaultSkillsDir" />
+              </div>
+            </div>
+            <div class="export-actions data-paths-actions">
+              <button class="btn-sm active" @click="saveDataPaths()" :aria-busy="dataPathsSaving">保存</button>
+              <button class="btn-sm" @click="resetDataPaths()">恢复默认</button>
+            </div>
+          </section>
+          <section class="settings-section ai-section">
+            <h3 class="ai-section-title">📦 Hatch 数据目录</h3>
+            <p class="ai-section-desc">
+              Hatch 写入的所有文件、它们各自的大小和最早 / 最新修改时间。可一键清理可累积的目录，并设置自动保留天数。
+            </p>
+
+            <!-- 保留策略 -->
+            <div class="retention-form">
+              <div>
+                <label class="field-label">AI 日志保留天数</label>
+                <input type="number" min="1" max="365" x-model.number="retention.traceRetainDays" class="field-input" />
+              </div>
+              <div>
+                <label class="field-label">运行历史保留天数</label>
+                <input type="number" min="1" max="365" x-model.number="retention.runsRetainDays" class="field-input" />
+              </div>
+              <div>
+                <label class="field-label">每脚本保留次数上限</label>
+                <input type="number" min="1" max="1000" x-model.number="retention.runsKeepPerName" class="field-input" />
+              </div>
+              <button @click="saveRetention()" :aria-busy="retentionSaving">💾 保存策略</button>
+            </div>
+            <div class="retention-note">
+              策略保存后立即应用一次；之后每小时自动执行；App 启动时也会自动应用。
+            </div>
+
+            <!-- 数据目录列表 -->
+            <div class="data-dir-list">
+              <template x-for="d in dataInventory" :key="d.key">
+                <div class="data-dir-card">
+                  <div class="data-dir-row">
+                    <div class="data-dir-info">
+                      <div class="data-dir-head">
+                        <strong x-text="d.label"></strong>
+                        <span class="data-dir-key" x-text="'(' + d.key + ')'"></span>
+                        <span class="data-dir-missing" x-show="!d.exists">未创建</span>
+                      </div>
+                      <div class="data-dir-path" x-text="d.path"></div>
+                      <div class="data-dir-desc" x-text="d.description"></div>
+                      <div class="data-dir-stats">
+                        <span><strong x-text="d.fileCount"></strong> 个文件</span>
+                        <span><strong x-text="formatBytes(d.totalBytes)"></strong></span>
+                        <span class="muted" x-show="d.oldestUnix>0">最早: <span x-text="formatTime(d.oldestUnix)"></span></span>
+                        <span class="muted" x-show="d.newestUnix>0">最新: <span x-text="formatTime(d.newestUnix)"></span></span>
+                      </div>
+                    </div>
+                    <div class="data-dir-actions">
+                      <button class="btn-edit" @click="openDataDir(d.path)" title="在 Finder 中打开">📂 打开</button>
+                      <button class="btn-edit danger-text" @click="cleanupDataDir(d)" x-show="d.cleanable" title="一键清理目录">🗑 清空</button>
+                    </div>
+                  </div>
+                </div>
+              </template>
+              <div class="data-empty" x-show="!dataInventory.length">加载中…</div>
+            </div>
+
+            <div class="prompt-actions-row">
+              <button class="secondary" @click="loadDataInventory()">↻ 刷新</button>
+            </div>
+          </section>
+
+          <section class="settings-section ai-section">
+            <h3 class="ai-section-title">🗄 备份与恢复</h3>
+            <p class="ai-section-desc">备份配置、脚本缓存、Skills、备忘录、单词本、附件及 MCP 暂存。恢复前备份当前 JSON 数据，完成后自动刷新数据和定时任务。</p>
+            <div class="backup-row">
+              <button class="btn-sm active" @click="exportHatchBackup()" :aria-busy="backupBusy" :disabled="backupBusy">导出备份到桌面</button>
+              <template x-if="backupResult">
+                <span class="backup-result">
+                  <span class="muted" x-text="backupResult.numFiles + ' 个文件 · ' + formatBytes(backupResult.size)"></span>
+                  <code x-text="backupResult.path"></code>
+                  <button class="btn-sm" @click="revealFile(backupResult.path)">在 Finder 中显示</button>
+                </span>
+              </template>
+            </div>
+            <div class="backup-row">
+              <input type="text" class="field-input" x-model="backupImportPath" placeholder="备份 ZIP 的完整路径" @keydown.enter="importHatchBackup()" />
+              <button class="btn-sm" @click="importHatchBackup()" :disabled="backupBusy || !backupImportPath.trim()">从 zip 恢复</button>
+            </div>
+          </section>
+        </div>

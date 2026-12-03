@@ -28,9 +28,10 @@ dev:
 
 ## ─── 测试 ────────────────────────────────────────────────────────────────────
 
-## test     — 运行所有后端单元测试（src/）
+## test     — 运行后端竞态检测和前端单元测试
 test:
-	cd $(BACKEND) && go test ./... -v
+	cd $(BACKEND) && go test -race ./... -v
+	cd frontend && npm test
 
 ## test-short — 只显示 PASS/FAIL，不输出详情
 test-short:

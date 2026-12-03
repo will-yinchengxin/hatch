@@ -13,7 +13,7 @@ import (
 
 // ─── AI · Hooks ──────────────────────────────────────────────────────────────
 //
-// The registry lives in config.Hooks; internal/ai/hooks renders and syncs it
+// The registry lives in config.Hooks; hatch/ai/hooks renders and syncs it
 // into ~/.claude/settings.json and ~/.codex/hooks.json.
 
 // GetHookEventSupport returns the event catalog for the UI dropdown and toggle gating.
@@ -30,6 +30,8 @@ func (a *App) GetHookTemplates() []config.HookDef {
 // default "hello" test hook and enables it for Claude Code (unless a
 // hand-written hook would conflict), so the capability works out of the box.
 func (a *App) ListHooks() ([]config.HookDef, error) {
+	a.hookOpMu.Lock()
+	defer a.hookOpMu.Unlock()
 	a.mu.Lock()
 	if !a.cfg.HooksSeeded {
 		def := hooks.DefaultHello()
@@ -63,6 +65,8 @@ func (a *App) GetHooksStats() hooks.Stats {
 // SaveHook creates or updates a hook (matched by ID), preserving sync flags.
 // It does not write any target file; the frontend re-syncs enabled targets after save.
 func (a *App) SaveHook(hook config.HookDef) error {
+	a.hookOpMu.Lock()
+	defer a.hookOpMu.Unlock()
 	hook, err := hooks.Normalize(hook)
 	if err != nil {
 		return err
@@ -83,6 +87,8 @@ func (a *App) SaveHook(hook config.HookDef) error {
 
 // DeleteHook removes a hook from the registry and from any target it was synced to.
 func (a *App) DeleteHook(id string) error {
+	a.hookOpMu.Lock()
+	defer a.hookOpMu.Unlock()
 	if !hooks.ValidID(id) {
 		return fmt.Errorf("invalid hook id")
 	}
@@ -121,6 +127,8 @@ func (a *App) DeleteHook(id string) error {
 // First-time enable refuses to clobber a matching hand-written hook; the
 // config flag is only committed after the target file was written.
 func (a *App) SetHookEnabled(id, target string, enabled bool) error {
+	a.hookOpMu.Lock()
+	defer a.hookOpMu.Unlock()
 	if !hooks.ValidID(id) {
 		return fmt.Errorf("invalid hook id")
 	}

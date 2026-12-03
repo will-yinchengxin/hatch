@@ -14,41 +14,45 @@ import (
 // arrive via executor:log / executor:done / executor:status events. When the
 // script has PreScripts configured, they run sequentially first.
 func (a *App) RunScript(id, path string, args []string) {
-	if pre := a.scriptPreScripts(path); len(pre) > 0 {
-		a.RunWithPreScripts(id, path, args, pre)
-		return
-	}
-	em := executor.NewEmitter(a.ctx)
-	go func() {
-		_, _ = executor.RunOneshotWithEnv(id, path, args, a.scriptEnv(path), em, a.notifyHook(path))
-	}()
+	a.RunWithPreScripts(id, path, args, a.scriptPreScripts(path))
 }
 
 // RunWithPreScripts executes pre-scripts in order, then the target. Each
 // pre-script must exit 0; a "[hatch] pre: " log line marks every step.
 func (a *App) RunWithPreScripts(id, path string, args []string, preScripts []string) {
-	go func() {
-		em := executor.NewEmitter(a.ctx)
-		for _, pre := range preScripts {
-			pre = strings.TrimSpace(pre)
-			if pre == "" {
-				continue
-			}
-			em.Log(id, "[hatch] pre: "+pre, "stdout")
-			res, err := executor.RunOneshotWithEnv(pre, pre, nil, a.scriptEnv(pre), nil, nil)
-			if err != nil || res == nil || res.ExitCode != 0 {
-				code := -1
-				if res != nil {
-					code = res.ExitCode
-				}
-				em.Log(id, fmt.Sprintf("[hatch] pre failed: %s (exit %d)", pre, code), "stderr")
-				em.Done(id, 99)
-				em.Status(id, "error")
-				return
-			}
+	go a.runWithPreScripts(id, path, args, preScripts, executor.NewEmitter(a.emit))
+}
+
+func (a *App) runWithPreScripts(id, path string, args []string, preScripts []string, em *executor.Emitter) {
+	preEmitter := executor.NewEmitter(func(event string, payload any) {
+		if log, ok := payload.(executor.LogEvent); ok {
+			em.Log(id, log.Line, log.Stream)
 		}
-		_, _ = executor.RunOneshotWithEnv(id, path, args, a.scriptEnv(path), em, a.notifyHook(path))
-	}()
+	})
+	started := false
+	for _, pre := range preScripts {
+		pre = strings.TrimSpace(pre)
+		if pre == "" {
+			continue
+		}
+		if !started {
+			em.Status(id, "running")
+			started = true
+		}
+		em.Log(id, "[hatch] pre: "+pre, "stdout")
+		res, err := executor.RunOneshotWithEnv(pre, pre, nil, a.scriptEnv(pre), preEmitter, nil)
+		if err != nil || res == nil || res.ExitCode != 0 {
+			code := -1
+			if res != nil {
+				code = res.ExitCode
+			}
+			em.Log(id, fmt.Sprintf("[hatch] pre failed: %s (exit %d)", pre, code), "stderr")
+			em.Done(id, 99)
+			em.Status(id, "error")
+			return
+		}
+	}
+	_, _ = executor.RunOneshotWithEnv(id, path, args, a.scriptEnv(path), em, a.notifyHook(path))
 }
 
 // ServiceAction executes start / stop / restart on a service script.

@@ -72,7 +72,7 @@ Hatch 是一个面向 Apple Silicon macOS 的本地桌面工具，把脚本管�
 
 - Apple Silicon Mac（`darwin/arm64`）
 - Go 1.23+
-- Node.js + npm（前端构建）
+- Node.js 20.19+ 或 22.12+，以及 npm（前端构建）
 - Wails CLI v2：`go install github.com/wailsapp/wails/v2/cmd/wails@v2.12.0`
 - 可选：`create-dmg`（`brew install create-dmg`，仅打 DMG 时需要）
 
@@ -133,7 +133,7 @@ make install    # 复制到 /Applications 并清除隔离属性
 
 ```bash
 make dev          # cd src && wails dev，热更新开发模式（自动打开窗口）
-make test         # cd src && go test ./... -v
+make test         # 后端 go test -race ./...，前端 npm test
 make test-short   # 只显示 PASS / FAIL
 ```
 

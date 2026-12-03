@@ -1,0 +1,8 @@
+/* Pico sets progress colours under its light-theme selector; match its specificity */
+[data-theme=light],
+:root:not([data-theme=dark]) {
+  --pico-progress-background-color: #f1e8dc;
+  --pico-progress-color: #c15f3c;
+  --pico-secondary-focus: rgba(193,95,60,0.3);   /* default is blue */
+  --pico-contrast-focus: rgba(193,95,60,0.3);
+}

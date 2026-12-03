@@ -104,7 +104,7 @@ export function GetAutoLaunchEnabled():Promise<boolean>;
 
 export function GetClaudeCodeConfig():Promise<agent.ClaudeCodeConfig>;
 
-export function GetClaudeCodePresets():Promise<Array<config.ClaudeCodePreset>>;
+export function GetClaudeCodePresets():Promise<Array<config.AgentPreset>>;
 
 export function GetClaudeCodeStatus():Promise<agent.ClaudeCodeStatus>;
 
@@ -114,7 +114,7 @@ export function GetCodexConfig():Promise<string>;
 
 export function GetCodexModelConfig():Promise<agent.CodexModelConfig>;
 
-export function GetCodexPresets():Promise<Array<config.CodexPreset>>;
+export function GetCodexPresets():Promise<Array<config.AgentPreset>>;
 
 export function GetCodexUsageStatus():Promise<agent.CodexUsageStatus>;
 
@@ -286,13 +286,13 @@ export function SaveAntigravityConfig(arg1:string,arg2:string):Promise<agent.Ant
 
 export function SaveAppDataPaths(arg1:string,arg2:string):Promise<void>;
 
-export function SaveClaudeCodePreset(arg1:config.ClaudeCodePreset):Promise<void>;
+export function SaveClaudeCodePreset(arg1:config.AgentPreset):Promise<void>;
 
 export function SaveClaudeSettings(arg1:string):Promise<void>;
 
 export function SaveCodexConfig(arg1:string):Promise<void>;
 
-export function SaveCodexPreset(arg1:config.CodexPreset):Promise<void>;
+export function SaveCodexPreset(arg1:config.AgentPreset):Promise<void>;
 
 export function SaveDocLinks(arg1:Array<config.DocLink>):Promise<void>;
 

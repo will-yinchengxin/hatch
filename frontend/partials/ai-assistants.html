@@ -1,0 +1,600 @@
+        <!-- ══ 助手 ══════════════════════════════════════════════════ -->
+        <div x-show="aiSubTab==='tools'">
+          <div class="ai-usage-row">
+            <!-- Claude Code -->
+            <section class="settings-section ai-usage-card">
+              <div class="section-header-row">
+                <h3>⚡ Claude Code</h3>
+                <button class="btn-sm" @click="refreshClaudeUsage()" :aria-busy="claudeStatusLoading"
+                        :disabled="claudeStatusLoading || assistantCLIInstalling === 'claude'"
+                        :title="claudeStatus?.claudeInstalled ? '用 Haiku 刷新 5h/7d 用量' : '重新检测 Claude CLI'"
+                        :aria-label="claudeStatus?.claudeInstalled ? '刷新 Claude 用量' : '重新检测 Claude CLI'">↻</button>
+              </div>
+              <template x-if="!claudeStatus && !claudeStatusLoading">
+                <p class="muted text-sm">点击 ↻ 检测</p>
+              </template>
+              <template x-if="claudeStatus">
+                <div class="claude-status-card">
+                  <div class="claude-status-row">
+                    <div class="claude-status-item">
+                      <span class="claude-status-icon" :class="claudeStatus.claudeInstalled ? 'icon-ok' : 'icon-off'">
+                        <span x-text="claudeStatus.claudeInstalled ? '✓' : '✕'"></span>
+                      </span>
+                      <div>
+                        <div class="claude-status-label">claude CLI</div>
+                        <div class="claude-status-value" x-text="claudeStatus.claudeInstalled ? (claudeStatus.claudeVersion || '已安装') : '未安装'"></div>
+                      </div>
+                    </div>
+                    <div class="claude-status-item">
+                      <span class="claude-status-icon" :class="claudeStatus.vpnConnected ? 'icon-ok' : 'icon-off'">
+                        <span x-text="claudeStatus.vpnConnected ? '✓' : '○'"></span>
+                      </span>
+                      <div>
+                        <div class="claude-status-label">VPN</div>
+                        <div class="claude-status-value">
+                          <span x-show="claudeStatus.vpnConnected">
+                            <template x-for="iface in claudeStatus.vpnInterfaces" :key="iface">
+                              <code class="iface-tag" x-text="iface"></code>
+                            </template>
+                          </span>
+                          <span x-show="!claudeStatus.vpnConnected" class="muted">未检测到</span>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                  <div class="assistant-cli-status" x-show="!claudeStatus.claudeInstalled">
+                    <button class="btn-sm active" @click="installAssistantCLI('claude')"
+                            :disabled="!!assistantCLIInstalling || claudeStatusLoading" :aria-busy="assistantCLIInstalling === 'claude'"
+                            x-text="assistantCLIInstalling === 'claude' ? '安装中…' : '一键安装'"></button>
+                    <p class="assistant-cli-error text-sm" role="alert" x-show="assistantCLIInstallErrors.claude" x-text="assistantCLIInstallErrors.claude"></p>
+                  </div>
+                  <template x-if="claudeStatus.hasUsageData">
+                    <div class="claude-usage-row">
+                      <div class="claude-usage-pill" :class="usagePill(claudeStatus.fiveHourPct)">
+                        <span class="cup-window">5h</span>
+                        <span class="cup-metric"><span class="cup-label">已用</span><strong class="cup-pct" x-text="Math.round(claudeStatus.fiveHourPct)+'%'"></strong></span>
+                        <span class="cup-metric cup-left"><span class="cup-label">剩余</span><strong x-text="Math.max(0,100-Math.round(claudeStatus.fiveHourPct))+'%'"></strong></span>
+                        <span class="cup-bar"><span class="cup-fill" :style="'width:'+Math.min(claudeStatus.fiveHourPct,100)+'%'"></span></span>
+                        <div class="cup-reset-line" x-show="claudeStatus.fiveHourReset"><span class="cup-reset-in">↻ <span x-text="claudeStatus.fiveHourReset === '已重置' ? '已重置' : claudeStatus.fiveHourReset + ' 后重置'"></span></span><span class="cup-reset-at" x-show="claudeStatus.fiveHourResetAt" title="重置时间（北京时间）" x-text="claudeStatus.fiveHourResetAt"></span></div>
+                      </div>
+                      <div class="claude-usage-pill" :class="usagePill(claudeStatus.sevenDayPct)">
+                        <span class="cup-window">7d</span>
+                        <span class="cup-metric"><span class="cup-label">已用</span><strong class="cup-pct" x-text="Math.round(claudeStatus.sevenDayPct)+'%'"></strong></span>
+                        <span class="cup-metric cup-left"><span class="cup-label">剩余</span><strong x-text="Math.max(0,100-Math.round(claudeStatus.sevenDayPct))+'%'"></strong></span>
+                        <span class="cup-bar"><span class="cup-fill" :style="'width:'+Math.min(claudeStatus.sevenDayPct,100)+'%'"></span></span>
+                        <div class="cup-reset-line" x-show="claudeStatus.sevenDayReset"><span class="cup-reset-in">↻ <span x-text="claudeStatus.sevenDayReset === '已重置' ? '已重置' : claudeStatus.sevenDayReset + ' 后重置'"></span></span><span class="cup-reset-at" x-show="claudeStatus.sevenDayResetAt" title="重置时间（北京时间）" x-text="claudeStatus.sevenDayResetAt"></span></div>
+                      </div>
+                    </div>
+                  </template>
+                  <template x-if="claudeStatus.hasUsageData">
+                    <div class="claude-usage-meta-block">
+                      <p class="codex-usage-meta text-sm claude-usage-meta-line">
+                        <span x-show="claudeStatus.planType">计划：<strong x-text="claudeStatus.planType"></strong></span>
+                        <span class="claude-usage-age" :class="claudeStatus.usageStale ? 'is-stale' : ''" x-show="claudeStatus.usageAge">
+                          <span x-text="claudeStatus.usageStale ? '⚠' : '🕐'"></span>
+                          数据更新于 <strong x-text="claudeStatus.usageAge"></strong>
+                          <span class="claude-usage-source" x-text="'（statusline 缓存 · ' + claudeStatus.usageUpdatedAt + '）'"></span>
+                        </span>
+                      </p>
+                      <p class="claude-usage-hint text-sm" x-show="claudeStatus.usageStale">
+                        用量缓存已过期。点击右上角 ↻，Hatch 会用 Haiku 发一句 hello（约几秒、极少额度）拉取最新 5h/7d 用量。
+                      </p>
+                    </div>
+                  </template>
+                  <template x-if="claudeStatus.claudeInstalled && !claudeStatus.hasUsageData">
+                    <p class="claude-usage-hint text-sm">ℹ 未找到用量缓存，点击右上角 ↻ 用 Haiku 拉取一次</p>
+                  </template>
+                </div>
+              </template>
+              <!-- Model + EffortLevel 快捷配置 -->
+              <div class="cc-config-block agent-model-config">
+                <!-- 当前配置 status 展示行 -->
+                <div class="cc-current-row agent-current-row">
+                  <span class="cc-current-label">当前配置</span>
+                  <span class="badge cc-model-badge" x-text="claudeCodeConfig.effectiveModel ? modelLabel(claudeCodeConfig.effectiveModel) : (claudeCodeConfig.model ? modelLabel(claudeCodeConfig.model) : '系统默认模型')"></span>
+                  <span class="badge cc-effort-badge" :class="'cc-effort-'+(claudeCodeConfig.effortLevel||'default')" x-text="effortLabel(claudeCodeConfig.effortLevel)"></span>
+                  <span class="cc-default-hint" x-show="!claudeCodeConfig.model && claudeCodeConfig.effectiveModel">系统默认</span>
+                </div>
+
+                <!-- 编辑区 -->
+                <div class="cc-config-row agent-config-row">
+                  <div class="cc-config-field agent-config-field">
+                    <label class="cc-config-label agent-config-label">模型</label>
+                    <select class="cc-config-select agent-config-select" x-model="claudeCodeConfig.model" @change="normalizeClaudeEffort(claudeCodeConfig)">
+                      <option value="">系统默认</option>
+                      <template x-if="claudeCodeConfig.model && !isKnownClaudeModel(claudeCodeConfig.model)">
+                        <option :value="claudeCodeConfig.model" x-text="claudeCodeConfig.model + ' · 当前/自定义'" selected></option>
+                      </template>
+                      <optgroup label="别名 · 跟随最新">
+                        <template x-for="model in claudeModels.filter(m => m.kind === 'alias')" :key="model.value">
+                          <option :value="model.value" :selected="model.value === claudeCodeConfig.model" x-text="model.value + ' · ' + model.label"></option>
+                        </template>
+                      </optgroup>
+                      <optgroup label="固定版本">
+                        <template x-for="model in claudeModels.filter(m => m.kind === 'pinned')" :key="model.value">
+                          <option :value="model.value" :selected="model.value === claudeCodeConfig.model" x-text="model.value"></option>
+                        </template>
+                      </optgroup>
+                    </select>
+                  </div>
+                  <div class="cc-config-field agent-config-field">
+                    <label class="cc-config-label agent-config-label">努力程度</label>
+                    <select class="cc-config-select agent-config-select" x-model="claudeCodeConfig.effortLevel">
+                      <option value="">系统默认</option>
+                      <option value="low" :disabled="!claudeEffortOptions(claudeCodeConfig.model).includes('low')">low · 快速响应</option>
+                      <option value="medium" :disabled="!claudeEffortOptions(claudeCodeConfig.model).includes('medium')">medium · 均衡</option>
+                      <option value="high" :disabled="!claudeEffortOptions(claudeCodeConfig.model).includes('high')">high · 深度思考</option>
+                      <option value="xhigh" :disabled="!claudeEffortOptions(claudeCodeConfig.model).includes('xhigh')">xhigh · 超深思考</option>
+                    </select>
+                  </div>
+                </div>
+                <div class="cc-model-actions-row agent-config-actions">
+                  <span class="agent-config-action-spacer" aria-hidden="true"></span>
+                  <button class="btn-sm active cc-config-save agent-config-save" @click="saveClaudeCodeConfig()" :aria-busy="claudeCodeConfigSaving">保存</button>
+                </div>
+
+                <!-- 快捷预设 -->
+                <div class="cc-presets-header">
+                  <span class="cc-presets-title">快捷预设</span>
+                  <button class="btn-sm" @click="openNewPreset()">+ 新建</button>
+                </div>
+
+                <!-- 推荐组合 -->
+                <div class="cc-rec-presets">
+                  <span class="cc-rec-presets-label">推荐组合</span>
+                  <div class="cc-rec-list">
+                    <button class="cc-rec-chip" @click="claudeCodeConfig.model='haiku'; claudeCodeConfig.effortLevel='low'; saveClaudeCodeConfig()" title="haiku（Haiku 5.5）+ low · 最快响应，适合简单任务">
+                      <span class="cc-rec-name">极速</span>
+                      <span class="badge cc-model-badge">Haiku</span>
+                      <span class="badge cc-effort-badge cc-effort-low">low</span>
+                    </button>
+                    <button class="cc-rec-chip" @click="claudeCodeConfig.model='sonnet'; claudeCodeConfig.effortLevel='medium'; saveClaudeCodeConfig()" title="sonnet（Sonnet 5.5）+ medium · 速度与质量均衡">
+                      <span class="cc-rec-name">均衡</span>
+                      <span class="badge cc-model-badge">Sonnet</span>
+                      <span class="badge cc-effort-badge cc-effort-medium">medium</span>
+                    </button>
+                    <button class="cc-rec-chip" @click="claudeCodeConfig.model='opus'; claudeCodeConfig.effortLevel='high'; saveClaudeCodeConfig()" title="opus（Opus 5.5）+ high · 复杂任务深度思考">
+                      <span class="cc-rec-name">精深</span>
+                      <span class="badge cc-model-badge">Opus</span>
+                      <span class="badge cc-effort-badge cc-effort-high">high</span>
+                    </button>
+                    <button class="cc-rec-chip cc-rec-chip-fable" @click="claudeCodeConfig.model='fable'; claudeCodeConfig.effortLevel='xhigh'; saveClaudeCodeConfig()" title="fable（Fable 5.2）+ xhigh · 最强能力，挑战性工程任务">
+                      <span class="cc-rec-name">极限</span>
+                      <span class="badge cc-model-badge">Fable</span>
+                      <span class="badge cc-effort-badge cc-effort-xhigh">xhigh</span>
+                    </button>
+                  </div>
+                </div>
+
+                <div class="cc-presets-list" x-show="claudeCodePresets.length > 0">
+                  <template x-for="preset in claudeCodePresets" :key="preset.id">
+                    <div class="cc-preset-card">
+                      <div class="cc-preset-info">
+                        <span class="cc-preset-name" x-text="preset.name"></span>
+                        <div class="cc-preset-badges">
+                          <span class="badge cc-model-badge" x-text="modelLabel(preset.model)"></span>
+                          <span class="badge cc-effort-badge" :class="'cc-effort-'+preset.effortLevel" x-text="effortLabel(preset.effortLevel)"></span>
+                        </div>
+                      </div>
+                      <div class="cc-preset-actions">
+                        <button class="btn-sm active" @click="applyClaudeCodePreset(preset)">应用</button>
+                        <button class="btn-sm" @click="openEditPreset(preset)">编辑</button>
+                        <button class="icon-btn danger" @click="deleteClaudeCodePreset(preset.id)" title="删除">✕</button>
+                      </div>
+                    </div>
+                  </template>
+                </div>
+                <p class="muted text-sm cc-presets-empty" x-show="claudeCodePresets.length === 0">暂无预设，点击「新建」创建组合</p>
+
+                <!-- 新建 / 编辑预设内联表单 -->
+                <div class="cc-preset-form" x-show="claudeCodePresetOpen" x-transition>
+                  <div class="cc-preset-form-title" x-text="claudeCodePresetForm.id ? '编辑预设' : '新建预设'"></div>
+                  <div class="cc-preset-form-body">
+                    <input class="cc-preset-name-input" type="text" placeholder="预设名称" x-model="claudeCodePresetForm.name" />
+                    <select class="cc-config-select" x-model="claudeCodePresetForm.model" @change="normalizeClaudeEffort(claudeCodePresetForm)">
+                      <option value="">系统默认</option>
+                      <template x-if="claudeCodePresetForm.model && !isKnownClaudeModel(claudeCodePresetForm.model)">
+                        <option :value="claudeCodePresetForm.model" x-text="claudeCodePresetForm.model + ' · 当前/自定义'" selected></option>
+                      </template>
+                      <optgroup label="别名 · 跟随最新">
+                        <template x-for="model in claudeModels.filter(m => m.kind === 'alias')" :key="model.value">
+                          <option :value="model.value" :selected="model.value === claudeCodePresetForm.model" x-text="model.value + ' · ' + model.label"></option>
+                        </template>
+                      </optgroup>
+                      <optgroup label="固定版本">
+                        <template x-for="model in claudeModels.filter(m => m.kind === 'pinned')" :key="model.value">
+                          <option :value="model.value" :selected="model.value === claudeCodePresetForm.model" x-text="model.value"></option>
+                        </template>
+                      </optgroup>
+                    </select>
+                    <select class="cc-config-select" x-model="claudeCodePresetForm.effortLevel">
+                      <option value="">系统默认</option>
+                      <option value="low" :disabled="!claudeEffortOptions(claudeCodePresetForm.model).includes('low')">low · 快速响应</option>
+                      <option value="medium" :disabled="!claudeEffortOptions(claudeCodePresetForm.model).includes('medium')">medium · 均衡</option>
+                      <option value="high" :disabled="!claudeEffortOptions(claudeCodePresetForm.model).includes('high')">high · 深度思考</option>
+                      <option value="xhigh" :disabled="!claudeEffortOptions(claudeCodePresetForm.model).includes('xhigh')">xhigh · 超深思考</option>
+                    </select>
+                  </div>
+                  <div class="cc-preset-form-footer">
+                    <button class="btn-sm" @click="claudeCodePresetOpen=false">取消</button>
+                    <button class="btn-sm active" @click="saveClaudeCodePreset()">保存</button>
+                  </div>
+                </div>
+              </div>
+
+              <!-- Config editor -->
+              <div class="cfg-editor-block">
+                <button class="cfg-editor-toggle" @click="claudeSettingsOpen ? (claudeSettingsOpen=false) : openClaudeSettings()">
+                  <span class="cfg-file-path">~/.claude/settings.json</span>
+                  <span class="cfg-chevron" :class="claudeSettingsOpen ? 'open' : ''">›</span>
+                </button>
+                <div x-show="claudeSettingsOpen" x-transition class="cfg-editor-body">
+                  <textarea class="cfg-textarea" x-model="claudeSettingsContent" spellcheck="false" rows="16"></textarea>
+                  <div class="cfg-editor-footer">
+                    <span class="text-sm muted">JSON · 保存前自动校验格式</span>
+                    <button class="btn-sm active" @click="saveClaudeSettings()" :aria-busy="claudeSettingsSaving">💾 保存</button>
+                  </div>
+                </div>
+              </div>
+            </section>
+
+            <!-- Codex -->
+            <section class="settings-section ai-usage-card">
+              <div class="section-header-row">
+                <h3>⚡ Codex</h3>
+                <button class="btn-sm" @click="loadCodexStatus()" :aria-busy="codexStatusLoading"
+                        :disabled="codexStatusLoading || assistantCLIInstalling === 'codex'" aria-label="重新检测 Codex CLI" title="重新检测 Codex CLI">↻</button>
+              </div>
+              <template x-if="!codexStatus && !codexStatusLoading">
+                <p class="muted text-sm">点击 ↻ 检测</p>
+              </template>
+              <template x-if="codexStatus">
+                <div class="codex-status-card">
+                  <div class="codex-status-row">
+                    <div class="codex-status-item">
+                      <span class="codex-status-icon" :class="codexStatus.codexInstalled ? 'icon-ok' : 'icon-off'">
+                        <span x-text="codexStatus.codexInstalled ? '✓' : '✕'"></span>
+                      </span>
+                      <div>
+                        <div class="codex-status-label">Codex CLI</div>
+                        <div class="codex-status-value" x-text="codexStatus.codexInstalled ? (codexStatus.codexVersion || '已安装') : '未安装'"></div>
+                      </div>
+                    </div>
+                    <div class="codex-status-item">
+                      <span class="codex-status-icon" :class="codexStatus.vpnConnected ? 'icon-ok' : 'icon-off'">
+                        <span x-text="codexStatus.vpnConnected ? '✓' : '○'"></span>
+                      </span>
+                      <div>
+                        <div class="codex-status-label">VPN</div>
+                        <div class="codex-status-value">
+                          <span x-show="codexStatus.vpnConnected">
+                            <template x-for="iface in codexStatus.vpnInterfaces" :key="iface">
+                              <code class="iface-tag" x-text="iface"></code>
+                            </template>
+                          </span>
+                          <span x-show="!codexStatus.vpnConnected" class="muted">未检测到</span>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                  <div class="assistant-cli-status" x-show="!codexStatus.codexInstalled">
+                    <button class="btn-sm active" @click="installAssistantCLI('codex')"
+                            :disabled="!!assistantCLIInstalling || codexStatusLoading" :aria-busy="assistantCLIInstalling === 'codex'"
+                            x-text="assistantCLIInstalling === 'codex' ? '安装中…' : '一键安装'"></button>
+                    <p class="assistant-cli-error text-sm" role="alert" x-show="assistantCLIInstallErrors.codex" x-text="assistantCLIInstallErrors.codex"></p>
+                  </div>
+                  <template x-if="codexStatus.hasUsageData">
+                    <div>
+                      <div class="codex-usage-row">
+                        <div class="codex-usage-pill" :class="codexStatus.primary.available ? usagePill(codexStatus.primary.usedPercent) : 'usage-unavailable'">
+                          <span class="cup-window" x-text="codexStatus.primary.label"></span>
+                          <span class="cup-metric" x-show="codexStatus.primary.available"><span class="cup-label">已用</span><strong class="cup-pct" x-text="Math.round(codexStatus.primary.usedPercent)+'%'"></strong></span>
+                          <span class="cup-metric cup-left" x-show="codexStatus.primary.available"><span class="cup-label">剩余</span><strong x-text="Math.round(codexStatus.primary.leftPercent)+'%'"></strong></span>
+                          <span class="cup-bar" x-show="codexStatus.primary.available"><span class="cup-fill" :style="'width:'+Math.min(codexStatus.primary.usedPercent,100)+'%'"></span></span>
+                          <div class="cup-reset-line" x-show="codexStatus.primary.resetIn"><span class="cup-reset-in">↻ <span x-text="codexStatus.primary.resetIn === '已重置' ? '已重置' : codexStatus.primary.resetIn + ' 后重置'"></span></span><span class="cup-reset-at" x-show="codexStatus.primary.resetAt" title="重置时间（北京时间）" x-text="codexStatus.primary.resetAt"></span></div>
+                          <span class="cup-unavailable" x-show="!codexStatus.primary.available">暂无数据</span>
+                        </div>
+                        <div class="codex-usage-pill" :class="codexStatus.secondary.available ? usagePill(codexStatus.secondary.usedPercent) : 'usage-unavailable'">
+                          <span class="cup-window" x-text="codexStatus.secondary.label"></span>
+                          <span class="cup-metric" x-show="codexStatus.secondary.available"><span class="cup-label">已用</span><strong class="cup-pct" x-text="Math.round(codexStatus.secondary.usedPercent)+'%'"></strong></span>
+                          <span class="cup-metric cup-left" x-show="codexStatus.secondary.available"><span class="cup-label">剩余</span><strong x-text="Math.round(codexStatus.secondary.leftPercent)+'%'"></strong></span>
+                          <span class="cup-bar" x-show="codexStatus.secondary.available"><span class="cup-fill" :style="'width:'+Math.min(codexStatus.secondary.usedPercent,100)+'%'"></span></span>
+                          <div class="cup-reset-line" x-show="codexStatus.secondary.resetIn"><span class="cup-reset-in">↻ <span x-text="codexStatus.secondary.resetIn === '已重置' ? '已重置' : codexStatus.secondary.resetIn + ' 后重置'"></span></span><span class="cup-reset-at" x-show="codexStatus.secondary.resetAt" title="重置时间（北京时间）" x-text="codexStatus.secondary.resetAt"></span></div>
+                          <span class="cup-unavailable" x-show="!codexStatus.secondary.available">暂无数据</span>
+                        </div>
+                      </div>
+                      <p class="codex-usage-meta text-sm">
+                        <span x-show="codexStatus.planType">计划：<strong x-text="codexStatus.planType"></strong></span>
+                        <span x-show="codexStatus.limitReached">限制：<strong x-text="codexStatus.limitReached"></strong></span>
+                      </p>
+                    </div>
+                  </template>
+                  <template x-if="codexStatus.codexInstalled && !codexStatus.hasUsageData">
+                    <p class="codex-usage-unavailable muted text-sm">ℹ 未找到 Codex 用量快照</p>
+                  </template>
+                </div>
+              </template>
+              <!-- Model + Reasoning Effort 快捷配置 -->
+              <div class="codex-model-config-block agent-model-config">
+                <div class="codex-current-row agent-current-row">
+                  <span class="codex-current-label">当前配置</span>
+                  <span class="badge codex-model-badge" x-text="codexModelConfig.model ? codexModelLabel(codexModelConfig.model) : '系统默认模型'"></span>
+                  <span class="badge codex-effort-badge" :class="'codex-effort-'+(codexModelConfig.effortLevel||'default')" x-text="effortLabel(codexModelConfig.effortLevel)"></span>
+                  <span class="badge codex-goals-badge" :class="codexModelConfig.goalsEnabled ? 'is-on' : 'is-off'" x-text="codexModelConfig.goalsEnabled ? 'Goals 开启' : 'Goals 关闭'"></span>
+                </div>
+
+                <div class="codex-model-config-row agent-config-row">
+                  <div class="codex-model-config-field agent-config-field">
+                    <label class="codex-model-config-label agent-config-label">模型</label>
+                    <select class="codex-model-config-select agent-config-select" x-model="codexModelConfig.model" @change="normalizeCodexEffort(codexModelConfig)">
+                      <option value="">系统默认</option>
+                      <template x-if="codexModelConfig.model && !isKnownCodexModel(codexModelConfig.model)">
+                        <option :value="codexModelConfig.model" x-text="codexModelConfig.model + ' · 当前/自定义'" selected></option>
+                      </template>
+                      <optgroup label="最新">
+                        <template x-for="model in codexModels.filter(m => m.kind === 'current')" :key="model.value">
+                          <option :value="model.value" :selected="model.value === codexModelConfig.model" x-text="model.label"></option>
+                        </template>
+                      </optgroup>
+                      <optgroup label="旧版 · 逐步下线">
+                        <template x-for="model in codexModels.filter(m => m.kind === 'legacy')" :key="model.value">
+                          <option :value="model.value" :selected="model.value === codexModelConfig.model" x-text="model.label"></option>
+                        </template>
+                      </optgroup>
+                    </select>
+                  </div>
+                  <div class="codex-model-config-field agent-config-field">
+                    <label class="codex-model-config-label agent-config-label">努力程度</label>
+                    <select class="codex-model-config-select agent-config-select" x-model="codexModelConfig.effortLevel">
+                      <option value="">系统默认</option>
+                      <option value="low">low · 快速响应</option>
+                      <option value="medium">medium · 均衡</option>
+                      <option value="high">high · 深度推理</option>
+                      <option value="xhigh" :disabled="!codexEffortOptions(codexModelConfig.model).includes('xhigh')">xhigh · 超深推理</option>
+                      <option value="max" :disabled="!codexEffortOptions(codexModelConfig.model).includes('max')">max · 极限推理</option>
+                      <option value="ultra" :disabled="!codexEffortOptions(codexModelConfig.model).includes('ultra')">ultra · 自动委派</option>
+                    </select>
+                  </div>
+                </div>
+                <div class="codex-model-actions-row agent-config-actions">
+                  <label class="codex-goals-toggle" :class="{active: codexModelConfig.goalsEnabled}">
+                    <input type="checkbox" x-model="codexModelConfig.goalsEnabled" />
+                    <span class="codex-goals-toggle-track"></span>
+                    <span class="codex-goals-toggle-text">
+                      <strong>Goals 模式</strong>
+                      <small x-text="codexModelConfig.goalsEnabled ? '已开启' : '已关闭'"></small>
+                    </span>
+                  </label>
+                  <button class="btn-sm active codex-model-config-save agent-config-save" @click="saveCodexModelConfig()" :aria-busy="codexModelConfigSaving">保存</button>
+                </div>
+
+                <div class="codex-presets-header">
+                  <span class="codex-presets-title">快捷预设</span>
+                  <button class="btn-sm" @click="openNewCodexPreset()">+ 新建</button>
+                </div>
+
+                <!-- 推荐组合 -->
+                <div class="cc-rec-presets codex-rec-presets">
+                  <span class="cc-rec-presets-label">推荐组合</span>
+                  <div class="cc-rec-list">
+                    <button class="cc-rec-chip" @click="codexModelConfig.model='gpt-6-luna'; codexModelConfig.effortLevel='low'; saveCodexModelConfig()" title="GPT-6 Luna + low · 快速轻量，适合简单、可重复的改动">
+                      <span class="cc-rec-name">极速</span>
+                      <span class="badge codex-model-badge">6 Luna</span>
+                      <span class="badge codex-effort-badge codex-effort-low">low</span>
+                    </button>
+                    <button class="cc-rec-chip" @click="codexModelConfig.model='gpt-6.2-sol'; codexModelConfig.effortLevel='medium'; saveCodexModelConfig()" title="GPT-6.2 Sol + medium · 日常编码与质量平衡">
+                      <span class="cc-rec-name">均衡</span>
+                      <span class="badge codex-model-badge">6.2 Sol</span>
+                      <span class="badge codex-effort-badge codex-effort-medium">medium</span>
+                    </button>
+                    <button class="cc-rec-chip" @click="codexModelConfig.model='gpt-6.2-sol'; codexModelConfig.effortLevel='high'; saveCodexModelConfig()" title="GPT-6.2 Sol + high · 复杂编码、代理任务与审查">
+                      <span class="cc-rec-name">精深</span>
+                      <span class="badge codex-model-badge">6.2 Sol</span>
+                      <span class="badge codex-effort-badge codex-effort-high">high</span>
+                    </button>
+                    <button class="cc-rec-chip codex-rec-chip-ultra" @click="codexModelConfig.model='gpt-6.2-astra'; codexModelConfig.effortLevel='xhigh'; saveCodexModelConfig()" title="GPT-6.2 Astra + xhigh · 最难的端到端任务">
+                      <span class="cc-rec-name">攻坚</span>
+                      <span class="badge codex-model-badge">6.2 Astra</span>
+                      <span class="badge codex-effort-badge codex-effort-xhigh">xhigh</span>
+                    </button>
+                  </div>
+                </div>
+
+                <div class="codex-presets-list" x-show="codexPresets.length > 0">
+                  <template x-for="preset in codexPresets" :key="preset.id">
+                    <div class="codex-preset-card">
+                      <div class="codex-preset-info">
+                        <span class="codex-preset-name" x-text="preset.name"></span>
+                        <div class="codex-preset-badges">
+                          <span class="badge codex-model-badge" x-text="codexModelLabel(preset.model)"></span>
+                          <span class="badge codex-effort-badge" :class="'codex-effort-'+(preset.effortLevel||'default')" x-text="effortLabel(preset.effortLevel)"></span>
+                        </div>
+                      </div>
+                      <div class="codex-preset-actions">
+                        <button class="btn-sm active" @click="applyCodexPreset(preset)">应用</button>
+                        <button class="btn-sm" @click="openEditCodexPreset(preset)">编辑</button>
+                        <button class="icon-btn danger" @click="deleteCodexPreset(preset.id)" title="删除">✕</button>
+                      </div>
+                    </div>
+                  </template>
+                </div>
+                <p class="muted text-sm codex-presets-empty" x-show="codexPresets.length === 0">暂无预设，点击「新建」创建组合</p>
+
+                <div class="codex-preset-form" x-show="codexPresetOpen" x-transition>
+                  <div class="codex-preset-form-title" x-text="codexPresetForm.id ? '编辑预设' : '新建预设'"></div>
+                  <div class="codex-preset-form-body">
+                    <input class="codex-preset-name-input" type="text" placeholder="预设名称" x-model="codexPresetForm.name" />
+                    <select class="codex-model-config-select" x-model="codexPresetForm.model" @change="normalizeCodexEffort(codexPresetForm)">
+                      <option value="">系统默认</option>
+                      <template x-if="codexPresetForm.model && !isKnownCodexModel(codexPresetForm.model)">
+                        <option :value="codexPresetForm.model" x-text="codexPresetForm.model + ' · 当前/自定义'" selected></option>
+                      </template>
+                      <optgroup label="最新">
+                        <template x-for="model in codexModels.filter(m => m.kind === 'current')" :key="model.value">
+                          <option :value="model.value" :selected="model.value === codexPresetForm.model" x-text="model.label"></option>
+                        </template>
+                      </optgroup>
+                      <optgroup label="旧版 · 逐步下线">
+                        <template x-for="model in codexModels.filter(m => m.kind === 'legacy')" :key="model.value">
+                          <option :value="model.value" :selected="model.value === codexPresetForm.model" x-text="model.label"></option>
+                        </template>
+                      </optgroup>
+                    </select>
+                    <select class="codex-model-config-select" x-model="codexPresetForm.effortLevel">
+                      <option value="">系统默认</option>
+                      <option value="low">low · 快速响应</option>
+                      <option value="medium">medium · 均衡</option>
+                      <option value="high">high · 深度推理</option>
+                      <option value="xhigh" :disabled="!codexEffortOptions(codexPresetForm.model).includes('xhigh')">xhigh · 超深推理</option>
+                      <option value="max" :disabled="!codexEffortOptions(codexPresetForm.model).includes('max')">max · 极限推理</option>
+                      <option value="ultra" :disabled="!codexEffortOptions(codexPresetForm.model).includes('ultra')">ultra · 自动委派</option>
+                    </select>
+                  </div>
+                  <div class="codex-preset-form-footer">
+                    <button class="btn-sm" @click="codexPresetOpen=false">取消</button>
+                    <button class="btn-sm active" @click="saveCodexPreset()">保存</button>
+                  </div>
+                </div>
+              </div>
+
+              <!-- Config editor -->
+              <div class="cfg-editor-block">
+                <button class="cfg-editor-toggle" @click="codexConfigOpen ? (codexConfigOpen=false) : openCodexConfig()">
+                  <span class="cfg-file-path">~/.codex/config.toml</span>
+                  <span class="cfg-chevron" :class="codexConfigOpen ? 'open' : ''">›</span>
+                </button>
+                <div x-show="codexConfigOpen" x-transition class="cfg-editor-body">
+                  <textarea class="cfg-textarea" x-model="codexConfigContent" spellcheck="false" rows="16"></textarea>
+                  <div class="cfg-editor-footer">
+                    <span class="text-sm muted">TOML · 保存前自动备份</span>
+                    <button class="btn-sm active" @click="saveCodexConfig()" :aria-busy="codexConfigSaving">💾 保存</button>
+                  </div>
+                </div>
+              </div>
+            </section>
+
+            <!-- Antigravity -->
+            <section class="settings-section ai-usage-card antigravity-card" id="antigravity-assistant" tabindex="-1" aria-labelledby="antigravity-heading">
+              <div class="section-header-row">
+                <h3 id="antigravity-heading">🪐 Antigravity</h3>
+                <button class="btn-sm" @click="loadAntigravityStatus(); if (!antigravityConfig) loadAntigravityConfig()"
+                        :aria-busy="antigravityStatusLoading || antigravityUsageLoading" :disabled="antigravityStatusLoading || antigravityUsageLoading || assistantCLIInstalling === 'agy'"
+                        :aria-label="antigravityStatus?.installed ? '刷新 Antigravity 用量' : '重新检测 Antigravity CLI'"
+                        :title="antigravityStatus?.installed ? '刷新 Antigravity 用量' : '重新检测 Antigravity CLI'">↻</button>
+              </div>
+              <p class="muted text-sm" x-show="!antigravityStatus" x-text="antigravityStatusLoading ? '检测中…' : '点击 ↻ 检测'"></p>
+              <template x-if="antigravityStatus">
+                <div class="claude-status-card">
+                  <div class="assistant-cli-status">
+                    <div class="claude-status-item">
+                      <span class="claude-status-icon" :class="antigravityStatus.installed ? 'icon-ok' : 'icon-off'"
+                            x-text="antigravityStatus.installed ? '✓' : '✕'" aria-hidden="true"></span>
+                      <div>
+                        <div class="claude-status-label">Antigravity CLI</div>
+                        <div class="claude-status-value" x-text="antigravityStatus.installed ? (antigravityStatus.version || '已安装') : '未安装'"></div>
+                      </div>
+                    </div>
+                    <span class="muted text-sm" x-show="antigravityStatus.installed">在终端运行 <code>agy</code> 启动</span>
+                    <button class="btn-sm active" x-show="!antigravityStatus.installed" @click="installAssistantCLI('agy')"
+                            :disabled="!!assistantCLIInstalling || antigravityStatusLoading" :aria-busy="assistantCLIInstalling === 'agy'"
+                            x-text="assistantCLIInstalling === 'agy' ? '安装中…' : '一键安装'"></button>
+                  </div>
+                  <p class="assistant-cli-error text-sm" role="alert" x-show="assistantCLIInstallErrors.agy && !antigravityStatus.installed"
+                     x-text="assistantCLIInstallErrors.agy"></p>
+                  <div class="antigravity-quota" x-show="antigravityStatus.installed" :aria-busy="antigravityUsageLoading">
+                    <template x-for="(group, index) in antigravityUsage" :key="index">
+                      <div class="antigravity-quota-group">
+                        <h4 x-text="group.name"></h4>
+                        <div class="codex-usage-row">
+                          <template x-for="quota in group.windows" :key="quota.label">
+                            <div class="codex-usage-pill" :class="quota.available ? usagePill(quota.usedPercent) : 'usage-unavailable'">
+                              <span class="cup-window" x-text="quota.label"></span>
+                              <span class="cup-metric" x-show="quota.available"><span class="cup-label">已用</span><strong class="cup-pct" x-text="Math.round(quota.usedPercent) + '%'"></strong></span>
+                              <span class="cup-metric cup-left" x-show="quota.available"><span class="cup-label">剩余</span><strong x-text="(100 - Math.round(quota.usedPercent)) + '%'"></strong></span>
+                              <!-- Alpine skips assigning zero when the native value already reads as zero. -->
+                              <progress class="antigravity-quota-meter" x-show="quota.available" value="0" :value="quota.usedPercent" max="100" :aria-label="group.name + ' ' + quota.label + ' 已用额度'"></progress>
+                              <div class="cup-reset-line" x-show="quota.resetIn">
+                                <span class="cup-reset-in">↻ <span x-text="quota.resetIn === '已重置' ? quota.resetIn : quota.resetIn + ' 后重置'"></span></span>
+                                <span class="cup-reset-at" title="重置时间（北京时间）" x-text="quota.resetAt"></span>
+                              </div>
+                              <span class="cup-unavailable" x-show="!quota.available">暂无数据</span>
+                            </div>
+                          </template>
+                        </div>
+                      </div>
+                    </template>
+                    <p class="muted text-sm" role="status" x-show="!antigravityUsage.length && !antigravityUsageError"
+                       x-text="antigravityUsageLoading ? '正在读取用量…' : '暂无用量数据'"></p>
+                    <p class="muted text-sm" role="status" x-show="antigravityUsageError" x-text="antigravityUsageError"></p>
+                  </div>
+                </div>
+              </template>
+              <template x-if="antigravityConfig">
+                <div>
+                  <div class="cc-config-block agent-model-config">
+                    <div class="cc-current-row agent-current-row">
+                      <span class="cc-current-label">当前默认模型</span>
+                      <span class="badge cc-model-badge" x-text="antigravityConfig.valid ? (antigravityConfig.model || '系统默认') : '配置待修正'"></span>
+                    </div>
+                    <div class="agent-config-field">
+                      <label for="antigravity-model">模型</label>
+                      <select id="antigravity-model" x-model="antigravityModelChoice"
+                              :disabled="antigravityConfigBusy || !antigravityConfig.valid">
+                        <option value="">系统默认</option>
+                        <template x-for="model in antigravityModels" :key="model">
+                          <option :value="model" :selected="model === antigravityModelChoice" x-text="model"></option>
+                        </template>
+                        <option value="__custom__">自定义模型…</option>
+                      </select>
+                      <input x-show="antigravityModelChoice === '__custom__'" x-model="antigravityCustomModel" type="text"
+                             :disabled="antigravityConfigBusy" aria-label="自定义模型名称" placeholder="输入 /model 中的模型名称">
+                    </div>
+                    <div class="assistant-cli-status">
+                      <button class="btn-sm active" @click="saveAntigravityConfig(true)" :aria-busy="antigravityConfigBusy"
+                              :disabled="antigravityConfigBusy || !antigravityConfig.valid || antigravitySettingsDirty ||
+                                antigravityModelDraft === antigravityConfig.model ||
+                                (antigravityModelChoice === '__custom__' && !antigravityModelDraft)">保存模型</button>
+                      <button class="btn-sm" @click="loadAntigravityModels()" :aria-busy="antigravityModelsLoading"
+                              :disabled="!antigravityStatus?.installed || antigravityModelsLoading">读取账号模型</button>
+                    </div>
+                    <p class="assistant-cli-error text-sm" role="alert" x-show="antigravityModelsError" x-text="antigravityModelsError"></p>
+                    <span class="muted text-sm" x-text="antigravitySettingsDirty ? '请先处理 JSON 编辑器中的未保存修改' : '下次启动 agy 时生效'"></span>
+                    <div class="cc-rec-presets">
+                      <span class="cc-rec-presets-label">推荐组合</span>
+                      <div class="cc-rec-list">
+                        <template x-for="preset in antigravityRecommended" :key="preset.model">
+                          <button class="cc-rec-chip" @click="saveAntigravityConfig(true, preset.model)"
+                                  :title="antigravityModels.includes(preset.model) ? preset.model : '当前账号未返回此模型档位'"
+                                  :disabled="antigravityConfigBusy || !antigravityConfig.valid || antigravitySettingsDirty ||
+                                    !antigravityModels.includes(preset.model)"
+                                  :aria-pressed="antigravityConfig.model === preset.model">
+                            <span class="cc-rec-name" x-text="preset.name"></span>
+                            <span class="badge cc-model-badge" x-text="preset.label"></span>
+                            <span class="badge cc-effort-badge" :class="'cc-effort-' + preset.effort" x-text="preset.effort"></span>
+                          </button>
+                        </template>
+                      </div>
+                    </div>
+                  </div>
+                  <div class="cfg-editor-block antigravity-editor">
+                    <button class="cfg-editor-toggle" @click="antigravityEditorOpen = !antigravityEditorOpen"
+                            :aria-expanded="antigravityEditorOpen" aria-controls="antigravity-json-editor">
+                      <span class="cfg-file-path">~/.gemini/antigravity-cli/settings.json</span>
+                      <span class="cfg-chevron" :class="antigravityEditorOpen ? 'open' : ''">›</span>
+                    </button>
+                    <div id="antigravity-json-editor" x-show="antigravityEditorOpen" class="cfg-editor-body">
+                      <textarea class="cfg-textarea" x-model="antigravitySettingsText" rows="12" spellcheck="false"
+                                aria-label="Antigravity JSON 配置" :disabled="antigravityConfigBusy"></textarea>
+                      <div class="cfg-editor-footer">
+                        <button class="btn-sm" @click="loadAntigravityConfig()" :disabled="antigravityConfigBusy">重新读取</button>
+                        <button class="btn-sm active" @click="saveAntigravityConfig(false)" :aria-busy="antigravityConfigBusy"
+                                :disabled="antigravityConfigBusy || !antigravitySettingsDirty">保存配置</button>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              </template>
+              <p class="assistant-cli-error text-sm" role="alert" x-show="antigravityConfigError" x-text="antigravityConfigError"></p>
+            </section>
+          </div>
+        </div>

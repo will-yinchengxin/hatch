@@ -1,0 +1,199 @@
+        <!-- ══ 概览 ══════════════════════════════════════════════════ -->
+        <div x-show="aiSubTab==='overview'">
+          <section class="settings-section">
+            <div class="section-header-row">
+              <h3>概览</h3>
+              <button class="btn-sm" @click="loadOverview()" title="刷新状态">↻</button>
+            </div>
+            <div class="ai-dashboard-grid">
+
+              <!-- Claude Code -->
+              <div class="ai-dash-card" role="button" tabindex="0" @click="aiGo('tools')" @keydown.enter="aiGo('tools')">
+                <div class="ai-dash-head">
+                  <span class="ai-dash-icon">⚡</span>
+                  <span class="ai-dash-title">Claude Code</span>
+                  <span class="badge" :class="claudeStatus?.claudeInstalled ? 'badge-ok' : 'badge-warn'" x-text="claudeStatus ? (claudeStatus.claudeInstalled ? '已装' : '未装') : '…'"></span>
+                </div>
+                <div class="ai-dash-body">
+                  <template x-if="claudeStatus && claudeStatus.hasUsageData">
+                    <div class="ai-dash-usage-wrap">
+                      <div class="ai-dash-usage">
+                        <span class="ai-dash-usage-pill" :class="usagePill(claudeStatus.fiveHourPct)">5h <strong x-text="Math.round(claudeStatus.fiveHourPct)+'%'"></strong></span>
+                        <span class="ai-dash-usage-pill" :class="usagePill(claudeStatus.sevenDayPct)">7d <strong x-text="Math.round(claudeStatus.sevenDayPct)+'%'"></strong></span>
+                      </div>
+                      <div class="ai-dash-usage-age" :class="claudeStatus.usageStale ? 'is-stale' : ''" x-show="claudeStatus.usageAge"
+                           x-text="(claudeStatus.usageStale ? '⚠ 缓存 ' : '🕐 ') + claudeStatus.usageAge"></div>
+                    </div>
+                  </template>
+                  <template x-if="claudeStatus && !claudeStatus.hasUsageData">
+                    <div class="muted text-sm" x-text="claudeStatus.claudeInstalled ? '无用量缓存' : 'CLI 未安装'"></div>
+                  </template>
+                  <template x-if="!claudeStatus">
+                    <div class="muted text-sm">点击检测</div>
+                  </template>
+                </div>
+              </div>
+
+              <!-- Codex -->
+              <div class="ai-dash-card" role="button" tabindex="0" @click="aiGo('tools')" @keydown.enter="aiGo('tools')">
+                <div class="ai-dash-head">
+                  <span class="ai-dash-icon">🧠</span>
+                  <span class="ai-dash-title">Codex</span>
+                  <span class="badge" :class="codexStatus?.codexInstalled ? 'badge-ok' : 'badge-warn'" x-text="codexStatus ? (codexStatus.codexInstalled ? '已装' : '未装') : '…'"></span>
+                </div>
+                <div class="ai-dash-body">
+                  <template x-if="codexStatus && codexStatus.hasUsageData">
+                    <div class="ai-dash-usage">
+                      <span class="ai-dash-usage-pill" :class="usagePill(codexStatus.primary.usedPercent)" x-show="codexStatus.primary?.available" x-text="(codexStatus.primary?.label || '主') + ' ' + Math.round(codexStatus.primary?.usedPercent || 0) + '%'"></span>
+                      <span class="ai-dash-usage-pill" :class="usagePill(codexStatus.secondary.usedPercent)" x-show="codexStatus.secondary?.available" x-text="(codexStatus.secondary?.label || '次') + ' ' + Math.round(codexStatus.secondary?.usedPercent || 0) + '%'"></span>
+                    </div>
+                  </template>
+                  <template x-if="codexStatus && !codexStatus.hasUsageData">
+                    <div class="muted text-sm" x-text="codexStatus.codexInstalled ? '无用量数据' : 'CLI 未安装'"></div>
+                  </template>
+                  <template x-if="!codexStatus">
+                    <div class="muted text-sm">点击检测</div>
+                  </template>
+                </div>
+              </div>
+
+              <!-- Antigravity -->
+              <div class="ai-dash-card" role="button" tabindex="0" @click="openAntigravityAssistant()"
+                   @keydown.enter.prevent="openAntigravityAssistant()" @keydown.space.prevent="openAntigravityAssistant()">
+                <div class="ai-dash-head">
+                  <span class="ai-dash-icon" aria-hidden="true">🪐</span>
+                  <span class="ai-dash-title">Antigravity</span>
+                  <span class="badge" x-show="antigravityStatus" :class="antigravityStatus?.installed ? 'badge-ok' : 'badge-warn'"
+                        x-text="antigravityStatus?.installed ? '已装' : '未装'"></span>
+                </div>
+                <div class="ai-dash-body">
+                  <template x-if="antigravityStatus?.installed && antigravityOverviewUsage.length">
+                    <div class="ai-dash-usage-wrap">
+                      <div class="ai-dash-usage">
+                        <template x-for="quota in antigravityOverviewUsage" :key="quota.label">
+                          <span class="ai-dash-usage-pill" :class="usagePill(quota.usedPercent)" :title="quota.group"
+                                x-text="quota.label + ' ' + Math.round(quota.usedPercent) + '%'"></span>
+                        </template>
+                      </div>
+                      <span class="muted text-xs">各窗口最高用量</span>
+                    </div>
+                  </template>
+                  <p class="muted text-sm ai-dash-note" x-show="!antigravityStatus?.installed || !antigravityOverviewUsage.length"
+                     x-text="antigravityStatusLoading && !antigravityStatus ? '检测中…' : !antigravityStatus ? '查看 CLI 状态' : !antigravityStatus.installed ? '查看安装方式' : antigravityUsageLoading ? '读取用量中…' : antigravityUsageError ? '用量读取失败 · 查看详情' : '暂无用量数据'"></p>
+                </div>
+              </div>
+
+              <!-- 连接 -->
+              <div class="ai-dash-card" role="button" tabindex="0" @click="aiGo('connect')" @keydown.enter="aiGo('connect')">
+                <div class="ai-dash-head">
+                  <span class="ai-dash-icon">🔌</span>
+                  <span class="ai-dash-title">连接</span>
+                  <span class="badge" :class="aiReady ? 'badge-ok' : 'badge-warn'" x-text="aiReady ? '可用' : '未完成'"></span>
+                </div>
+                <div class="ai-dash-body">
+                  <template x-if="activeProvider">
+                    <div>
+                      <div class="ai-dash-stat" x-text="activeProvider.name || activeProvider.model"></div>
+                      <div class="muted text-xs" x-text="activeProvider.model"></div>
+                    </div>
+                  </template>
+                  <template x-if="!activeProvider">
+                    <div class="muted text-sm">未配置活跃提供商</div>
+                  </template>
+                  <div class="muted text-xs" x-text="'共 ' + (aiProviders.length||0) + ' 个提供商'"></div>
+                </div>
+              </div>
+
+              <!-- Skills -->
+              <div class="ai-dash-card" role="button" tabindex="0" @click="aiGo('skills')" @keydown.enter="aiGo('skills')">
+                <div class="ai-dash-head">
+                  <span class="ai-dash-icon">📚</span>
+                  <span class="ai-dash-title">Skills</span>
+                </div>
+                <div class="ai-dash-body">
+                  <div class="ai-dash-stat" x-text="skillsStats.total || 0"></div>
+                  <div class="ai-dash-clients muted text-xs">
+                    <template x-for="client in skillClients" :key="client.id">
+                      <span x-text="client.label + ' ' + (skillsStats[client.id] || 0)"></span>
+                    </template>
+                  </div>
+                </div>
+              </div>
+
+              <!-- MCP -->
+              <div class="ai-dash-card" role="button" tabindex="0" @click="aiGo('mcp')" @keydown.enter="aiGo('mcp')">
+                <div class="ai-dash-head">
+                  <span class="ai-dash-icon">🧩</span>
+                  <span class="ai-dash-title">MCP</span>
+                  <span class="badge badge-warn" x-show="mcpFailedCount > 0" x-text="mcpFailedCount + ' 失败'"></span>
+                </div>
+                <div class="ai-dash-body">
+                  <div class="ai-dash-stat" x-text="mcpRowCount"></div>
+                  <div class="muted text-xs" x-text="'已启用 ' + mcpEnabledCount + ' 个'"></div>
+                  <div class="ai-dash-clients muted text-xs">
+                    <template x-for="client in skillClients" :key="client.id">
+                      <span x-text="client.label + ' ' + mcpClientCount(client.id)"></span>
+                    </template>
+                  </div>
+                </div>
+              </div>
+
+              <!-- Hooks -->
+              <div class="ai-dash-card" role="button" tabindex="0" @click="aiGo('hooks')" @keydown.enter="aiGo('hooks')">
+                <div class="ai-dash-head">
+                  <span class="ai-dash-icon">🪝</span>
+                  <span class="ai-dash-title">Hooks</span>
+                </div>
+                <div class="ai-dash-body">
+                  <div class="ai-dash-stat" x-text="hooksStats.total || 0"></div>
+                  <div class="muted text-xs" x-text="'Claude ' + (hooksStats.claude||0) + ' · Codex ' + (hooksStats.codex||0)"></div>
+                </div>
+              </div>
+
+              <!-- Docs -->
+              <div class="ai-dash-card" role="button" tabindex="0" @click="aiGo('docs')" @keydown.enter="aiGo('docs')">
+                <div class="ai-dash-head">
+                  <span class="ai-dash-icon">📎</span>
+                  <span class="ai-dash-title">文档</span>
+                  <span class="badge" :class="docLinks.length > 0 ? 'badge-ok' : ''" x-text="docLinks.length > 0 ? '已配置' : '待添加'"></span>
+                </div>
+                <div class="ai-dash-body">
+                  <div class="ai-dash-stat" x-text="docLinks.length || 0"></div>
+                  <div class="muted text-xs">本地 PDF、HTML、Markdown 快捷打开</div>
+                </div>
+              </div>
+
+              <!-- 最近报错 -->
+              <div class="ai-dash-card ai-dash-card-wide" role="button" tabindex="0" @click="aiGo('connect')" @keydown.enter="aiGo('connect')">
+                <div class="ai-dash-head">
+                  <span class="ai-dash-icon">📡</span>
+                  <span class="ai-dash-title">最近 AI 报错</span>
+                </div>
+                <div class="ai-dash-body">
+                  <template x-if="recentTraceErrors.length === 0">
+                    <div class="muted text-sm">无异常</div>
+                  </template>
+                  <template x-for="t in recentTraceErrors" :key="t.id">
+                    <div class="ai-dash-err-line">
+                      <span class="ai-dash-err-op" x-text="t.op"></span>
+                      <span class="muted text-xs" x-text="t.at"></span>
+                      <span class="ai-dash-err-msg text-xs" x-text="t.error"></span>
+                    </div>
+                  </template>
+                </div>
+              </div>
+
+            </div>
+          </section>
+
+          <section class="settings-section">
+            <h3>快速开始</h3>
+            <p class="hint">1. 前往「连接」配置 OpenAI 兼容的 API 密钥和模型。</p>
+            <p class="hint">2. 前往「Skills」管理本地 Skill 仓库，并同步到所选客户端。</p>
+            <p class="hint">3. 前往「MCP / Hooks / 文档」管理工具能力、自动化钩子和本地资料入口。</p>
+            <p class="hint">4. 前往「助手」查看 Claude Code、Codex 和 Antigravity 的安装状态及用量。</p>
+            <button class="ai-connect-action secondary" @click="aiGo('connect')" x-show="!aiReady">
+              → 去配置 AI 连接
+            </button>
+          </section>
+        </div>

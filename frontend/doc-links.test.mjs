@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import vm from 'node:vm';
 
 // Exercise the production Alpine methods without importing CSS or Wails runtime.
-const source = fs.readFileSync(new URL('./src/main.js', import.meta.url), 'utf8');
+const source = fs.readFileSync(new URL('./src/modules/docs.js', import.meta.url), 'utf8');
 const methods = source.slice(source.indexOf('    get filteredDocLinks()'), source.indexOf('    async openDocFile(path)'));
 const docs = [
   { label: 'Claude 指南', path: '/docs/claude.html' },

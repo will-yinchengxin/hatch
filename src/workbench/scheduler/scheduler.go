@@ -74,6 +74,16 @@ func (s *Scheduler) Remove(id string) {
 	}
 }
 
+// Stop cancels all pending jobs. Callbacks already running can finish.
+func (s *Scheduler) Stop() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, job := range s.jobs {
+		close(job.stop)
+	}
+	clear(s.jobs)
+}
+
 // List returns the registered jobs (for inspection).
 func (s *Scheduler) List() []Job {
 	s.mu.Lock()
@@ -109,6 +119,11 @@ func (s *Scheduler) loop(rj *runningJob) {
 			timer.Stop()
 			return
 		case <-timer.C:
+			select {
+			case <-rj.stop:
+				return
+			default:
+			}
 			func() {
 				defer func() { _ = recover() }()
 				rj.job.Run()

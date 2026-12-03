@@ -2,15 +2,9 @@ package app
 
 import (
 	"fmt"
-	"sync"
 
 	"hatch/hostmonitor"
 )
-
-var hostDiskBenchmarkLock sync.Mutex
-var hostNetworkBenchmarkLock sync.Mutex
-var hostStorageAnalysisLock sync.Mutex
-var hostStorageAnalyzer hostmonitor.StorageAnalyzer
 
 func (a *App) GetHostSnapshot() hostmonitor.Snapshot {
 	return hostmonitor.ReadSnapshot()
@@ -25,37 +19,37 @@ func (a *App) GetHostPorts() ([]hostmonitor.Port, error) {
 }
 
 func (a *App) AnalyzeHostStorage() ([]hostmonitor.StorageEntry, error) {
-	if !hostStorageAnalysisLock.TryLock() {
+	if !a.hostStorageAnalysisLock.TryLock() {
 		return nil, fmt.Errorf("磁盘分析正在进行")
 	}
-	defer hostStorageAnalysisLock.Unlock()
+	defer a.hostStorageAnalysisLock.Unlock()
 	return hostmonitor.AnalyzeHostStorage()
 }
 
 func (a *App) ScanHostStorage() (hostmonitor.StorageReport, error) {
-	return hostStorageAnalyzer.Scan()
+	return a.hostStorageAnalyzer.Scan()
 }
 
 func (a *App) PreviewHostStorageCleanup(scanID string, ids []string) (hostmonitor.StorageCleanupPreview, error) {
-	return hostStorageAnalyzer.Preview(scanID, ids)
+	return a.hostStorageAnalyzer.Preview(scanID, ids)
 }
 
 func (a *App) ApplyHostStorageCleanup(token string) ([]hostmonitor.StorageCleanupResult, error) {
-	return hostStorageAnalyzer.Apply(token)
+	return a.hostStorageAnalyzer.Apply(token)
 }
 
 func (a *App) RunHostDiskBenchmark() (hostmonitor.DiskBenchmark, error) {
-	if !hostDiskBenchmarkLock.TryLock() {
+	if !a.hostDiskBenchmarkLock.TryLock() {
 		return hostmonitor.DiskBenchmark{}, fmt.Errorf("磁盘测速正在进行")
 	}
-	defer hostDiskBenchmarkLock.Unlock()
+	defer a.hostDiskBenchmarkLock.Unlock()
 	return hostmonitor.BenchmarkDisk()
 }
 
 func (a *App) RunHostNetworkBenchmark() (hostmonitor.NetworkQuality, error) {
-	if !hostNetworkBenchmarkLock.TryLock() {
+	if !a.hostNetworkBenchmarkLock.TryLock() {
 		return hostmonitor.NetworkQuality{}, fmt.Errorf("网络测速正在进行")
 	}
-	defer hostNetworkBenchmarkLock.Unlock()
+	defer a.hostNetworkBenchmarkLock.Unlock()
 	return hostmonitor.MeasureNetwork()
 }

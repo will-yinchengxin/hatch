@@ -1,0 +1,329 @@
+        <!-- ══ MCP ═══════════════════════════════════════════════════ -->
+        <div x-show="aiSubTab==='mcp'">
+          <section class="settings-section ai-mcp-section">
+            <div class="section-header-row mcp-page-head">
+              <div>
+                <h3>MCP 服务</h3>
+                <p class="muted text-sm mcp-page-sub">管理 Claude Code、Codex 和 Antigravity 的 MCP 配置。添加和编辑会先显示变更预览。</p>
+              </div>
+              <div class="mcp-head-actions">
+                <button class="btn-sm" @click="loadMCP(true)" :aria-busy="mcpCLILoading" :disabled="mcpCLILoading" title="额外调用 claude mcp list / codex mcp list，显示插件和 claude.ai 连接器（约 10 秒）">↻ 含插件/连接器</button>
+                <button class="btn-sm" @click="probeAllMCP()" :aria-busy="mcpProbingAll" :disabled="mcpProbingAll">测试全部</button>
+                <button class="btn-sm btn-primary" @click="openMCPAdd('paste')">+ 添加 MCP</button>
+              </div>
+            </div>
+
+            <div class="mcp-filter-bar">
+              <div class="skill-filter-tabs">
+                <template x-for="f in [['all','全部'], ...skillClients.map(client => [client.id, client.label]), ['drift','有差异'],['off','已停用'],['readonly','只读']]" :key="f[0]">
+                  <button class="skill-filter-tab" :class="mcpFilter===f[0] ? 'active' : ''" :aria-pressed="mcpFilter === f[0]"
+                          @click="mcpFilter=f[0]" x-text="f[1]"></button>
+                </template>
+              </div>
+              <input type="search" x-model="mcpSearch" placeholder="搜索名称 / 命令 / URL…" class="skill-search-input" />
+            </div>
+
+            <div class="mcp-sources" x-show="mcpInventory">
+              <template x-for="src in (mcpInventory?.sources || [])" :key="src.label">
+                <span class="mcp-source" :class="'mcp-source-' + src.status" :title="src.error || src.path">
+                  <span x-text="src.label"></span>
+                  <strong x-text="src.status === 'ok' ? src.count : (src.status === 'missing' ? '无' : '错误')"></strong>
+                </span>
+              </template>
+              <span class="mcp-source mcp-source-ok" x-show="mcpInventory?.cliIncluded">已包含插件 / 连接器</span>
+            </div>
+
+            <template x-if="(mcpInventory?.legacy || []).length > 0">
+              <div class="mcp-legacy">
+                <strong>旧版 Hatch 注册表中有未写入任何客户端的 MCP</strong>
+                <span class="muted text-sm">选择客户端写入配置，或丢弃旧条目。</span>
+                <template x-for="d in mcpInventory.legacy" :key="d.name">
+                  <div class="mcp-legacy-row">
+                    <code x-text="d.name"></code>
+                    <span class="muted text-sm mcp-ellipsis" x-text="mcpSummary(d.spec)"></span>
+                    <button class="btn-sm" @click="openMCPLegacy(d)">写入…</button>
+                    <button class="btn-sm btn-danger" @click="discardLegacyMCP(d)">丢弃</button>
+                  </div>
+                </template>
+              </div>
+            </template>
+
+            <div x-show="mcpLoading && !mcpInventory" class="muted text-sm mcp-empty">读取配置中…</div>
+            <div x-show="mcpInventory && filteredMCPRows.length === 0" class="muted text-sm mcp-empty">
+              <span x-text="(mcpInventory?.rows || []).length ? '没有符合筛选条件的 MCP' : '还没有配置任何 MCP。点击「+ 添加 MCP」，粘贴 README 里的配置片段即可。'"></span>
+            </div>
+
+            <div class="mcp-list">
+              <template x-for="row in filteredMCPRows" :key="row.name">
+                <div class="mcp-row-card" :class="mcpExpanded[row.name] ? 'is-open' : ''">
+                  <div class="mcp-row-main">
+                    <button class="mcp-expand" @click="toggleMCPRow(row.name)" :aria-expanded="!!mcpExpanded[row.name]" x-text="mcpExpanded[row.name] ? '▾' : '▸'"></button>
+                    <div class="mcp-row-info" @click="toggleMCPRow(row.name)">
+                      <div class="mcp-title-row">
+                        <span class="skill-name" x-text="row.name"></span>
+                        <span class="skill-badge" x-text="row.entries[0]?.spec?.transport || 'stdio'"></span>
+                        <span class="mcp-drift-badge" x-show="row.drift" title="同名服务在不同位置的配置不一致">配置不一致</span>
+                      </div>
+                      <code class="mcp-cmd mcp-ellipsis" x-text="mcpSummary(row.entries[0]?.spec)"></code>
+                    </div>
+                    <div class="mcp-chips">
+                      <template x-for="e in row.entries" :key="e.locationKey">
+                        <label class="mcp-chip" :class="mcpEntryState(e).cls" :title="e.readOnlyReason || e.file || ''">
+                          <template x-if="!e.readOnly">
+                            <input type="checkbox" :checked="e.enabled" :disabled="!!(mcpIsBusy(row.name, e.locationKey, 'toggle') || (e.stale && !e.enabled))" @change="setMCPEntryEnabled(row, e, $event.target.checked)" />
+                          </template>
+                          <span x-text="e.label"></span>
+                          <span class="mcp-probe-dot" :class="mcpProbeClass(e.probe)" :title="e.probe ? e.probe.summary : '未测试'"></span>
+                        </label>
+                      </template>
+                    </div>
+                  </div>
+
+                  <template x-if="mcpExpanded[row.name]">
+                    <div class="mcp-row-detail">
+                      <template x-if="row.drift">
+                        <p class="mcp-drift-hint">各位置的配置不一致。在下方选择一个版本，点击「以此为准同步」覆盖其他可写位置。</p>
+                      </template>
+                      <template x-for="e in row.entries" :key="e.locationKey">
+                        <div class="mcp-entry">
+                          <div class="mcp-entry-head">
+                            <strong x-text="e.label"></strong>
+                            <span class="mcp-chip-state" :class="mcpEntryState(e).cls" x-text="mcpEntryState(e).text"></span>
+                            <span class="muted text-xs mcp-ellipsis" x-text="e.file || e.readOnlyReason"></span>
+                            <span class="muted text-xs" x-show="e.cliStatus" x-text="'CLI：' + e.cliStatus"></span>
+                          </div>
+                          <div class="mcp-entry-actions">
+                            <button class="btn-sm" @click="probeMCPEntry(row, e)" :aria-busy="mcpIsBusy(row.name, e.locationKey, 'probe')" :disabled="mcpIsBusy(row.name, e.locationKey, 'probe') || e.location.scope === 'connector'">测试连接</button>
+                            <button class="btn-sm" x-show="!e.readOnly && !e.stale" @click="openMCPEdit(row, e)">编辑</button>
+                            <button class="btn-sm" x-show="e.location.scope !== 'connector'" @click="openMCPCopy(row, e)">复制到…</button>
+                            <button class="btn-sm" x-show="row.drift && !e.readOnly && !e.stale" @click="syncMCPFrom(row, e)" :aria-busy="mcpIsBusy(row.name, e.locationKey, 'sync')">以此为准同步</button>
+                            <button class="btn-sm btn-danger" x-show="!e.readOnly" @click="removeMCPEntry(row, e)" :aria-busy="mcpIsBusy(row.name, e.locationKey, 'remove')">删除</button>
+                          </div>
+                          <template x-if="e.probe">
+                            <div class="mcp-probe" :class="mcpProbeClass(e.probe)">
+                              <div class="mcp-probe-head">
+                                <strong x-text="mcpProbeLabel(e.probe)"></strong>
+                                <span x-text="e.probe.summary"></span>
+                                <span class="muted text-xs" x-show="e.probe.serverName" x-text="e.probe.serverName + (e.probe.serverVersion ? ' ' + e.probe.serverVersion : '')"></span>
+                                <span class="muted text-xs" x-text="new Date(e.probe.checkedAt * 1000).toLocaleString()"></span>
+                              </div>
+                              <template x-if="(e.probe.tools || []).length > 0">
+                                <div class="mcp-tools">
+                                  <template x-for="t in e.probe.tools" :key="t.name">
+                                    <label class="mcp-tool" :title="t.description">
+                                      <template x-if="e.location.client === 'codex' && !e.readOnly">
+                                        <input type="checkbox" :checked="!mcpDisabledTools(e).includes(t.name)" :disabled="mcpIsBusy(row.name, e.locationKey, 'tools')" @change="toggleMCPTool(row, e, t.name, $event.target.checked)" />
+                                      </template>
+                                      <code x-text="t.name"></code>
+                                      <span class="muted text-xs mcp-ellipsis" x-text="t.description"></span>
+                                    </label>
+                                  </template>
+                                </div>
+                              </template>
+                              <template x-if="e.probe.stderrTail && e.probe.status !== 'ok'">
+                                <pre class="mcp-stderr" x-text="e.probe.stderrTail"></pre>
+                              </template>
+                            </div>
+                          </template>
+                          <details class="mcp-raw">
+                            <summary>配置原文</summary>
+                            <pre x-text="e.raw"></pre>
+                          </details>
+                        </div>
+                      </template>
+                    </div>
+                  </template>
+                </div>
+              </template>
+            </div>
+          </section>
+
+          <!-- Add / edit / copy -->
+          <template x-if="mcpAdd">
+            <div class="modal-backdrop" @click.self="closeMCPAdd()" @keydown.escape.window="closeMCPAdd()">
+              <div class="modal-panel mcp-add-panel" role="dialog" aria-modal="true" aria-labelledby="mcpAddTitle">
+                <div class="modal-head">
+                  <h3 id="mcpAddTitle" x-text="mcpAdd.mode === 'edit' ? ('编辑「' + mcpAdd.form.name + '」· ' + mcpAdd.editLabel) : (mcpAdd.copyFrom ? ('复制「' + mcpAdd.form.name + '」（来自 ' + mcpAdd.copyFrom + '）') : '添加 MCP')"></h3>
+                  <button class="icon-btn" @click="closeMCPAdd()" title="关闭">✕</button>
+                </div>
+                <div class="mcp-add-body">
+                  <div class="skill-filter-tabs mcp-add-tabs" x-show="mcpAdd.mode === 'add' && !mcpAdd.copyFrom">
+                    <button class="skill-filter-tab" :class="mcpAdd.tab==='paste' ? 'active' : ''" @click="mcpAdd.tab='paste'">粘贴</button>
+                    <button class="skill-filter-tab" :class="mcpAdd.tab==='catalog' ? 'active' : ''" @click="mcpAdd.tab='catalog'">精选目录</button>
+                    <button class="skill-filter-tab" :class="mcpAdd.tab==='registry' ? 'active' : ''" @click="mcpAdd.tab='registry'">MCP Registry</button>
+                    <button class="skill-filter-tab" :class="mcpAdd.tab==='form' ? 'active' : ''" @click="mcpAdd.tab='form'">配置表单</button>
+                  </div>
+
+                  <template x-if="mcpAdd.tab === 'paste'">
+                    <div class="mcp-add-step">
+                      <p class="muted text-sm">支持客户端 JSON、Codex TOML、<code>claude</code> / <code>codex</code> / <code>agy mcp add</code> 命令，以及远程 URL、npm 包名、Registry 名称和 npx / uvx / docker 命令。</p>
+                      <textarea class="field-textarea mcp-paste" x-model="mcpAdd.pasteText" rows="9" placeholder='{"mcpServers": {"context7": {"command": "npx", "args": ["-y", "@upstash/context7-mcp"]}}}'></textarea>
+                      <div class="mcp-add-actions">
+                        <button class="btn-primary" @click="parseMCPPaste()" :aria-busy="mcpAdd.parsing" :disabled="mcpAdd.parsing">识别</button>
+                        <button class="secondary" @click="mcpAdd.tab='form'">手动填写</button>
+                      </div>
+                    </div>
+                  </template>
+
+                  <template x-if="mcpAdd.tab === 'catalog'">
+                    <div class="mcp-catalog">
+                      <template x-for="item in mcpCatalog" :key="item.id">
+                        <button class="mcp-catalog-card" @click="pickMCPCatalog(item)">
+                          <span class="mcp-catalog-head"><strong x-text="item.title"></strong><span class="skill-badge" x-text="item.category"></span></span>
+                          <span class="muted text-sm" x-text="item.description"></span>
+                          <code class="mcp-ellipsis" x-text="mcpSummary(item.spec)"></code>
+                        </button>
+                      </template>
+                    </div>
+                  </template>
+
+                  <template x-if="mcpAdd.tab === 'registry'">
+                    <div class="mcp-add-step">
+                      <p class="muted text-sm">官方 MCP Registry：输入精确名称（如 <code>io.github.github/github-mcp-server</code>）直接获取安装信息；输入关键词则按名称搜索（结果未排序，噪声较多）。</p>
+                      <div class="mcp-registry-search">
+                        <input class="field-input" x-model="mcpAdd.registryQuery" @keydown.enter="searchMCPRegistry()" placeholder="名称或关键词" />
+                        <button class="btn-primary" @click="searchMCPRegistry()" :aria-busy="mcpAdd.registryBusy" :disabled="mcpAdd.registryBusy">查询</button>
+                      </div>
+                      <p class="muted text-sm" x-show="mcpAdd.registryLooked && mcpAdd.registryHits.length === 0">没有结果。Registry 只按名称子串匹配，可尝试更短的关键词或精确名称。</p>
+                      <div class="mcp-registry-hits">
+                        <template x-for="h in mcpAdd.registryHits" :key="h.name">
+                          <button class="mcp-registry-hit" @click="lookupMCPRegistry(h.name)">
+                            <code x-text="h.name"></code>
+                            <span class="muted text-xs" x-text="h.kinds"></span>
+                            <span class="muted text-sm mcp-ellipsis" x-text="h.description"></span>
+                          </button>
+                        </template>
+                      </div>
+                    </div>
+                  </template>
+
+                  <template x-if="mcpAdd.tab === 'form'">
+                    <div class="mcp-add-step">
+                      <template x-if="mcpAdd.drafts.length > 1">
+                        <div class="mcp-draft-switch">
+                          <span class="muted text-sm">识别到多个方案：</span>
+                          <template x-for="(d, i) in mcpAdd.drafts" :key="i">
+                            <button class="btn-sm" :class="mcpAdd.draftIdx === i ? 'active' : ''" @click="selectMCPDraft(i)" x-text="d.variant || d.name"></button>
+                          </template>
+                        </div>
+                      </template>
+                      <template x-if="(mcpAdd.form.notes || []).length || mcpAdd.parseNotes.length || mcpAdd.form.description">
+                        <div class="mcp-notes">
+                          <p x-show="mcpAdd.form.description" x-text="mcpAdd.form.description"></p>
+                          <template x-for="n in [...mcpAdd.parseNotes, ...(mcpAdd.form.notes || [])]" :key="n"><p class="muted text-sm" x-text="'· ' + n"></p></template>
+                          <a class="text-sm" x-show="mcpAdd.form.homepage" :href="mcpAdd.form.homepage" target="_blank" x-text="mcpAdd.form.homepage"></a>
+                        </div>
+                      </template>
+
+                      <div class="mcp-form-grid">
+                        <label class="field-stack">
+                          <span>名称（客户端中的 key）</span>
+                          <input class="field-input" x-model="mcpAdd.form.name" :disabled="mcpAdd.mode === 'edit'" @input="mcpAdd.plan=null" placeholder="context7" />
+                        </label>
+                        <label class="field-stack">
+                          <span>传输</span>
+                          <select class="field-input" x-model="mcpAdd.form.transport" @change="onMCPTransportChange()">
+                            <option value="stdio">stdio（本地进程）</option>
+                            <option value="http">HTTP（远程）</option>
+                            <option value="sse">SSE（旧版远程，仅 Claude）</option>
+                          </select>
+                        </label>
+                        <label class="field-stack">
+                          <span>启动超时（秒）</span>
+                          <input class="field-input" type="number" min="0" x-model.number="mcpAdd.form.startupTimeoutSec" @input="mcpAdd.plan=null" />
+                        </label>
+                        <label class="field-stack">
+                          <span>工具超时（秒，Codex / Antigravity）</span>
+                          <input class="field-input" type="number" min="0" x-model.number="mcpAdd.form.toolTimeoutSec" @input="mcpAdd.plan=null" />
+                        </label>
+                      </div>
+
+                      <template x-if="mcpAdd.form.transport === 'stdio'">
+                        <div class="mcp-stdio-fields">
+                          <label class="field-stack"><span>命令</span><input class="field-input" x-model="mcpAdd.form.command" @input="mcpAdd.plan=null" placeholder="npx / uvx / docker / /path/to/bin" /></label>
+                          <label class="field-stack"><span>参数（每行一个）</span><textarea class="field-textarea" rows="3" x-model="mcpAdd.form.argsRaw" @input="mcpAdd.plan=null"></textarea></label>
+                          <label class="field-stack"><span>工作目录（可选）</span><input class="field-input" x-model="mcpAdd.form.cwd" @input="mcpAdd.plan=null" /></label>
+                        </div>
+                      </template>
+                      <template x-if="mcpAdd.form.transport !== 'stdio'">
+                        <div class="mcp-stdio-fields">
+                          <label class="field-stack"><span>URL</span><input class="field-input" x-model="mcpAdd.form.url" @input="mcpAdd.plan=null" placeholder="https://example.com/mcp" /></label>
+                          <label class="field-stack"><span>Bearer Token 环境变量（可选）</span><input class="field-input" x-model="mcpAdd.form.bearerTokenEnvVar" @input="mcpAdd.plan=null" placeholder="GITHUB_TOKEN" /></label>
+                        </div>
+                      </template>
+
+                      <template x-for="kind in (mcpAdd.form.transport === 'stdio' ? ['envRows'] : ['headerRows'])" :key="kind">
+                        <div class="mcp-env-box">
+                          <div class="mcp-env-head">
+                            <span x-text="kind === 'envRows' ? '环境变量' : 'HTTP Headers'"></span>
+                            <button class="btn-sm" @click="addMCPFormRow(kind); mcpAdd.plan=null">+ 添加</button>
+                          </div>
+                          <template x-for="(r, idx) in mcpAdd.form[kind]" :key="kind + idx">
+                            <div class="mcp-env-row">
+                              <input class="field-input" x-model="r.key" @input="mcpAdd.plan=null" placeholder="KEY" />
+                              <input class="field-input" :class="r.required && !String(r.value || '').replace(/^Bearer\s*/, '').trim() ? 'mcp-input-missing' : ''" :type="r.secret && !mcpAdd.reveal[kind + idx] ? 'password' : 'text'" x-model="r.value" @input="mcpAdd.plan=null" :placeholder="r.desc || (r.required ? '必填' : 'VALUE')" autocomplete="off" />
+                              <span class="mcp-row-tools">
+                                <button class="icon-btn" x-show="r.secret" @click="mcpAdd.reveal = { ...mcpAdd.reveal, [kind + idx]: !mcpAdd.reveal[kind + idx] }" title="显示 / 隐藏">👁</button>
+                                <button class="icon-btn danger" @click="removeMCPFormRow(kind, idx); mcpAdd.plan=null">✕</button>
+                              </span>
+                            </div>
+                          </template>
+                        </div>
+                      </template>
+                      <p class="muted text-xs" x-show="mcpAdd.form.extra">此条目还带有 Hatch 未建模的字段（如 alwaysLoad、工具审批），写回时会原样保留。</p>
+
+                      <div class="mcp-targets" x-show="mcpAdd.mode !== 'edit'">
+                        <strong>写入位置</strong>
+                        <label><input type="checkbox" x-model="mcpAdd.targets['claude:user']" @change="mcpAdd.plan=null" /> Claude Code · 全局（user）</label>
+                        <label :class="mcpLegacyTransport ? 'muted' : ''"><input type="checkbox" x-model="mcpAdd.targets['codex:user']" :disabled="mcpLegacyTransport" @change="mcpAdd.plan=null" /> Codex · 全局</label>
+                        <label :class="mcpLegacyTransport ? 'muted' : ''" title="~/.gemini/config/mcp_config.json"><input type="checkbox" x-model="mcpAdd.targets['antigravity:user']" :disabled="mcpLegacyTransport" @change="mcpAdd.plan=null" /> Antigravity · 全局</label>
+                        <div class="mcp-target-project">
+                          <select class="field-input" x-model="mcpAdd.project" @change="mcpAdd.plan=null">
+                            <option value="">（可选）写入某个项目…</option>
+                            <template x-for="p in (mcpInventory?.projects || [])" :key="p.path">
+                              <option :value="p.path" :selected="p.path === mcpAdd.project" x-text="p.name + ' — ' + p.path"></option>
+                            </template>
+                          </select>
+                          <template x-if="mcpAdd.project">
+                            <div class="mcp-target-scopes">
+                              <label><input type="checkbox" x-model="mcpAdd.projectLocal" @change="mcpAdd.plan=null" /> Claude 本地（仅自己）</label>
+                              <label><input type="checkbox" x-model="mcpAdd.projectShared" @change="mcpAdd.plan=null" /> Claude .mcp.json（随仓库共享）</label>
+                              <label :class="mcpSelectedProject?.codexTrusted && !mcpLegacyTransport ? '' : 'muted'" :title="mcpSelectedProject?.codexTrusted ? '' : 'Codex 只对 trusted 项目读取 .codex/config.toml'"><input type="checkbox" x-model="mcpAdd.projectCodex" :disabled="!mcpSelectedProject?.codexTrusted || mcpLegacyTransport" @change="mcpAdd.plan=null" /> Codex 项目配置</label>
+                              <label :class="mcpLegacyTransport ? 'muted' : ''" title=".agents/mcp_config.json"><input type="checkbox" x-model="mcpAdd.projectAntigravity" :disabled="mcpLegacyTransport" @change="mcpAdd.plan=null" /> Antigravity · 工作区</label>
+                            </div>
+                          </template>
+                        </div>
+                      </div>
+
+                      <p class="mcp-missing" x-show="mcpMissingInputs.length" x-text="'还有必填项未填写：' + mcpMissingInputs.join('、') + '（可以先写入，之后再编辑）'"></p>
+
+                      <template x-if="mcpAdd.plan">
+                        <div class="mcp-plan">
+                          <template x-for="it in mcpAdd.plan.items" :key="it.locationKey + it.action">
+                            <div class="mcp-plan-item" :class="'mcp-plan-' + it.action">
+                              <div class="mcp-plan-head">
+                                <strong x-text="it.label || '请求'"></strong>
+                                <span class="mcp-plan-action" x-text="{add:'新增', update:'更新', unchanged:'无变化', error:'无法写入'}[it.action]"></span>
+                                <span class="muted text-xs mcp-ellipsis" x-text="it.file"></span>
+                              </div>
+                              <p class="mcp-plan-error" x-show="it.error" x-text="it.error"></p>
+                              <div class="mcp-diff" x-show="it.after && it.action !== 'unchanged'">
+                                <pre class="mcp-diff-before" x-show="it.before" x-text="it.before"></pre>
+                                <pre class="mcp-diff-after" x-text="it.after"></pre>
+                              </div>
+                            </div>
+                          </template>
+                        </div>
+                      </template>
+
+                      <div class="mcp-add-actions">
+                        <button class="secondary" @click="previewMCPApply()" :aria-busy="mcpAdd.previewing" :disabled="mcpAdd.previewing">预览变更</button>
+                        <button class="btn-primary" @click="applyMCPForm()" :disabled="!mcpAdd.plan?.canApply || mcpAdd.applying" :aria-busy="mcpAdd.applying" x-text="mcpAdd.plan ? '确认写入' : '先预览再写入'"></button>
+                      </div>
+                    </div>
+                  </template>
+                </div>
+              </div>
+            </div>
+          </template>
+        </div>

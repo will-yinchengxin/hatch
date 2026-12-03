@@ -5,6 +5,8 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
+
+	"hatch/core/fsutil"
 )
 
 type Attachment struct {
@@ -100,7 +102,7 @@ func (s *Store) saveLocked() error {
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(s.path, data, 0o600)
+	return fsutil.AtomicWriteFile(s.path, data, 0o600)
 }
 
 func (s *Store) AllMemos() []Item {

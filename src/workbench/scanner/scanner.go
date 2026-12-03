@@ -60,6 +60,12 @@ func ScanDir(dir string, overrides map[string]config.ScriptMeta) ([]config.Scrip
 	return scripts, nil
 }
 
+// HeaderSchedule reads the original schedule without applying user overrides.
+func HeaderSchedule(path string) string {
+	meta, _ := parseHatchAnnotations(path)
+	return meta.Schedule
+}
+
 // buildMeta constructs ScriptMeta using the three-tier fallback:
 //  1. @hatch.* annotations in the file header
 //  2. service pattern + first header comment (sets Desc if still empty)
@@ -155,7 +161,7 @@ func mergeOverride(base, ov config.ScriptMeta) config.ScriptMeta {
 	if ov.NotifyOnDone {
 		base.NotifyOnDone = true
 	}
-	if ov.Schedule != "" {
+	if ov.ScheduleOverride || ov.Schedule != "" {
 		base.Schedule = ov.Schedule
 	}
 	if len(ov.Requires) > 0 {

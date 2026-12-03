@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"slices"
 	"strconv"
 	"time"
 
@@ -92,108 +93,89 @@ func (a *App) SetCodexModelConfig(model, effortLevel string, goalsEnabled bool) 
 
 // ─── Presets (stored in Hatch config) ────────────────────────────────────────
 
-// GetClaudeCodePresets returns the Claude Code preset list, seeding defaults on
-// first use and refreshing untouched legacy defaults.
+// GetClaudeCodePresets returns Claude Code presets, seeding or migrating defaults.
 func (a *App) GetClaudeCodePresets() []config.ClaudeCodePreset {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	if !a.cfg.ClaudeCodePresetsSeeded && len(a.cfg.ClaudeCodePresets) == 0 {
-		a.cfg.ClaudeCodePresets = agent.DefaultClaudeCodePresets()
-		a.cfg.ClaudeCodePresetsSeeded = true
-		_ = a.cfg.Save()
-	} else if migrated, changed := agent.MigrateLegacyClaudeCodePresets(a.cfg.ClaudeCodePresets); changed {
-		a.cfg.ClaudeCodePresets = migrated
-		_ = a.cfg.Save()
-	}
-	out := make([]config.ClaudeCodePreset, len(a.cfg.ClaudeCodePresets))
-	copy(out, a.cfg.ClaudeCodePresets)
-	return out
+	return a.getAgentPresets(&a.cfg.ClaudeCodePresets, &a.cfg.ClaudeCodePresetsSeeded,
+		agent.DefaultClaudeCodePresets, agent.MigrateLegacyClaudeCodePresets)
 }
 
 // SaveClaudeCodePreset creates or updates a preset (matched by ID).
 func (a *App) SaveClaudeCodePreset(preset config.ClaudeCodePreset) error {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	a.cfg.ClaudeCodePresetsSeeded = true
-	if preset.ID == "" {
-		preset.ID = newPresetID()
-	}
-	for i, p := range a.cfg.ClaudeCodePresets {
-		if p.ID == preset.ID {
-			a.cfg.ClaudeCodePresets[i] = preset
-			return a.cfg.Save()
-		}
-	}
-	a.cfg.ClaudeCodePresets = append(a.cfg.ClaudeCodePresets, preset)
-	return a.cfg.Save()
+	return a.saveAgentPreset(&a.cfg.ClaudeCodePresets, &a.cfg.ClaudeCodePresetsSeeded, preset)
 }
 
 // DeleteClaudeCodePreset removes a preset by ID.
 func (a *App) DeleteClaudeCodePreset(id string) error {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	a.cfg.ClaudeCodePresetsSeeded = true
-	keep := a.cfg.ClaudeCodePresets[:0]
-	for _, p := range a.cfg.ClaudeCodePresets {
-		if p.ID != id {
-			keep = append(keep, p)
-		}
-	}
-	a.cfg.ClaudeCodePresets = keep
-	return a.cfg.Save()
+	return a.deleteAgentPreset(&a.cfg.ClaudeCodePresets, &a.cfg.ClaudeCodePresetsSeeded, id)
 }
 
-// GetCodexPresets returns the Codex preset list, seeding defaults on first use
-// and refreshing untouched legacy defaults.
+// GetCodexPresets returns Codex presets, seeding or migrating defaults.
 func (a *App) GetCodexPresets() []config.CodexPreset {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	if !a.cfg.CodexPresetsSeeded && len(a.cfg.CodexPresets) == 0 {
-		a.cfg.CodexPresets = agent.DefaultCodexPresets()
-		a.cfg.CodexPresetsSeeded = true
-		_ = a.cfg.Save()
-	} else if migrated, changed := agent.MigrateLegacyCodexPresets(a.cfg.CodexPresets); changed {
-		a.cfg.CodexPresets = migrated
-		_ = a.cfg.Save()
-	}
-	out := make([]config.CodexPreset, len(a.cfg.CodexPresets))
-	copy(out, a.cfg.CodexPresets)
-	return out
+	return a.getAgentPresets(&a.cfg.CodexPresets, &a.cfg.CodexPresetsSeeded,
+		agent.DefaultCodexPresets, agent.MigrateLegacyCodexPresets)
 }
 
 // SaveCodexPreset creates or updates a preset (matched by ID).
 func (a *App) SaveCodexPreset(preset config.CodexPreset) error {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	a.cfg.CodexPresetsSeeded = true
-	if preset.ID == "" {
-		preset.ID = newPresetID()
-	}
-	for i, p := range a.cfg.CodexPresets {
-		if p.ID == preset.ID {
-			a.cfg.CodexPresets[i] = preset
-			return a.cfg.Save()
-		}
-	}
-	a.cfg.CodexPresets = append(a.cfg.CodexPresets, preset)
-	return a.cfg.Save()
+	return a.saveAgentPreset(&a.cfg.CodexPresets, &a.cfg.CodexPresetsSeeded, preset)
 }
 
 // DeleteCodexPreset removes a preset by ID.
 func (a *App) DeleteCodexPreset(id string) error {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	a.cfg.CodexPresetsSeeded = true
-	keep := a.cfg.CodexPresets[:0]
-	for _, p := range a.cfg.CodexPresets {
-		if p.ID != id {
-			keep = append(keep, p)
-		}
-	}
-	a.cfg.CodexPresets = keep
-	return a.cfg.Save()
+	return a.deleteAgentPreset(&a.cfg.CodexPresets, &a.cfg.CodexPresetsSeeded, id)
 }
 
-func newPresetID() string {
-	return strconv.FormatInt(time.Now().UnixNano(), 36)
+// The preset helpers are called with a.mu held.
+func (a *App) getAgentPresets(list *[]config.AgentPreset, seeded *bool,
+	defaults func() []config.AgentPreset, migrate func([]config.AgentPreset) ([]config.AgentPreset, bool),
+) []config.AgentPreset {
+	if !*seeded && len(*list) == 0 {
+		_ = a.persistAgentPresets(list, seeded, defaults(), true)
+	} else if migrated, changed := migrate(*list); changed {
+		_ = a.persistAgentPresets(list, seeded, migrated, *seeded)
+	}
+	return append(make([]config.AgentPreset, 0, len(*list)), (*list)...)
+}
+
+func (a *App) saveAgentPreset(list *[]config.AgentPreset, seeded *bool, preset config.AgentPreset) error {
+	if preset.ID == "" {
+		preset.ID = strconv.FormatInt(time.Now().UnixNano(), 36)
+	}
+	next := slices.Clone(*list)
+	for i, current := range next {
+		if current.ID == preset.ID {
+			next[i] = preset
+			return a.persistAgentPresets(list, seeded, next, true)
+		}
+	}
+	return a.persistAgentPresets(list, seeded, append(next, preset), true)
+}
+
+func (a *App) deleteAgentPreset(list *[]config.AgentPreset, seeded *bool, id string) error {
+	next := slices.DeleteFunc(slices.Clone(*list), func(preset config.AgentPreset) bool {
+		return preset.ID == id
+	})
+	return a.persistAgentPresets(list, seeded, next, true)
+}
+
+func (a *App) persistAgentPresets(list *[]config.AgentPreset, seeded *bool, next []config.AgentPreset, nextSeeded bool) error {
+	previous, wasSeeded := *list, *seeded
+	*list, *seeded = next, nextSeeded
+	if err := a.cfg.Save(); err != nil {
+		*list, *seeded = previous, wasSeeded
+		return err
+	}
+	return nil
 }

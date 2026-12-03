@@ -26,8 +26,12 @@ func (a *App) GetMCPInventory(includeCLI bool) mcp.Inventory {
 	a.mu.RLock()
 	opt := mcp.ScanOptions{
 		IncludeCLI: includeCLI,
-		Meta:       append([]config.MCPMeta(nil), a.cfg.MCPMeta...),
-		Legacy:     append([]config.LegacyMCPServer(nil), a.cfg.LegacyMCPServers...),
+	}
+	for _, meta := range a.cfg.MCPMeta {
+		opt.Meta = append(opt.Meta, meta.Clone())
+	}
+	for _, server := range a.cfg.LegacyMCPServers {
+		opt.Legacy = append(opt.Legacy, server.Clone())
 	}
 	for _, d := range a.cfg.Directories {
 		opt.ExtraProjects = append(opt.ExtraProjects, d.Path)
@@ -276,6 +280,6 @@ func writeParkedMirror(m config.MCPMeta) {
 	}
 	data, err := json.MarshalIndent(m.Parked, "", "  ")
 	if err == nil {
-		_ = os.WriteFile(path, data, 0o600)
+		_ = fsutil.AtomicWriteFile(path, data, 0o600)
 	}
 }

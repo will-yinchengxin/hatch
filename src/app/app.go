@@ -10,6 +10,7 @@ import (
 	"hatch/ai/leaderboard"
 	"hatch/ai/llm"
 	"hatch/core/config"
+	"hatch/hostmonitor"
 	"hatch/memo"
 	"hatch/workbench/executor"
 	"hatch/workbench/scheduler"
@@ -18,23 +19,32 @@ import (
 	wailsRuntime "github.com/wailsapp/wails/v2/pkg/runtime"
 )
 
-// App is the single Wails-bound object (window.go.main.App.*). The root
+// App is the single Wails-bound object (window.go.app.App.*). The root
 // package is only the binding layer: each file maps to one UI module and keeps
 // methods thin — locking, persisting config and emitting events — while the
-// real work lives in internal/<module>/...
+// real work lives in hatch/<module>/...
 //
 //	app.go / system_*.go   lifecycle, module toggles, data dir, backup
-//	workbench_*.go         🗂 工作台  → internal/workbench/*
-//	ai_*.go                ✦ AI      → internal/ai/*
-//	vpn.go                 🔒 VPN    → internal/vpn
-//	memo*.go               ✓ 备忘录   → internal/memo
+//	workbench_*.go         🗂 工作台  → hatch/workbench/*
+//	ai_*.go                ✦ AI      → hatch/ai/*
+//	vpn.go                 🔒 VPN    → hatch/vpn
+//	memo*.go               ✓ 备忘录   → hatch/memo
 type App struct {
+	cancel   context.CancelFunc
 	ctx      context.Context
 	cfg      *config.Config
 	store    *store.Store
 	services map[string]*executor.ServiceManager
 	mu       sync.RWMutex
+	hookOpMu sync.Mutex // serializes hook registry edits and target writes
 	mcpOpMu  sync.Mutex // serializes MCP config writes (CLI remove+add is not atomic)
+
+	hostDiskBenchmarkLock    sync.Mutex
+	hostNetworkBenchmarkLock sync.Mutex
+	hostStorageAnalysisLock  sync.Mutex
+	hostStorageAnalyzer      hostmonitor.StorageAnalyzer
+
+	backupMu sync.Mutex // serializes backup and script cache writes
 
 	leaderboards *leaderboard.Service // lazily created by modelLeaderboards()
 
@@ -42,11 +52,15 @@ type App struct {
 	traces   []llm.Trace
 	traceSeq int64
 
-	sched *scheduler.Scheduler
+	sched        *scheduler.Scheduler
+	scheduleMu   sync.Mutex // serializes a complete schedule refresh
+	shuttingDown bool       // guarded by mu
 
-	memoStore  *memo.Store
-	memoTimers map[string]*time.Timer
-	memoMu     sync.Mutex
+	memoStore      *memo.Store
+	memoTimers     map[string]*time.Timer
+	memoMu         sync.Mutex
+	memoStopped    bool
+	memoReminderMu sync.Mutex // serializes firing a reminder with data restore and shutdown
 }
 
 // maxTraces caps the in-memory AI trace ring used when the trace dir is unavailable.
@@ -60,6 +74,7 @@ func NewApp() *App {
 }
 
 func (a *App) startup(ctx context.Context) {
+	ctx, a.cancel = context.WithCancel(ctx)
 	a.ctx = ctx
 
 	cfg, err := config.Load()
@@ -99,13 +114,49 @@ func (a *App) startup(ctx context.Context) {
 
 	go func() {
 		// run after a short delay so ScanAll has populated the store on first launch
-		time.Sleep(500 * time.Millisecond)
-		a.ApplyAllSchedules()
+		timer := time.NewTimer(500 * time.Millisecond)
+		defer timer.Stop()
+		select {
+		case <-ctx.Done():
+		case <-timer.C:
+			a.ApplyAllSchedules()
+		}
 	}()
+}
+
+func (a *App) shutdown(_ context.Context) {
+	if a.cancel != nil {
+		a.cancel()
+	}
+	a.scheduleMu.Lock()
+	a.mu.Lock()
+	a.shuttingDown = true
+	if a.sched != nil {
+		a.sched.Stop()
+	}
+	a.mu.Unlock()
+	a.scheduleMu.Unlock()
+
+	a.memoReminderMu.Lock()
+	defer a.memoReminderMu.Unlock()
+	a.memoMu.Lock()
+	a.memoStopped = true
+	a.stopMemoTimersLocked()
+	a.memoMu.Unlock()
+}
+
+func (a *App) stopMemoTimersLocked() {
+	for _, timer := range a.memoTimers {
+		timer.Stop()
+	}
+	clear(a.memoTimers)
 }
 
 // restoreServices rebuilds ServiceManager instances for service-type scripts.
 func (a *App) restoreServices() {
+	if a.store == nil {
+		return
+	}
 	for _, s := range a.store.All() {
 		if s.Type == config.TypeService {
 			sm := a.newServiceManager(s)

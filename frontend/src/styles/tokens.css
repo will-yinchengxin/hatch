@@ -1,0 +1,82 @@
+/* ── Design tokens ─────────────────────────────────────────────────────── */
+/* Same specificity as Pico's theme block, so the --pico-* overrides below win.
+   <html data-theme="light"> keeps Pico off its dark theme in macOS Dark Mode. */
+:root:not([data-theme=dark]) {
+  --primary:        #c15f3c;
+  --primary-hover:  #a94f32;
+  --primary-dim:    rgba(193,95,60,0.1);
+  --primary-glow:   rgba(193,95,60,0.22);
+
+  /* Override Pico CSS v2 primary color variables so Pico-styled elements
+     (aria-busy buttons, role="button" cards) use the warm clay palette */
+  --pico-primary:                  #c15f3c;
+  --pico-primary-background:       #c15f3c;
+  --pico-primary-border:           #c15f3c;
+  --pico-primary-underline:        rgba(193,95,60,0.5);
+  --pico-primary-hover:            #a94f32;
+  --pico-primary-hover-background: #a94f32;
+  --pico-primary-hover-border:     #a94f32;
+  --pico-primary-hover-underline:  #a94f32;
+  --pico-primary-focus:            rgba(193,95,60,0.35);
+  --pico-primary-inverse:          #fffaf4;
+
+  /* Pico form controls follow the same surface/border tokens as .field-input */
+  --pico-form-element-background-color: #fbf7f0;
+  --pico-form-element-border-color:     #ded0c0;
+  --pico-form-element-color:            #2b211b;
+  --pico-form-element-placeholder-color: #9d8e80;
+  --pico-form-element-active-background-color: #fffdf8;
+  --pico-form-element-active-border-color: #c15f3c;
+  --pico-form-element-focus-color:      rgba(193,95,60,0.18);
+  --pico-border-radius:                 6px;
+
+  --surface-0: #f6f0e8;
+  --surface:   #fbf7f0;
+  --surface-2: #fffdf8;
+  --surface-3: #f1e8dc;
+  --surface-4: #e7dacb;
+
+  --border:       #ded0c0;
+  --border-light: #c9b5a1;
+
+  --text:       #2b211b;
+  --text-muted: #6f6258;
+  --text-dim:   #9d8e80;
+
+  --green:  #4f7b58;
+  --red:    #b94c3f;
+  --yellow: #a7772e;
+  --cyan:   #4f6f7b;
+  --purple: #7b5c7d;
+  --orange: #c15f3c;
+
+  --radius-lg: 12px;
+  --radius:    10px;
+  --radius-sm: 6px;
+  --radius-xs: 4px;
+
+  --control-height: 34px;
+  --control-height-sm: 30px;
+
+  --font-mono: 'SF Mono', 'JetBrains Mono', 'Fira Code', 'Consolas', monospace;
+
+  --shadow-sm: 0 1px 2px rgba(43,33,27,0.08);
+  --shadow-md: 0 18px 48px rgba(43,33,27,0.13);
+  --shadow-card: 0 1px 2px rgba(43,33,27,0.04), 0 4px 14px rgba(43,33,27,0.045);
+  --shadow-hover: 0 2px 4px rgba(43,33,27,0.05), 0 8px 22px rgba(43,33,27,0.07);
+
+  --page-max: 1200px;
+  --shadow-glow: 0 0 0 2px var(--primary-glow);
+
+  /* type accent colors */
+  --accent-oneshot: var(--primary);
+  --accent-service: var(--green);
+  --accent-function: var(--purple);
+  --accent-alias:    var(--yellow);
+  --accent-path:     var(--red);
+  --accent-export:   var(--green);
+  --accent-source:   var(--cyan);
+  --accent-other:    var(--text-dim);
+}
+
+*, *::before, *::after { box-sizing: border-box; }

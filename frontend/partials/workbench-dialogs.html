@@ -1,0 +1,85 @@
+  <!-- ══════════════════════════════════════════════════════════════════
+       NEW SCRIPT — template or AI draft, previewed before the file is created
+  ══════════════════════════════════════════════════════════════════ -->
+  <template x-if="newScript.open">
+    <div class="modal-backdrop" @click.self="closeNewScriptDialog()" @keydown.escape.window="closeNewScriptDialog()">
+      <div class="modal-panel wb-new-modal" role="dialog" aria-modal="true">
+        <div class="modal-head">
+          <h3>新建脚本</h3>
+          <button class="icon-btn" @click="closeNewScriptDialog()">✕</button>
+        </div>
+        <div class="wb-new-body">
+          <div class="wb-form-grid">
+            <label><span class="field-label">目录</span>
+              <select class="field-input" x-model="newScript.dir">
+                <template x-for="d in scriptDirs" :key="d.path"><option :value="d.path" :selected="d.path === newScript.dir" x-text="(d.exportName ? '$' + d.exportName + '  ' : '') + d.path"></option></template>
+              </select>
+            </label>
+            <label><span class="field-label">文件名</span>
+              <input type="text" class="field-input mono" x-model="newScript.filename" :placeholder="'my-script' + scriptTemplateExt()" x-init="$nextTick(() => $el.focus())" @keydown.enter.prevent="createNewScript()" />
+            </label>
+          </div>
+
+          <div class="wb-seg wb-new-mode">
+            <button :class="newScript.mode==='template' ? 'active' : ''" @click="newScript.mode='template'">从模板开始</button>
+            <button :class="newScript.mode==='ai' ? 'active' : ''" @click="newScript.mode='ai'">✦ 让 AI 起草</button>
+          </div>
+
+          <template x-if="newScript.mode==='template'">
+            <div class="wb-templates">
+              <template x-for="t in scriptTemplates" :key="t.id">
+                <button class="wb-template" :class="newScript.template===t.id ? 'active' : ''" @click="applyScriptTemplate(t)">
+                  <strong x-text="t.label"></strong>
+                  <span class="muted" x-text="t.hint"></span>
+                </button>
+              </template>
+            </div>
+          </template>
+
+          <template x-if="newScript.mode==='ai'">
+            <div class="wb-ai-bar wb-new-ai">
+              <textarea class="field-textarea" rows="2" x-model="newScript.instruction" placeholder="描述脚本要做什么，如：把 ~/Downloads 里超过 30 天的文件移到废纸篓，参数是天数，默认 30"></textarea>
+              <button class="btn-sm active" @click="newScriptAIGenerateDraft()" :aria-busy="newScript.busy" :disabled="newScript.busy || !newScript.instruction.trim() || !aiReady">生成草稿</button>
+            </div>
+          </template>
+          <p class="field-hint" x-show="newScript.mode==='ai' && !aiReady">AI 未启用：请先在 ✦ AI → 连接 中配置。</p>
+
+          <div class="wb-new-content-label"><span class="field-label">内容</span><span class="muted text-xs">创建前可直接修改；头部的 <code>@hatch</code> 注释会被识别为名称、描述和参数</span></div>
+          <textarea class="wb-code wb-new-code" x-model="newScript.content" spellcheck="false" @keydown.tab.prevent="wbInsertTab($event)"></textarea>
+        </div>
+        <div class="wb-new-foot">
+          <span class="muted text-xs">创建后自动 chmod +x</span>
+          <button class="btn-sm" @click="closeNewScriptDialog()">取消</button>
+          <button class="btn-sm active" @click="createNewScript()" :aria-busy="newScript.saving" :disabled="newScript.saving || !newScript.filename.trim() || !newScript.dir">创建脚本</button>
+        </div>
+      </div>
+    </div>
+  </template>
+
+  <!-- ══════════════════════════════════════════════════════════════════
+       COMMAND PALETTE (⌘K) — search scripts / presets, Enter runs
+  ══════════════════════════════════════════════════════════════════ -->
+  <template x-if="palette.open">
+    <div class="modal-backdrop wb-palette-backdrop" @click.self="closePalette()">
+      <div class="wb-palette" role="dialog" aria-modal="true" @keydown.escape.prevent="closePalette()">
+        <input type="text" class="wb-palette-input" x-model="palette.query" placeholder="搜索脚本或预设，回车运行…"
+          x-init="$nextTick(() => $el.focus())" @input="palette.index = 0"
+          @keydown.down.prevent="paletteMove(1)" @keydown.up.prevent="paletteMove(-1)"
+          @keydown.enter.prevent="paletteExec(paletteItems[palette.index], $event.metaKey)" />
+        <div class="wb-palette-list">
+          <template x-for="(it, i) in paletteItems" :key="it.key">
+            <button class="wb-palette-item" :class="{ active: i===palette.index }" @mouseenter="palette.index = i" @click="paletteExec(it, $event.metaKey)">
+              <span class="wb-palette-icon" x-text="it.icon"></span>
+              <span class="wb-palette-main">
+                <span class="wb-palette-title" x-text="it.title"></span>
+                <span class="wb-palette-sub" x-text="it.sub"></span>
+              </span>
+              <span class="wb-palette-hint" x-text="it.hint"></span>
+            </button>
+          </template>
+          <p class="muted wb-palette-empty" x-show="!paletteItems.length">没有匹配项</p>
+        </div>
+        <div class="wb-palette-foot muted"><span><kbd>↵</kbd> 执行</span><span><kbd>⌘↵</kbd> 打开详情</span><span><kbd>esc</kbd> 关闭</span></div>
+      </div>
+    </div>
+  </template>

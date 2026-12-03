@@ -5,6 +5,8 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"hatch/core/fsutil"
 )
 
 func TestImportSkipsEntriesEscapingSkillsDir(t *testing.T) {
@@ -101,5 +103,58 @@ func TestImportAcceptsLegacyNestedSkills(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(skills, "skills")); err == nil {
 		t.Fatal("legacy zip created a nested skills/skills dir")
+	}
+}
+
+func TestBackupRoundTripRestoresPrivateAppData(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("HOME", root)
+	t.Setenv("XDG_CONFIG_HOME", root)
+	hatchDir := fsutil.AppDataPath()
+	files := map[string]string{
+		"config.json":             "{}",
+		"memos.json":              `{"memos":[],"vocab":[]}`,
+		"memo-files/example.txt":  "attachment",
+		"mcp-parked/example.json": "parked entry",
+	}
+	for name, body := range files {
+		path := filepath.Join(hatchDir, name)
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	result, err := Export(t.TempDir(), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.NumFiles != len(files) {
+		t.Fatalf("exported %d files, want %d", result.NumFiles, len(files))
+	}
+	info, err := os.Stat(result.Path)
+	if err != nil || info.Mode().Perm() != 0o600 {
+		t.Fatalf("expected a private backup archive: %v, %v", info, err)
+	}
+	for name := range files {
+		if err := os.Remove(filepath.Join(hatchDir, name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	n, err := Import(result.Path, "")
+	if err != nil || n != len(files) {
+		t.Fatalf("restored %d files: %v", n, err)
+	}
+	for name, want := range files {
+		path := filepath.Join(hatchDir, name)
+		got, err := os.ReadFile(path)
+		if err != nil || string(got) != want {
+			t.Fatalf("invalid restored file %s: %v", name, err)
+		}
+		info, err := os.Stat(path)
+		if err != nil || info.Mode().Perm() != 0o600 {
+			t.Fatalf("expected a private file %s: %v, %v", name, info, err)
+		}
 	}
 }

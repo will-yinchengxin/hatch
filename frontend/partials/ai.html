@@ -1,0 +1,139 @@
+  <!-- ══════════════════════════════════════════════════════════════════
+       AI — Left-sidebar sub-navigation layout
+  ══════════════════════════════════════════════════════════════════ -->
+  <main x-show="tab==='ai'" class="ai-main">
+
+    <!-- ── Hero ──────────────────────────────────────────────────────── -->
+    <section class="page-hero ai-hero">
+      <div>
+        <p class="eyebrow">AI 工具中心</p>
+        <h1>AI &amp; Skills</h1>
+        <p class="page-subtitle">管理模型连接、Skills 仓库，配置 AI 助手与 MCP 工具链。</p>
+      </div>
+      <div class="hero-stats">
+        <div class="hero-stat-card">
+          <div class="hero-stat-label">AI 状态</div>
+          <div class="hero-stat-body">
+            <span class="hero-stat-value" x-text="aiForm.enabled ? 'ON' : 'OFF'" :style="aiForm.enabled ? 'color:var(--green)' : 'color:var(--text-muted)'"></span>
+          </div>
+        </div>
+        <div class="hero-stat-card">
+          <div class="hero-stat-label">
+            <span x-text="activeProvider ? activeProvider.name : '模型'"></span>
+          </div>
+          <div class="hero-stat-body">
+            <span class="hero-stat-value hero-stat-value--sm"
+              x-text="activeProvider ? (activeProvider.model||'—').split('/').pop() : (aiForm.model ? (aiForm.model||'—').split('/').pop() : '—')"></span>
+          </div>
+        </div>
+        <div class="hero-stat-card">
+          <div class="hero-stat-label">Skills</div>
+          <div class="hero-stat-body">
+            <span class="hero-stat-total" x-text="skillsStats.total || 0"></span>
+            <div class="hero-stat-breakdown">
+              <template x-for="client in skillClients" :key="client.id">
+                <div><span x-text="client.label"></span> <strong x-text="skillsStats[client.id] || 0"></strong></div>
+              </template>
+            </div>
+          </div>
+        </div>
+        <div class="hero-stat-card">
+          <div class="hero-stat-label">MCP</div>
+          <div class="hero-stat-body">
+            <span class="hero-stat-total" x-text="mcpRowCount"></span>
+            <div class="hero-stat-breakdown">
+              <div>enabled: <strong x-text="mcpEnabledCount"></strong></div>
+              <div>failed: <strong x-text="mcpFailedCount"></strong></div>
+            </div>
+          </div>
+        </div>
+        <div class="hero-stat-card">
+          <div class="hero-stat-label">Hooks</div>
+          <div class="hero-stat-body">
+            <span class="hero-stat-total" x-text="hooksStats.total || 0"></span>
+            <div class="hero-stat-breakdown">
+              <div>claude: <strong x-text="hooksStats.claude || 0"></strong></div>
+              <div>codex: <strong x-text="hooksStats.codex || 0"></strong></div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ── Layout: sidenav + content ─────────────────────────────────── -->
+    <div class="ai-layout">
+
+      <!-- Left sidebar -->
+      <nav class="ai-sidenav">
+        <button class="ai-sidenav-item" :class="aiSubTab==='overview' ? 'active' : ''"
+          @click="aiGo('overview')">
+          <span class="ai-sidenav-icon">📖</span>
+          <span>概览</span>
+        </button>
+        <button class="ai-sidenav-item" :class="aiSubTab==='connect' ? 'active' : ''"
+          @click="aiGo('connect')">
+          <span class="ai-sidenav-icon">🔌</span>
+          <span>连接</span>
+          <span class="ai-sidenav-badge" :class="aiReady ? 'badge-ok' : 'badge-warn'" x-text="aiReady ? '✓' : '!'"></span>
+        </button>
+        <button class="ai-sidenav-item" :class="aiSubTab==='tools' ? 'active' : ''"
+          @click="aiGo('tools')">
+          <span class="ai-sidenav-icon">🤖</span>
+          <span>助手</span>
+        </button>
+        <button class="ai-sidenav-item" :class="aiSubTab==='skills' ? 'active' : ''"
+          @click="aiGo('skills')">
+          <span class="ai-sidenav-icon">📚</span>
+          <span>Skills</span>
+          <span class="ai-sidenav-count" x-show="skillsStats.total > 0" x-text="skillsStats.total"></span>
+        </button>
+        <button class="ai-sidenav-item" :class="aiSubTab==='mcp' ? 'active' : ''"
+          @click="aiGo('mcp')">
+          <span class="ai-sidenav-icon">🧩</span>
+          <span>MCP</span>
+          <span class="ai-sidenav-count" x-show="mcpRowCount > 0" x-text="mcpRowCount"></span>
+        </button>
+        <button class="ai-sidenav-item" :class="aiSubTab==='hooks' ? 'active' : ''"
+          @click="aiGo('hooks')">
+          <span class="ai-sidenav-icon">🪝</span>
+          <span>Hooks</span>
+          <span class="ai-sidenav-count" x-show="hooksStats.total > 0" x-text="hooksStats.total"></span>
+        </button>
+        <button class="ai-sidenav-item" :class="aiSubTab==='docs' ? 'active' : ''"
+          @click="aiGo('docs')">
+          <span class="ai-sidenav-icon">📎</span>
+          <span>文档</span>
+          <span class="ai-sidenav-count" x-show="docLinks.length > 0" x-text="docLinks.length"></span>
+        </button>
+        <button class="ai-sidenav-item" :class="aiSubTab==='leaderboards' ? 'active' : ''" @click="aiGo('leaderboards')">
+          <span class="ai-sidenav-icon">🏆</span><span>模型榜单</span>
+        </button>
+        <button class="ai-sidenav-item" :class="aiSubTab==='prompts' ? 'active' : ''"
+          @click="aiGo('prompts')">
+          <span class="ai-sidenav-icon">📝</span>
+          <span>提示词</span>
+        </button>
+        <button class="ai-sidenav-item" :class="aiSubTab==='data' ? 'active' : ''"
+          @click="aiGo('data')">
+          <span class="ai-sidenav-icon">📦</span>
+          <span>数据</span>
+        </button>
+      </nav>
+
+      <!-- Right content -->
+      <div class="ai-content">
+
+  <!-- @include ai-leaderboards.html -->
+  <!-- @include ai-overview.html -->
+  <!-- @include ai-connect.html -->
+  <!-- @include ai-skills.html -->
+  <!-- @include ai-mcp.html -->
+  <!-- @include ai-hooks.html -->
+  <!-- @include ai-assistants.html -->
+  <!-- @include ai-docs.html -->
+  <!-- @include ai-prompts.html -->
+  <!-- @include ai-data.html -->
+
+      </div><!-- /ai-content -->
+    </div><!-- /ai-layout -->
+  </main>

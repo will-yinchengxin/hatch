@@ -1,0 +1,194 @@
+package vpn
+
+import (
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"hatch/core/strutil"
+)
+
+// CheckHealth runs the VPN 体检 checks: data dir, profile, mode, core API,
+// node, subscription expiry and backups.
+func (m Manager) CheckHealth() HealthReport {
+	report := HealthReport{Overall: "ok"}
+	addCheck := func(check HealthCheck) {
+		report.Checks = append(report.Checks, check)
+		switch check.Status {
+		case "error":
+			report.Overall = "error"
+		case "warn":
+			if report.Overall != "error" {
+				report.Overall = "warn"
+			}
+		}
+	}
+
+	dir, dirErr := m.DataDir()
+	if m.AppDir != "" {
+		if fi, err := os.Stat(m.AppDir); err != nil || !fi.IsDir() {
+			addCheck(HealthCheck{
+				ID:         "app-dir",
+				Label:      "Clash 数据目录",
+				Status:     "error",
+				Detail:     "手动设置的数据目录不可用: " + m.AppDir,
+				Suggestion: "在“高级”里清空该路径使用自动检测，或填写正确的数据目录。",
+			})
+			report.Summary = "手动设置的 Clash Verge Rev 数据目录不可用。"
+			report.Actions = []HealthAction{{Label: "检查目录设置", Tab: "advanced"}}
+			return report
+		}
+	}
+	if dirErr != nil {
+		addCheck(HealthCheck{
+			ID:         "app-dir",
+			Label:      "Clash 数据目录",
+			Status:     "error",
+			Detail:     dirErr.Error(),
+			Suggestion: "先安装并启动 Clash Verge Rev，或在“高级”里填写正确的数据目录。",
+		})
+		report.Summary = "未找到 Clash Verge Rev 配置，Hatch 还不能读取 VPN 状态。"
+		report.Actions = []HealthAction{{Label: "检查目录设置", Tab: "advanced"}}
+		return report
+	}
+	addCheck(HealthCheck{
+		ID:     "app-dir",
+		Label:  "Clash 数据目录",
+		Status: "ok",
+		Detail: dir,
+	})
+
+	profiles, profilesErr := m.Profiles()
+	if profilesErr != nil {
+		addCheck(HealthCheck{
+			ID:         "profile",
+			Label:      "当前订阅",
+			Status:     "error",
+			Detail:     profilesErr.Error(),
+			Suggestion: "打开 Clash Verge Rev 检查 Profile 列表，或从备份恢复配置。",
+		})
+	} else {
+		current := ""
+		for _, p := range profiles {
+			if p.IsCurrent {
+				current = strutil.OrDefault(p.Name, p.UID)
+				break
+			}
+		}
+		if current == "" {
+			addCheck(HealthCheck{
+				ID:         "profile",
+				Label:      "当前订阅",
+				Status:     "warn",
+				Detail:     fmt.Sprintf("检测到 %d 个 Profile，但没有激活项。", len(profiles)),
+				Suggestion: "在 Clash Verge Rev 里选择一个可用 Profile。",
+			})
+		} else {
+			addCheck(HealthCheck{
+				ID:     "profile",
+				Label:  "当前订阅",
+				Status: "ok",
+				Detail: current,
+			})
+		}
+	}
+
+	status := m.ReadStatus()
+	if !status.SystemProxyEnabled && !status.TUNEnabled {
+		addCheck(HealthCheck{
+			ID:         "mode",
+			Label:      "代理模式",
+			Status:     "warn",
+			Detail:     "系统代理和 TUN 都未开启。",
+			Suggestion: "如果浏览器无法访问外网，请在 Clash Verge Rev 中开启系统代理或 TUN。",
+		})
+	} else {
+		mode := []string{}
+		if status.SystemProxyEnabled {
+			mode = append(mode, "系统代理")
+		}
+		if status.TUNEnabled {
+			mode = append(mode, "TUN")
+		}
+		addCheck(HealthCheck{
+			ID:     "mode",
+			Label:  "代理模式",
+			Status: "ok",
+			Detail: strings.Join(mode, " + "),
+		})
+	}
+
+	if _, err := m.queryAPI("/version"); err != nil {
+		addCheck(HealthCheck{
+			ID:         "core",
+			Label:      "Clash 核心连接",
+			Status:     "warn",
+			Detail:     "无法连接 Clash 核心 API。",
+			Suggestion: "如果 Clash 正在运行，请等待几秒后重新体检；节点信息可能只能显示缓存值。",
+		})
+	} else {
+		addCheck(HealthCheck{
+			ID:     "core",
+			Label:  "Clash 核心连接",
+			Status: "ok",
+			Detail: "可读取实时节点和配置。",
+		})
+	}
+
+	if status.CurrentNode == "" {
+		addCheck(HealthCheck{
+			ID:         "node",
+			Label:      "当前节点",
+			Status:     "warn",
+			Detail:     "未读到当前代理节点。",
+			Suggestion: "打开 Clash Verge Rev 确认节点选择是否正常。",
+		})
+	} else {
+		addCheck(HealthCheck{
+			ID:     "node",
+			Label:  "当前节点",
+			Status: "ok",
+			Detail: status.CurrentNode,
+		})
+	}
+
+	if status.ExpireAt > 0 {
+		days := int(time.Until(time.Unix(status.ExpireAt, 0)).Hours() / 24)
+		switch {
+		case days < 0:
+			addCheck(HealthCheck{ID: "subscription", Label: "订阅到期", Status: "error", Detail: "订阅已过期。", Suggestion: "续费或更换可用订阅。"})
+		case days <= 7:
+			addCheck(HealthCheck{ID: "subscription", Label: "订阅到期", Status: "warn", Detail: fmt.Sprintf("约 %d 天后到期。", days), Suggestion: "建议提前续费，避免突然不可用。"})
+		default:
+			addCheck(HealthCheck{ID: "subscription", Label: "订阅到期", Status: "ok", Detail: fmt.Sprintf("约 %d 天后到期。", days)})
+		}
+	}
+
+	backups := m.ListBackups()
+	if len(backups) == 0 {
+		addCheck(HealthCheck{
+			ID:         "backup",
+			Label:      "配置备份",
+			Status:     "warn",
+			Detail:     "还没有 Hatch 管理的 VPN 备份。",
+			Suggestion: "建议先创建一份备份，后续改错配置可以快速恢复。",
+		})
+		report.Actions = append(report.Actions, HealthAction{Label: "创建备份", Tab: "backup"})
+	} else {
+		report.LastBackup = backups[0]
+		addCheck(HealthCheck{ID: "backup", Label: "配置备份", Status: "ok", Detail: filepath.Base(backups[0])})
+	}
+
+	switch report.Overall {
+	case "ok":
+		report.Summary = "VPN 配置看起来正常。"
+	case "warn":
+		report.Summary = "VPN 可读取，但有几项建议检查。"
+	default:
+		report.Summary = "VPN 配置存在需要处理的问题。"
+	}
+	// No "重新体检" action: the health panel header already has that button.
+	return report
+}

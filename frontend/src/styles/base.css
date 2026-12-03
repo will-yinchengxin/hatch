@@ -1,0 +1,62 @@
+/* Neutralize Pico's padding/margin/card-styles on semantic elements */
+header, nav, main, footer, section, article, aside {
+  padding: 0;
+  margin: 0;
+}
+/* Pico styles article as a card (background, box-shadow, border-radius) — reset for our cards */
+article {
+  background: transparent;
+  box-shadow: none;
+  border-radius: 0;
+}
+
+/* Reset Pico's button background on aria-busy so it uses our palette */
+button[aria-busy="true"] {
+  background: var(--primary);
+  border-color: var(--primary);
+  color: #fffaf4;
+}
+button.secondary[aria-busy="true"],
+button.btn-refresh[aria-busy="true"],
+button.btn-back[aria-busy="true"] {
+  background: var(--surface-3);
+  border-color: var(--border);
+  color: var(--text-muted);
+}
+
+/* Strip Pico's role="button" background so dir-cards keep their warm surface */
+[role="button"]:not(button):not(a):not(input):not(select):not(textarea) {
+  background: var(--surface-2);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  box-shadow: var(--shadow-card);
+}
+
+/* Focus rings only for keyboard focus, in clay — mouse clicks on tabs and
+   buttons otherwise leave the browser's blue outline behind. */
+button:focus:not(:focus-visible),
+[role="button"]:focus:not(:focus-visible) { outline: none; box-shadow: none; }
+button:focus-visible,
+[role="button"]:focus-visible { outline: 2px solid var(--primary-glow); outline-offset: 1px; }
+
+html, body {
+  width: 100%;
+  max-width: 100%;
+  margin: 0; padding: 0;
+  /* clip, not hidden: hidden makes html/body scroll containers that never
+     scroll, which silently disables every position: sticky on the page. */
+  overflow-x: clip;
+  background: var(--surface-0);
+  color: var(--text);
+  font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', system-ui, sans-serif;
+  font-size: 14px;
+  line-height: 1.55;
+  -webkit-font-smoothing: antialiased;
+}
+
+/* ── Scrollbar ────────────────────────────────────────────────────────── */
+::-webkit-scrollbar { width: 6px; height: 6px; }
+::-webkit-scrollbar-track { background: transparent; }
+::-webkit-scrollbar-thumb { background: var(--border); border-radius: 3px; }
+::-webkit-scrollbar-thumb:hover { background: var(--border-light); }

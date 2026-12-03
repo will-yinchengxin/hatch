@@ -3,8 +3,8 @@ package executor
 import (
 	"os"
 	"path/filepath"
-	"strings"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 )
@@ -317,5 +317,24 @@ func TestServiceManager_ScriptOwnedPidFile(t *testing.T) {
 	svc.Configure(nil, own)
 	if st, _ := svc.Status(); st != StatusRunning {
 		t.Errorf("live pid in the script's own pid file should count as running, got %s", st)
+	}
+}
+
+func TestRunOneshotStreamsLongOutput(t *testing.T) {
+	long := strings.Repeat("x", 150000)
+	var output strings.Builder
+	result, err := runOneshotInternal("long", "/bin/sh", []string{"-c", "printf '%s\\n%s\\n' \"$1\" after", "test", long}, nil, func(line, stream string) {
+		if stream == "stdout" && !strings.HasPrefix(line, "[hatch]") {
+			output.WriteString(line)
+		}
+	}, nil)
+	if err != nil || result.ExitCode != 0 {
+		t.Fatalf("result=%v err=%v", result, err)
+	}
+	if got := output.String(); got != long+"after" {
+		t.Fatalf("streamed %d bytes, want %d", len(got), len(long)+len("after"))
+	}
+	if len(result.Stdout) > 64<<10 || !strings.HasSuffix(result.Stdout, "after\n") {
+		t.Fatal("captured stdout must have a bounded tail")
 	}
 }

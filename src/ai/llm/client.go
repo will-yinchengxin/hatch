@@ -97,12 +97,16 @@ func Chat(ctx context.Context, op string, ai config.AIConfig, systemPrompt, user
 		return "", trace, err
 	}
 	defer resp.Body.Close()
-	data, _ := io.ReadAll(io.LimitReader(resp.Body, 2<<20))
+	data, readErr := io.ReadAll(io.LimitReader(resp.Body, 2<<20))
 	trace.RawResponse = string(data)
 
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		trace.Error = fmt.Sprintf("HTTP %d", resp.StatusCode)
 		return "", trace, fmt.Errorf("AI 请求失败: HTTP %d %s", resp.StatusCode, strings.TrimSpace(string(data)))
+	}
+	if readErr != nil {
+		trace.Error = fmt.Sprintf("读取失败: %v", readErr)
+		return "", trace, fmt.Errorf("读取 AI 响应失败: %w", readErr)
 	}
 	if len(data) == 0 {
 		trace.Error = fmt.Sprintf("空响应 (HTTP %d)", resp.StatusCode)
