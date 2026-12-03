@@ -34,10 +34,10 @@ func (m Manager) CheckHealth() HealthReport {
 				Label:      "Clash 数据目录",
 				Status:     "error",
 				Detail:     "手动设置的数据目录不可用: " + m.AppDir,
-				Suggestion: "在“高级”里清空该路径使用自动检测，或填写正确的数据目录。",
+				Suggestion: "在“体检 → 数据目录配置”里清空该路径使用自动检测，或填写正确的数据目录。",
 			})
 			report.Summary = "手动设置的 Clash Verge Rev 数据目录不可用。"
-			report.Actions = []HealthAction{{Label: "检查目录设置", Tab: "advanced"}}
+			report.Actions = []HealthAction{{Label: "检查目录设置", Tab: "overview", Anchor: "vpn-directory-settings"}}
 			return report
 		}
 	}
@@ -47,10 +47,10 @@ func (m Manager) CheckHealth() HealthReport {
 			Label:      "Clash 数据目录",
 			Status:     "error",
 			Detail:     dirErr.Error(),
-			Suggestion: "先安装并启动 Clash Verge Rev，或在“高级”里填写正确的数据目录。",
+			Suggestion: "先安装并启动 Clash Verge Rev，或在“体检 → 数据目录配置”里填写正确的数据目录。",
 		})
 		report.Summary = "未找到 Clash Verge Rev 配置，Hatch 还不能读取 VPN 状态。"
-		report.Actions = []HealthAction{{Label: "检查目录设置", Tab: "advanced"}}
+		report.Actions = []HealthAction{{Label: "检查目录设置", Tab: "overview", Anchor: "vpn-directory-settings"}}
 		return report
 	}
 	addCheck(HealthCheck{
@@ -177,8 +177,8 @@ func (m Manager) CheckHealth() HealthReport {
 		})
 		report.Actions = append(report.Actions, HealthAction{Label: "创建备份", Tab: "backup"})
 	} else {
-		report.LastBackup = backups[0]
-		addCheck(HealthCheck{ID: "backup", Label: "配置备份", Status: "ok", Detail: filepath.Base(backups[0])})
+		report.LastBackup = backups[0].Path
+		addCheck(HealthCheck{ID: "backup", Label: "配置备份", Status: "ok", Detail: filepath.Base(backups[0].Path)})
 	}
 
 	switch report.Overall {

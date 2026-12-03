@@ -3,7 +3,6 @@ package vpn
 import (
 	"encoding/json"
 	"io"
-	"net"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -302,18 +301,8 @@ func TestSaveRulesValidation(t *testing.T) {
 // fakeCore serves PUT /configs on a unix socket and records the payload.
 func fakeCore(t *testing.T, status int) (string, *string) {
 	t.Helper()
-	sockDir, err := os.MkdirTemp("/tmp", "hatchvpn")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { os.RemoveAll(sockDir) })
-	sock := filepath.Join(sockDir, "core.sock")
-	ln, err := net.Listen("unix", sock)
-	if err != nil {
-		t.Fatal(err)
-	}
 	var got string
-	srv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	sock := serveFakeCore(t, func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodPut && r.URL.Path == "/configs" {
 			body, _ := io.ReadAll(r.Body)
 			var req struct{ Payload string }
@@ -326,9 +315,7 @@ func fakeCore(t *testing.T, status int) (string, *string) {
 			return
 		}
 		_, _ = w.Write([]byte(`{"version":"test"}`))
-	})}
-	go srv.Serve(ln)
-	t.Cleanup(func() { srv.Close() })
+	})
 	return sock, &got
 }
 

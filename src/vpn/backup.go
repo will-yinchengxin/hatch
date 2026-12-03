@@ -9,6 +9,8 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"hatch/core/fsutil"
 )
 
 func (m Manager) exportBackup(prefix string) (BackupResult, error) {
@@ -17,61 +19,75 @@ func (m Manager) exportBackup(prefix string) (BackupResult, error) {
 		return BackupResult{}, err
 	}
 
+	clashDir, err = filepath.EvalSymlinks(clashDir)
+	if err != nil {
+		return BackupResult{}, err
+	}
 	backupDir, err := m.EnsureBackupDir()
 	if err != nil {
 		return BackupResult{}, err
 	}
 
-	stamp := time.Now().Format("20060102-150405")
-	zipPath := filepath.Join(backupDir, prefix+stamp+".zip")
-
-	f, err := os.Create(zipPath)
+	backupDir, err = filepath.EvalSymlinks(backupDir)
 	if err != nil {
 		return BackupResult{}, err
 	}
-	defer f.Close()
-
-	zw := zip.NewWriter(f)
+	stamp := time.Now().Format("20060102-150405.000000000")
+	zipPath := filepath.Join(backupDir, prefix+stamp+".zip")
 	numFiles := 0
-
-	skipNames := map[string]bool{
-		"cache.db": true, "geoip.dat": true, "geosite.dat": true, "Country.mmdb": true,
-	}
-
-	err = filepath.WalkDir(clashDir, func(path string, d os.DirEntry, werr error) error {
-		if werr != nil {
-			return nil
+	err = fsutil.AtomicWrite(zipPath, 0o600, func(out io.Writer) error {
+		zw := zip.NewWriter(out)
+		skipNames := map[string]bool{
+			"cache.db": true, "geoip.dat": true, "geosite.dat": true, "Country.mmdb": true,
 		}
-		if d.IsDir() {
-			if d.Name() == "logs" {
-				return filepath.SkipDir
+		err := filepath.WalkDir(clashDir, func(path string, d os.DirEntry, walkErr error) error {
+			if walkErr != nil {
+				return walkErr
 			}
-			return nil
-		}
-		if skipNames[d.Name()] || strings.HasSuffix(d.Name(), ".dat") {
-			return nil
-		}
-		rel, _ := filepath.Rel(clashDir, path)
-		data, err := os.ReadFile(path)
-		if err != nil {
-			return nil
-		}
-		w, err := zw.Create(rel)
+			if path != clashDir && d.IsDir() {
+				if d.Name() == "logs" || path == backupDir {
+					return filepath.SkipDir
+				}
+				return nil
+			}
+			if !d.Type().IsRegular() || skipNames[d.Name()] ||
+				strings.HasSuffix(d.Name(), ".dat") || strings.HasPrefix(d.Name(), ".hatch-write-") ||
+				(filepath.Dir(path) == backupDir && isBackupName(d.Name())) {
+				return nil
+			}
+			rel, err := filepath.Rel(clashDir, path)
+			if err != nil {
+				return err
+			}
+			return func() error {
+				in, err := os.Open(path)
+				if err != nil {
+					return err
+				}
+				defer in.Close()
+				entry, err := zw.Create(filepath.ToSlash(rel))
+				if err != nil {
+					return err
+				}
+				if _, err := io.Copy(entry, in); err != nil {
+					return fmt.Errorf("备份 %s: %w", rel, err)
+				}
+				numFiles++
+				return nil
+			}()
+		})
 		if err != nil {
 			return err
 		}
-		_, _ = w.Write(data)
-		numFiles++
-		return nil
+		return zw.Close()
 	})
 	if err != nil {
 		return BackupResult{}, err
 	}
-
-	if err := zw.Close(); err != nil {
+	fi, err := os.Stat(zipPath)
+	if err != nil {
 		return BackupResult{}, err
 	}
-	fi, _ := f.Stat()
 	return BackupResult{Path: zipPath, Size: fi.Size(), NumFiles: numFiles}, nil
 }
 
@@ -97,7 +113,7 @@ func (m Manager) PreviewBackup(zipPath string) (BackupPreview, error) {
 			continue
 		}
 		name := filepath.Clean(f.Name)
-		if name == "." || strings.HasPrefix(name, ".."+string(os.PathSeparator)) || filepath.IsAbs(name) {
+		if !f.Mode().IsRegular() || !validBackupPath(name) {
 			preview.Warnings = append(preview.Warnings, "跳过可疑路径: "+f.Name)
 			continue
 		}
@@ -133,7 +149,7 @@ func (m Manager) PreviewBackup(zipPath string) (BackupPreview, error) {
 func (m Manager) ImportBackup(zipPath string) (string, error) {
 	clashDir, err := m.DataDir()
 	canBackupCurrent := err == nil
-	preRestoreBackup := ""
+	backupNote := ""
 	if err != nil {
 		clashDir = DefaultAppDir()
 		if mkErr := os.MkdirAll(clashDir, 0o755); mkErr != nil {
@@ -148,66 +164,103 @@ func (m Manager) ImportBackup(zipPath string) (string, error) {
 	defer r.Close()
 
 	if canBackupCurrent {
-		if r, backupErr := m.exportBackup("clash-verge-pre-restore-"); backupErr == nil {
-			preRestoreBackup = r.Path
+		backup, err := m.exportBackup("clash-verge-pre-restore-")
+		if err != nil {
+			return "", fmt.Errorf("无法创建恢复前备份: %w", err)
 		}
+		backupNote = "；恢复前备份: " + backup.Path
 	}
 
 	restored := 0
 	for _, f := range r.File {
-		if f.FileInfo().IsDir() {
+		name := filepath.Clean(f.Name)
+		if !f.Mode().IsRegular() || !validBackupPath(name) {
 			continue
 		}
-		dest := filepath.Join(clashDir, f.Name)
-		cleanRoot := filepath.Clean(clashDir)
-		cleanDest := filepath.Clean(dest)
-		if cleanDest != cleanRoot && !strings.HasPrefix(cleanDest, cleanRoot+string(os.PathSeparator)) {
-			continue
-		}
-		if err := os.MkdirAll(filepath.Dir(dest), 0o755); err != nil {
-			continue
-		}
-		rc, err := f.Open()
-		if err != nil {
-			continue
-		}
-		data, err := io.ReadAll(rc)
-		rc.Close()
-		if err != nil {
-			continue
-		}
-		if err := os.WriteFile(dest, data, 0o644); err != nil {
-			continue
+		if err := restoreBackupEntry(clashDir, name, f); err != nil {
+			return "", fmt.Errorf("恢复 %s 失败（已恢复 %d 个文件%s）: %w", name, restored, backupNote, err)
 		}
 		restored++
 	}
-
-	if preRestoreBackup != "" {
-		return fmt.Sprintf("已恢复 %d 个文件；恢复前备份: %s", restored, preRestoreBackup), nil
+	if restored == 0 {
+		return "", fmt.Errorf("备份没有可恢复的文件")
 	}
-	return fmt.Sprintf("已恢复 %d 个文件", restored), nil
+
+	return fmt.Sprintf("已恢复 %d 个文件%s", restored, backupNote), nil
 }
 
-// ListVPNBackups returns paths of all clash-verge-*.zip backups, newest first.
-func (m Manager) ListBackups() []string {
-	backupDir, err := m.EnsureBackupDir()
-	if err != nil {
-		return []string{}
-	}
+func validBackupPath(name string) bool {
+	return name != "." && filepath.IsLocal(name)
+}
 
-	entries, err := os.ReadDir(backupDir)
-	if err != nil {
-		return []string{}
-	}
-
-	paths := []string{} // empty JSON array, not null, for the frontend
-	for _, e := range entries {
-		if !e.IsDir() && strings.HasPrefix(e.Name(), "clash-verge-") && strings.HasSuffix(e.Name(), ".zip") {
-			paths = append(paths, filepath.Join(backupDir, e.Name()))
+func restoreBackupEntry(root, name string, entry *zip.File) error {
+	dir := root
+	for _, part := range strings.Split(filepath.Dir(name), string(filepath.Separator)) {
+		dir = filepath.Join(dir, part)
+		if dir == root {
+			continue
+		}
+		if err := os.Mkdir(dir, 0o700); err != nil && !os.IsExist(err) {
+			return err
+		}
+		info, err := os.Lstat(dir)
+		if err != nil {
+			return err
+		}
+		if !info.IsDir() {
+			return fmt.Errorf("目标目录不可用: %s", dir)
 		}
 	}
-	sort.Sort(sort.Reverse(sort.StringSlice(paths)))
-	return paths
+	return fsutil.AtomicWrite(filepath.Join(root, name), 0o600, func(out io.Writer) error {
+		in, err := entry.Open()
+		if err != nil {
+			return err
+		}
+		defer in.Close()
+		_, err = io.Copy(out, in)
+		return err
+	})
+}
+
+func isBackupName(name string) bool {
+	return strings.HasPrefix(name, "clash-verge-") && strings.HasSuffix(name, ".zip")
+}
+
+// ListBackups reports managed VPN archives with the most recently modified first.
+func (m Manager) ListBackups() []BackupInfo {
+	backups := []BackupInfo{}
+	backupDir, err := m.EnsureBackupDir()
+	if err != nil {
+		return backups
+	}
+	entries, err := os.ReadDir(backupDir)
+	if err != nil {
+		return backups
+	}
+	for _, entry := range entries {
+		if !entry.Type().IsRegular() || !isBackupName(entry.Name()) {
+			continue
+		}
+		info, err := entry.Info()
+		if err != nil {
+			continue
+		}
+		kind := "manual"
+		if strings.HasPrefix(entry.Name(), "clash-verge-pre-restore-") {
+			kind = "pre-restore"
+		}
+		backups = append(backups, BackupInfo{
+			Path: filepath.Join(backupDir, entry.Name()), Size: info.Size(),
+			ModifiedAt: info.ModTime().Unix(), Kind: kind,
+		})
+	}
+	sort.Slice(backups, func(i, j int) bool {
+		if backups[i].ModifiedAt == backups[j].ModifiedAt {
+			return filepath.Base(backups[i].Path) > filepath.Base(backups[j].Path)
+		}
+		return backups[i].ModifiedAt > backups[j].ModifiedAt
+	})
+	return backups
 }
 
 // DeleteVPNBackup removes a single clash-verge-*.zip backup from the managed
@@ -222,7 +275,7 @@ func (m Manager) DeleteBackup(zipPath string) error {
 		return fmt.Errorf("只能删除备份目录内的文件")
 	}
 	base := filepath.Base(clean)
-	if !strings.HasPrefix(base, "clash-verge-") || !strings.HasSuffix(base, ".zip") {
+	if !isBackupName(base) {
 		return fmt.Errorf("非法的备份文件名: %s", base)
 	}
 	return os.Remove(clean)

@@ -2988,6 +2988,24 @@ export namespace skills {
 
 export namespace vpn {
 	
+	export class BackupInfo {
+	    path: string;
+	    size: number;
+	    modifiedAt: number;
+	    kind: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new BackupInfo(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.path = source["path"];
+	        this.size = source["size"];
+	        this.modifiedAt = source["modifiedAt"];
+	        this.kind = source["kind"];
+	    }
+	}
 	export class BackupPreview {
 	    path: string;
 	    valid: boolean;
@@ -3058,6 +3076,28 @@ export namespace vpn {
 	        this.content = source["content"];
 	    }
 	}
+	export class ConnectionMetadata {
+	    host: string;
+	    destinationIP: string;
+	    sourceIP: string;
+	    sourcePort: string;
+	    process: string;
+	    processPath: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new ConnectionMetadata(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.host = source["host"];
+	        this.destinationIP = source["destinationIP"];
+	        this.sourceIP = source["sourceIP"];
+	        this.sourcePort = source["sourcePort"];
+	        this.process = source["process"];
+	        this.processPath = source["processPath"];
+	    }
+	}
 	export class CurrentIP {
 	    ip: string;
 	    country: string;
@@ -3082,6 +3122,24 @@ export namespace vpn {
 	        this.error = source["error"];
 	    }
 	}
+	export class DNSAnswer {
+	    name: string;
+	    type: number;
+	    TTL: number;
+	    data: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new DNSAnswer(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.name = source["name"];
+	        this.type = source["type"];
+	        this.TTL = source["TTL"];
+	        this.data = source["data"];
+	    }
+	}
 	export class DNSPolicyEntry {
 	    domain: string;
 	    server: string;
@@ -3098,6 +3156,38 @@ export namespace vpn {
 	        this.note = source["note"];
 	    }
 	}
+	export class DNSResult {
+	    Status: number;
+	    Answer: DNSAnswer[];
+	
+	    static createFrom(source: any = {}) {
+	        return new DNSResult(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.Status = source["Status"];
+	        this.Answer = this.convertValues(source["Answer"], DNSAnswer);
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
 	export class DiffLine {
 	    op: string;
 	    text: string;
@@ -3110,6 +3200,36 @@ export namespace vpn {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.op = source["op"];
 	        this.text = source["text"];
+	    }
+	}
+	export class EndpointCheck {
+	    name: string;
+	    url: string;
+	    status: number;
+	    milliseconds: number;
+	    error: string;
+	    target: string;
+	    rule: string;
+	    uncertain: boolean;
+	    liveRule: string;
+	    chains: string[];
+	
+	    static createFrom(source: any = {}) {
+	        return new EndpointCheck(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.name = source["name"];
+	        this.url = source["url"];
+	        this.status = source["status"];
+	        this.milliseconds = source["milliseconds"];
+	        this.error = source["error"];
+	        this.target = source["target"];
+	        this.rule = source["rule"];
+	        this.uncertain = source["uncertain"];
+	        this.liveRule = source["liveRule"];
+	        this.chains = source["chains"];
 	    }
 	}
 	export class EnhanceEditPreview {
@@ -3235,6 +3355,7 @@ export namespace vpn {
 	export class HealthAction {
 	    label: string;
 	    tab?: string;
+	    anchor?: string;
 	
 	    static createFrom(source: any = {}) {
 	        return new HealthAction(source);
@@ -3244,6 +3365,7 @@ export namespace vpn {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.label = source["label"];
 	        this.tab = source["tab"];
+	        this.anchor = source["anchor"];
 	    }
 	}
 	export class HealthCheck {
@@ -3320,6 +3442,103 @@ export namespace vpn {
 	        this.note = source["note"];
 	    }
 	}
+	export class LiveConnection {
+	    id: string;
+	    metadata: ConnectionMetadata;
+	    chains: string[];
+	    rule: string;
+	    rulePayload: string;
+	    upload: number;
+	    download: number;
+	    start: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new LiveConnection(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.id = source["id"];
+	        this.metadata = this.convertValues(source["metadata"], ConnectionMetadata);
+	        this.chains = source["chains"];
+	        this.rule = source["rule"];
+	        this.rulePayload = source["rulePayload"];
+	        this.upload = source["upload"];
+	        this.download = source["download"];
+	        this.start = source["start"];
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+	export class LiveNode {
+	    name: string;
+	    delay: number;
+	    kind: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new LiveNode(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.name = source["name"];
+	        this.delay = source["delay"];
+	        this.kind = source["kind"];
+	    }
+	}
+	export class LiveGroup {
+	    name: string;
+	    type: string;
+	    now: string;
+	    nodes: LiveNode[];
+	
+	    static createFrom(source: any = {}) {
+	        return new LiveGroup(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.name = source["name"];
+	        this.type = source["type"];
+	        this.now = source["now"];
+	        this.nodes = this.convertValues(source["nodes"], LiveNode);
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+	
 	export class NetworkAddress {
 	    interface: string;
 	    ip: string;
@@ -3449,6 +3668,22 @@ export namespace vpn {
 	        this.node = source["node"];
 	        this.delay = source["delay"];
 	        this.type = source["type"];
+	    }
+	}
+	export class ProxyPorts {
+	    "mixed-port": number;
+	    port: number;
+	    "socks-port": number;
+	
+	    static createFrom(source: any = {}) {
+	        return new ProxyPorts(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this["mixed-port"] = source["mixed-port"];
+	        this.port = source["port"];
+	        this["socks-port"] = source["socks-port"];
 	    }
 	}
 	export class RegionCount {

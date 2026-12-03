@@ -100,7 +100,7 @@
       <!-- VPN quick-status pill -->
       <button class="btn-refresh vpn-hdr-pill"
               x-show="moduleOn('vpn')"
-              :class="vpnStatus && vpnStatus.systemProxyEnabled ? 'vpn-hdr-pill-on' : ''"
+              :class="{ 'vpn-hdr-pill-on': vpnStatus?.systemProxyEnabled, 'vpn-hdr-pill-warn': !!vpnSubscriptionAlert() }"
               @click="openTab('vpn')"
               :title="vpnPillTitle()">
         <span class="vpn-hdr-dots">

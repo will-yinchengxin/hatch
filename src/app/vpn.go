@@ -7,6 +7,8 @@ import (
 	"hatch/ai/prompts"
 	"hatch/core/macos"
 	"hatch/vpn"
+
+	"github.com/wailsapp/wails/v2/pkg/runtime"
 )
 
 // ─── 🔒 VPN（Clash Verge Rev） ───────────────────────────────────────────────
@@ -191,7 +193,7 @@ func (a *App) PreviewVPNBackup(zipPath string) (vpn.BackupPreview, error) {
 // ImportVPNBackup restores a backup zip (taking a pre-restore backup first).
 func (a *App) ImportVPNBackup(zipPath string) (string, error) { return a.vpn().ImportBackup(zipPath) }
 
-func (a *App) ListVPNBackups() []string { return a.vpn().ListBackups() }
+func (a *App) ListVPNBackups() []vpn.BackupInfo { return a.vpn().ListBackups() }
 
 func (a *App) DeleteVPNBackup(zipPath string) error { return a.vpn().DeleteBackup(zipPath) }
 
@@ -212,3 +214,27 @@ func (a *App) OpenVPNBackupDir() error {
 	}
 	return macos.Open(dir)
 }
+
+func (a *App) PickVPNDirectory() (string, error) {
+	return runtime.OpenDirectoryDialog(a.ctx, runtime.OpenDialogOptions{Title: "选择 VPN 目录"})
+}
+
+func (a *App) PickVPNBackupZip() (string, error) {
+	return runtime.OpenFileDialog(a.ctx, runtime.OpenDialogOptions{
+		Title:   "选择 VPN 备份",
+		Filters: []runtime.FileFilter{{DisplayName: "ZIP 备份", Pattern: "*.zip"}},
+	})
+}
+
+func (a *App) SetVPNMode(mode string) error               { return a.vpn().SetMode(mode) }
+func (a *App) GetVPNLiveGroups() ([]vpn.LiveGroup, error) { return a.vpn().LiveGroups() }
+func (a *App) SelectVPNNode(group, node string) error     { return a.vpn().SelectNode(group, node) }
+func (a *App) TestVPNGroupDelay(group string) (map[string]int, error) {
+	return a.vpn().TestGroupDelay(group)
+}
+func (a *App) LookupVPNDNS(host string) (vpn.DNSResult, error)  { return a.vpn().LookupDNS(host) }
+func (a *App) GetVPNConnections() ([]vpn.LiveConnection, error) { return a.vpn().Connections() }
+func (a *App) CloseVPNConnections(id string) error              { return a.vpn().CloseConnections(id) }
+func (a *App) FlushVPNFakeIP() error                            { return a.vpn().FlushFakeIP() }
+func (a *App) GetVPNProxyPorts() (vpn.ProxyPorts, error)        { return a.vpn().LiveProxyPorts() }
+func (a *App) CheckVPNEndpoints() ([]vpn.EndpointCheck, error)  { return a.vpn().CheckEndpoints() }

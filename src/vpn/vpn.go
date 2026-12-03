@@ -42,6 +42,13 @@ type BackupResult struct {
 	NumFiles int    `json:"numFiles"`
 }
 
+type BackupInfo struct {
+	Path       string `json:"path"`
+	Size       int64  `json:"size"`
+	ModifiedAt int64  `json:"modifiedAt"`
+	Kind       string `json:"kind"`
+}
+
 type BackupPreview struct {
 	Path     string   `json:"path"`
 	Valid    bool     `json:"valid"`
@@ -112,8 +119,9 @@ type HealthCheck struct {
 }
 
 type HealthAction struct {
-	Label string `json:"label"`
-	Tab   string `json:"tab,omitempty"`
+	Label  string `json:"label"`
+	Tab    string `json:"tab,omitempty"`
+	Anchor string `json:"anchor,omitempty"`
 }
 
 type HealthReport struct {

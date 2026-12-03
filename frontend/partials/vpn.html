@@ -25,7 +25,12 @@
             <span class="vpn-dash-big" x-text="vpnConnState().text"></span>
           </div>
           <div class="vpn-dash-chips">
-            <span class="vpn-dash-chip on" x-show="vpnStatus && vpnStatus.mode" x-text="vpnModeLabel(vpnStatus && vpnStatus.mode)"></span>
+            <div class="vpn-mode-group" role="group" aria-label="内核代理模式" x-show="vpnStatus?.coreOnline">
+              <template x-for="mode in ['rule', 'global', 'direct']" :key="mode">
+                <button class="vpn-dash-chip" :class="{ on: vpnStatus?.mode === mode }" :aria-pressed="vpnStatus?.mode === mode"
+                  @click="changeVPNMode(mode)" :disabled="vpnModeChanging || vpnStatus?.mode === mode" x-text="vpnModeLabel(mode)"></button>
+              </template>
+            </div>
             <span class="vpn-dash-chip" :class="vpnStatus && vpnStatus.tunEnabled ? 'on' : ''"
               x-text="vpnStatus && vpnStatus.tunEnabled ? 'TUN 已开启' : 'TUN 未开启'"></span>
           </div>
@@ -35,14 +40,14 @@
           </div>
           <div class="vpn-dash-foot" x-show="vpnStatus && vpnStatus.tunEnabled">
             <span :title="(vpnStatus && vpnStatus.tunExcludedCidrs || []).join('\n')" x-text="vpnTunBypassText()"></span>
-            <button class="vpn-link-btn" @click="vpnRulesSection = 'tun'; vpnGo('rules')">编辑</button>
+            <button class="vpn-link-btn" @click="if (await vpnGo('rules')) vpnRulesSection = 'tun'">编辑</button>
           </div>
         </div>
 
         <div class="vpn-dash-card vpn-egress-card">
           <div class="vpn-dash-label">
             <span>公网出口</span>
-            <button class="vpn-dash-icon-btn" @click.stop="refreshVPNAddresses()"
+            <button class="vpn-dash-icon-btn" @click.stop="refreshVPNAddresses(true)"
               :aria-busy="vpnIPLoading || vpnBroadbandLoading" :disabled="vpnIPLoading || vpnBroadbandLoading"
               aria-label="重新检测公网出口" title="重新检测公网出口">↻</button>
           </div>
@@ -51,7 +56,7 @@
               <div class="vpn-egress-label" x-text="vpnCurrentIP?.source === 'system' ? '系统出口' : 'Clash 出口'"></div>
               <template x-if="vpnCurrentIP?.ip && !vpnCurrentIP.error">
                 <div class="vpn-egress-value">
-                  <bdi class="vpn-egress-address" dir="ltr" x-text="vpnCurrentIP.ip"></bdi>
+                  <button type="button" class="vpn-copy-address" title="复制出口 IP" @click="copyToClipboard(vpnCurrentIP.ip, '出口 IP')"><bdi class="vpn-egress-address" dir="ltr" x-text="vpnCurrentIP.ip"></bdi></button>
                   <div class="vpn-egress-place"><span aria-hidden="true" x-text="vpnFlag(vpnCurrentIP.country)"></span><span x-text="vpnIPPlace(vpnCurrentIP)"></span></div>
                   <span class="vpn-egress-detail" x-show="vpnCurrentIP.org" x-text="vpnIPOrg(vpnCurrentIP.org)"></span>
                 </div>
@@ -62,7 +67,7 @@
               <div class="vpn-egress-label">宽带真实地址</div>
               <template x-if="vpnBroadbandAddress?.ip && !vpnBroadbandAddress.error">
                 <div class="vpn-egress-value">
-                  <bdi class="vpn-egress-address" dir="ltr" x-text="vpnBroadbandAddress.ip"></bdi>
+                  <button type="button" class="vpn-copy-address" title="复制宽带 IP" @click="copyToClipboard(vpnBroadbandAddress.ip, '宽带 IP')"><bdi class="vpn-egress-address" dir="ltr" x-text="vpnBroadbandAddress.ip"></bdi></button>
                   <span class="vpn-egress-place" x-show="vpnBroadbandAddress.location" x-text="vpnBroadbandAddress.location"></span>
                   <span class="vpn-egress-detail" x-text="'物理网卡 ' + vpnBroadbandAddress.interface + ' · 直连'"></span>
                 </div>
@@ -77,8 +82,11 @@
         <div class="vpn-dash-card">
           <div class="vpn-dash-label">
             <span>当前节点</span>
-            <button class="vpn-dash-icon-btn" @click.stop="testVPNNodeDelay()" :aria-busy="vpnDelayTesting"
-              :disabled="vpnDelayTesting || !(vpnStatus && vpnStatus.coreOnline && vpnStatus.currentGroup)" title="测速">⚡</button>
+            <div class="vpn-mode-group">
+              <button class="vpn-link-btn" x-show="vpnStatus?.coreOnline" @click="vpnGo('nodes')">切换节点</button>
+              <button class="vpn-dash-icon-btn" @click.stop="testVPNNodeDelay()" :aria-busy="vpnDelayTesting"
+                :disabled="vpnDelayTesting || !(vpnStatus && vpnStatus.coreOnline && vpnStatus.currentGroup)" title="测速">⚡</button>
+            </div>
           </div>
           <div class="vpn-dash-main">
             <span class="vpn-dash-big" x-text="vpnStatus && vpnStatus.currentNode || '—'"></span>
@@ -136,7 +144,7 @@
             <template x-for="row in vpnNetworkRows" :key="row.key">
               <div class="vpn-local-item">
                 <dt x-text="row.label"></dt>
-                <dd><bdi class="vpn-egress-address" dir="ltr" x-text="row.ip"></bdi></dd>
+                <dd><button type="button" class="vpn-copy-address" title="复制本机地址" @click="copyToClipboard(row.ip, '本机地址')" :disabled="row.ip === '—'"><bdi class="vpn-egress-address" dir="ltr" x-text="row.ip"></bdi></button></dd>
                 <dd class="vpn-egress-detail">
                   <span x-text="row.detail"></span>
                   <span class="vpn-local-default" x-show="row.primary">默认出口</span>
@@ -168,6 +176,12 @@
           <span class="ai-sidenav-icon">✦</span>
           <span>自定义规则</span>
           <span class="ai-sidenav-count vpn-dirty-dot" x-show="vpnRulesDirty()" title="有未保存的修改">●</span>
+        </button>
+        <button class="ai-sidenav-item" :class="vpnSubTab==='nodes' ? 'active' : ''" @click="vpnGo('nodes')">
+          <span class="ai-sidenav-icon" aria-hidden="true">⚡</span><span>策略组与节点</span>
+        </button>
+        <button class="ai-sidenav-item" :class="vpnSubTab==='connections' ? 'active' : ''" @click="vpnGo('connections')">
+          <span class="ai-sidenav-icon" aria-hidden="true">🔗</span><span>实时连接</span>
         </button>
         <button class="ai-sidenav-item" :class="vpnSubTab==='backup' ? 'active' : ''" @click="vpnGo('backup')">
           <span class="ai-sidenav-icon">💾</span>
@@ -249,8 +263,36 @@
             </template>
           </section>
 
-          <!-- 数据目录（可配置） -->
           <section class="settings-section">
+            <h3>开发者网络工具</h3>
+            <div class="vpn-live-tools">
+              <select class="vpn-input" aria-label="终端类型" x-model="vpnShell">
+                <option value="posix">zsh / bash</option>
+                <option value="fish">fish</option>
+              </select>
+              <button class="btn-edit" @click="copyVPNProxyCommand()">复制终端代理命令</button>
+              <button class="btn-edit" @click="checkVPNEndpoints()" :disabled="vpnEndpointsLoading" :aria-busy="vpnEndpointsLoading">探测常用端点</button>
+            </div>
+            <p class="vpn-config-error" x-show="vpnEndpointsError" x-text="vpnEndpointsError"></p>
+            <div class="vpn-live-list" x-show="vpnEndpoints.length">
+              <p class="muted">HTTP 状态表示服务已响应。连接结束过快时，显示已保存配置的规则推演。</p>
+              <template x-for="endpoint in vpnEndpoints" :key="endpoint.name">
+                <div class="vpn-live-row">
+                  <div>
+                    <strong x-text="endpoint.name"></strong>
+                    <div class="muted" x-show="endpoint.liveRule || endpoint.chains?.length"
+                      x-text="[endpoint.liveRule, (endpoint.chains || []).join(' → ')].filter(Boolean).join(' · ')"></div>
+                    <div class="muted" x-show="!endpoint.liveRule && !endpoint.chains?.length && endpoint.target" x-text="'规则推演：' + endpoint.target + (endpoint.uncertain ? '（取决于运行时条件）' : '') + ' · ' + endpoint.rule"></div>
+                  </div>
+                  <span x-text="endpoint.error || 'HTTP ' + endpoint.status"></span>
+                  <span x-text="endpoint.milliseconds + ' ms'"></span>
+                </div>
+              </template>
+            </div>
+          </section>
+
+          <!-- 数据目录（可配置） -->
+          <section id="vpn-directory-settings" class="settings-section vpn-scroll-target">
             <h3>数据目录配置</h3>
             <div class="vpn-settings-form">
               <div class="vpn-settings-row">
@@ -258,6 +300,7 @@
                 <div class="vpn-settings-field">
                   <input type="text" x-model="vpnSettingsForm.appDir" class="vpn-settings-input"
                     placeholder="留空使用自动检测路径" />
+                  <button class="btn-edit" @click="pickVPNPath('appDir')">选择目录</button>
                   <button class="btn-edit" @click="openVPNDir()" x-show="vpnAppDir" title="在 Finder 中打开">📂</button>
                 </div>
               </div>
@@ -266,6 +309,7 @@
                 <div class="vpn-settings-field">
                   <input type="text" x-model="vpnSettingsForm.backupDir" class="vpn-settings-input"
                     placeholder="留空使用默认: Hatch/vpn-backups" />
+                  <button class="btn-edit" @click="pickVPNPath('backupDir')">选择目录</button>
                   <button class="btn-edit" @click="openVPNBackupDir()" title="在 Finder 中打开">📂</button>
                 </div>
               </div>
@@ -294,7 +338,7 @@
             <h3>高级配置编辑</h3>
             <p class="settings-desc">直接编辑原始文件，适合熟悉 Clash 配置的人。日常调整网站走向请用「自定义规则」，看订阅状态请用「订阅」。保存前会校验 YAML，并自动备份原文件。</p>
             <div class="vpn-config-toolbar">
-              <select x-model="vpnConfigFile" @change="loadVPNConfig()" class="vpn-file-select">
+              <select :value="vpnConfigFile" @change="changeVPNConfig($event)" :disabled="vpnConfigSaving || vpnConfigLoading" class="vpn-file-select">
                 <optgroup label="Clash Verge 设置">
                   <option value="verge.yaml">verge.yaml（应用设置）</option>
                   <option value="config.yaml">config.yaml（Clash 核心）</option>
@@ -308,7 +352,8 @@
                   </template>
                 </optgroup>
               </select>
-              <button class="btn-edit btn-primary" @click="saveVPNConfig()" :aria-busy="vpnConfigSaving" :disabled="vpnConfigSaving">
+              <button class="btn-edit" x-show="vpnConfigDirty()" @click="discardVPNConfig()" :disabled="vpnConfigSaving">放弃修改</button>
+              <button class="btn-edit btn-primary" @click="saveVPNConfig()" :aria-busy="vpnConfigSaving" :disabled="vpnConfigSaving || vpnConfigLoading || !vpnConfigDirty()">
                 💾 保存
               </button>
             </div>
@@ -321,7 +366,7 @@
             <div class="vpn-config-error" x-show="vpnConfigError" x-text="vpnConfigError"></div>
             <textarea
               class="skill-editor-textarea vpn-editor"
-              x-model="vpnConfigContent"
+              x-model="vpnConfigContent" :disabled="vpnConfigLoading || vpnConfigSaving"
               placeholder="加载中…"
               spellcheck="false"
             ></textarea>
@@ -555,13 +600,17 @@
               <p class="muted">暂无备份文件。点击「立即备份」创建第一份备份。</p>
             </template>
             <div class="vpn-backup-list">
-              <template x-for="bk in vpnBackups" :key="bk">
+              <template x-for="bk in vpnBackups" :key="bk.path">
                 <div class="vpn-backup-row">
-                  <span class="vpn-backup-name" x-text="vpnBackupBasename(bk)"></span>
-                  <button class="btn-edit" @click="previewAndImportVPNBackup(bk)" :aria-busy="vpnRestoreBusy" :disabled="vpnRestoreBusy">
+                  <div class="vpn-backup-name">
+                    <div x-text="vpnBackupBasename(bk.path)"></div>
+                    <small class="muted" x-text="[bk.kind === 'pre-restore' ? '恢复前备份' : '手动备份', vpnFormatTs(bk.modifiedAt), new Intl.NumberFormat('zh-CN', { style: 'unit', unit: 'kilobyte', maximumFractionDigits: 1 }).format(bk.size / 1000)].join(' · ')"></small>
+                  </div>
+                  <button class="btn-edit" @click="inspectVPNBackup(bk.path)">查看内容</button>
+                  <button class="btn-edit" @click="previewAndImportVPNBackup(bk.path)" :aria-busy="vpnRestoreBusy" :disabled="vpnRestoreBusy">
                     ↩ 恢复
                   </button>
-                  <button class="btn-edit btn-danger" @click="deleteVPNBackup(bk)" title="删除此备份文件">🗑 删除</button>
+                  <button class="btn-edit btn-danger" @click="deleteVPNBackup(bk.path)" title="删除此备份文件">🗑 删除</button>
                 </div>
               </template>
             </div>
@@ -569,14 +618,15 @@
 
           <section class="settings-section">
             <h3>从外部 zip 恢复</h3>
-            <p class="settings-desc">输入备份 zip 的完整路径。恢复前会先预览文件内容，并自动备份当前配置。</p>
+            <p class="settings-desc">选择备份 ZIP 或输入完整路径。恢复前会先预览文件内容，并自动备份当前配置。</p>
             <div class="vpn-restore-row">
               <input type="text" x-model="vpnExternalZipPath" placeholder="/path/to/clash-verge-backup.zip" class="vpn-zip-input" />
+              <button class="btn-edit" @click="pickVPNPath('zip')">选择 ZIP</button>
               <button class="btn-edit" @click="previewAndImportVPNBackup(vpnExternalZipPath)" :disabled="vpnRestoreBusy">
                 ↩ 恢复
               </button>
             </div>
-            <div class="vpn-backup-preview" x-show="vpnBackupPreview">
+            <div id="vpn-backup-preview" class="vpn-backup-preview vpn-scroll-target" x-show="vpnBackupPreview">
               <div class="vpn-backup-preview-title">最近预览</div>
               <div class="vpn-backup-preview-body">
                 <span x-text="vpnBackupPreview && vpnBackupPreview.valid ? '可恢复' : '需检查'"></span>
@@ -591,7 +641,10 @@
           </section>
         </div>
 
+        <!-- @include vpn-live.html -->
+
         <!-- ══ 自定义规则 ═══════════════════════════════════════════ -->
+
         <div x-show="vpnSubTab==='rules'" class="vpn-rules-page">
           <template x-if="vpnRulesLoading && !vpnRules">
             <div class="vpn-enhance-loading">加载中…</div>
@@ -617,7 +670,11 @@
               </template>
 
               <!-- AI：一句话改规则 -->
-              <section class="settings-section vpn-ai-section">
+              <div class="vpn-rules-warning" x-show="!aiReady">
+                <span>启用 AI 连接后可用一句话修改规则。</span>
+                <button class="btn-edit" x-show="moduleOn('ai')" @click="openTab('ai', 'connect')">设置 AI 连接</button>
+              </div>
+              <section class="settings-section vpn-ai-section" x-show="aiReady">
                 <div class="section-header-row">
                   <h3>✦ 一句话告诉 AI 你想要的效果</h3>
                   <span class="muted vpn-hint">AI 生成后会自动校验并实测，确认有效才会给你应用</span>
@@ -672,13 +729,13 @@
               </section>
 
               <!-- 测试 -->
-              <section class="settings-section">
+              <section id="vpn-rule-tester" class="settings-section vpn-scroll-target">
                 <div class="section-header-row">
                   <h3>🧪 测试一下：这个网址会走哪里？</h3>
                   <span class="muted vpn-hint">按当前编辑内容判断（包括未保存的修改）</span>
                 </div>
                 <div class="vpn-test-row">
-                  <input type="text" class="vpn-input" x-model="vpnRuleTest.input"
+                  <input type="text" class="vpn-input" x-model="vpnRuleTest.input" :disabled="vpnRuleTest.busy"
                     placeholder="输入网址、域名或 IP，例如 https://chatgpt.com 或 192.168.1.1"
                     @keydown.enter="runVPNRuleTest()">
                   <button class="btn-primary vpn-test-btn" @click="runVPNRuleTest()" :aria-busy="vpnRuleTest.busy"
@@ -697,6 +754,18 @@
                         <li x-text="n"></li>
                       </template>
                     </ul>
+                    <div class="muted" x-show="vpnRuleTest.dns || vpnRuleTest.dnsError"
+                      x-text="vpnRuleTest.dnsError ? 'Mihomo DNS 查询失败：' + vpnRuleTest.dnsError : 'Mihomo 实时 DNS · ' + ((vpnRuleTest.dns?.Answer || []).map(answer => answer.data).join('、') || '无 A 记录（状态 ' + vpnRuleTest.dns?.Status + '）')"></div>
+                    <div class="vpn-live-tools" x-show="vpnRuleTest.result.host && vpnRuleTest.result.input === vpnRuleTest.input.trim()">
+                      <select class="vpn-input" aria-label="新规则去向" x-model="vpnRuleTarget">
+                        <template x-for="option in vpnTargetOptions(vpnRuleTarget)" :key="option.value">
+                          <option :value="option.value" :selected="option.value === vpnRuleTarget" x-text="option.label"></option>
+                        </template>
+                      </select>
+                      <button class="btn-edit" @click="addVPNTestRule()" :disabled="vpnRulesSaving">加入自定义规则</button>
+                      <button class="btn-edit" x-show="vpnRuleTarget !== 'DIRECT'" @click="addVPNTestRule('DIRECT')" :disabled="vpnRulesSaving">加入直连</button>
+                      <button class="btn-edit" x-show="vpnRuleTarget !== 'REJECT'" @click="addVPNTestRule('REJECT')" :disabled="vpnRulesSaving">加入拦截</button>
+                    </div>
                   </div>
                 </template>
               </section>
@@ -714,6 +783,27 @@
                     </button>
                   </template>
                 </div>
+
+                <div class="vpn-live-tools" x-show="vpnRulesSection !== 'tun'">
+                  <input class="vpn-input" type="search" aria-label="搜索规则或配置项" placeholder="搜索当前列表" x-model="vpnRuleSearch">
+                  <select class="vpn-input" aria-label="筛选分流去向" x-model="vpnRuleRoute" x-show="vpnRulesSection === 'rules'">
+                    <option value="">全部去向</option><option value="direct">直连</option><option value="proxy">代理</option><option value="reject">拦截</option>
+                  </select>
+                </div>
+                <details class="vpn-presets" x-show="vpnRulesSection === 'rules'">
+                  <summary>常用场景</summary>
+                  <div class="vpn-live-tools">
+                    <select class="vpn-input" aria-label="模板规则去向" x-model="vpnPresetTarget">
+                      <option value="">使用首个代理组</option>
+                      <option value="DIRECT">直连</option>
+                      <template x-for="group in vpnRules.groups || []" :key="group"><option :value="group" x-text="group"></option></template>
+                    </select>
+                    <button class="btn-edit" @click="vpnApplyRulePreset('ai')" :disabled="!vpnPresetTarget && !vpnRules.groups?.length">AI 服务</button>
+                    <button class="btn-edit" @click="vpnApplyRulePreset('dev')" :disabled="!vpnPresetTarget && !vpnRules.groups?.length">开发工具</button>
+                    <button class="btn-edit" @click="vpnApplyRulePreset('lan')">局域网直连与 DNS</button>
+                    <button class="btn-edit" @click="vpnApplyRulePreset('fakeip')">Fake-IP 常见豁免</button>
+                  </div>
+                </details>
 
                 <!-- 分流规则 -->
                 <div x-show="vpnRulesSection === 'rules'">
@@ -738,10 +828,10 @@
 
                   <div class="vpn-rule-list vpn-rule-list-prepend">
                     <template x-if="!vpnRulesDraft.prepend.length">
-                      <div class="vpn-empty">还没有自定义规则。可以从上面的「常用场景」一键添加，或点下方「＋ 添加规则」。</div>
+                      <div class="vpn-empty">还没有自定义规则。点「＋ 添加规则」开始。</div>
                     </template>
                     <template x-for="(r, i) in vpnRulesDraft.prepend">
-                      <div class="vpn-rule-item" :class="vpnIssue('prepend', i) ? 'has-issue' : ''">
+                      <div class="vpn-rule-item" x-show="vpnRuleRowVisible(r, true)" :class="vpnIssue('prepend', i) ? 'has-issue' : ''">
                         <div class="vpn-rule-row">
                           <span class="vpn-rule-idx" x-text="i + 1"></span>
                           <template x-if="!r.raw">
@@ -778,6 +868,8 @@
                           </template>
                           <input type="text" class="vpn-input vpn-rule-note" x-model="r.note" placeholder="备注（可选）">
                           <div class="vpn-row-actions">
+                            <button class="icon-btn-xs" @click="vpnMoveRow(vpnRulesDraft.prepend, i, -i)" :disabled="i === 0" title="置顶">⇈</button>
+                            <button class="icon-btn-xs" @click="quickVPNRuleTest(r)" :disabled="vpnRuleTest.busy || !vpnRuleProbeInput(r)" title="快速测试">⚡</button>
                             <button class="icon-btn-xs" @click="vpnMoveRow(vpnRulesDraft.prepend, i, -1)" :disabled="i === 0" title="上移（更优先）">↑</button>
                             <button class="icon-btn-xs" @click="vpnMoveRow(vpnRulesDraft.prepend, i, 1)" :disabled="i === vpnRulesDraft.prepend.length - 1" title="下移">↓</button>
                             <button class="icon-btn-xs vpn-row-del" @click="vpnRulesDraft.prepend.splice(i, 1)" title="删除">✕</button>
@@ -819,7 +911,7 @@
                       </p>
                       <div class="vpn-rule-list vpn-rule-list-append">
                         <template x-for="(r, i) in vpnRulesDraft.append">
-                          <div class="vpn-rule-item" :class="vpnIssue('append', i) ? 'has-issue' : ''">
+                          <div class="vpn-rule-item" x-show="vpnRuleRowVisible(r, true)" :class="vpnIssue('append', i) ? 'has-issue' : ''">
                             <div class="vpn-rule-row">
                               <span class="vpn-rule-idx" x-text="i + 1"></span>
                               <div class="vpn-rule-fields">
@@ -828,7 +920,9 @@
                               </div>
                               <input type="text" class="vpn-input vpn-rule-note" x-model="r.note" placeholder="备注（可选）">
                               <div class="vpn-row-actions">
-                                <button class="icon-btn-xs" @click="vpnMoveRow(vpnRulesDraft.append, i, -1)" :disabled="i === 0">↑</button>
+                                <button class="icon-btn-xs" @click="vpnMoveRow(vpnRulesDraft.append, i, -i)" :disabled="i === 0" title="置顶">⇈</button>
+                            <button class="icon-btn-xs" @click="quickVPNRuleTest(r)" :disabled="vpnRuleTest.busy || !vpnRuleProbeInput(r)" title="快速测试">⚡</button>
+                            <button class="icon-btn-xs" @click="vpnMoveRow(vpnRulesDraft.append, i, -1)" :disabled="i === 0">↑</button>
                                 <button class="icon-btn-xs" @click="vpnMoveRow(vpnRulesDraft.append, i, 1)" :disabled="i === vpnRulesDraft.append.length - 1">↓</button>
                                 <button class="icon-btn-xs vpn-row-del" @click="vpnRulesDraft.append.splice(i, 1)" title="删除">✕</button>
                               </div>
@@ -853,7 +947,7 @@
                       <div class="vpn-empty">还没有 Hosts 映射。</div>
                     </template>
                     <template x-for="(h, i) in vpnRulesDraft.hosts">
-                      <div class="vpn-rule-item" :class="vpnIssue('hosts', i) ? 'has-issue' : ''">
+                      <div class="vpn-rule-item" x-show="vpnRuleRowVisible(h)" :class="vpnIssue('hosts', i) ? 'has-issue' : ''">
                         <div class="vpn-rule-row">
                           <span class="vpn-rule-idx" x-text="i + 1"></span>
                           <div class="vpn-rule-fields">
@@ -894,7 +988,7 @@
                       <div class="vpn-empty">列表为空，保存后将使用订阅自带的列表。</div>
                     </template>
                     <template x-for="(f, i) in vpnRulesDraft.fakeIpFilter">
-                      <div class="vpn-rule-item" :class="vpnIssue('fakeip', i) ? 'has-issue' : ''">
+                      <div class="vpn-rule-item" x-show="vpnRuleRowVisible(f)" :class="vpnIssue('fakeip', i) ? 'has-issue' : ''">
                         <div class="vpn-rule-row">
                           <span class="vpn-rule-idx" x-text="i + 1"></span>
                           <div class="vpn-rule-fields">
@@ -924,7 +1018,7 @@
                       <div class="vpn-empty">还没有 DNS 分流。</div>
                     </template>
                     <template x-for="(p, i) in vpnRulesDraft.dnsPolicy">
-                      <div class="vpn-rule-item" :class="vpnIssue('dns', i) ? 'has-issue' : ''">
+                      <div class="vpn-rule-item" x-show="vpnRuleRowVisible(p)" :class="vpnIssue('dns', i) ? 'has-issue' : ''">
                         <div class="vpn-rule-row">
                           <span class="vpn-rule-idx" x-text="i + 1"></span>
                           <div class="vpn-rule-fields">
@@ -979,9 +1073,26 @@
                 </div>
               </section>
 
+              <template x-if="vpnRuleDiffOpen && vpnRulesDirty()">
+                <section class="settings-section vpn-scroll-target">
+                  <div class="section-header-row">
+                    <h3>规则改动 Diff</h3>
+                    <button class="btn-edit" @click="vpnRuleDiffOpen = false">关闭</button>
+                  </div>
+                  <div class="vpn-diff">
+                    <template x-for="(line, i) in previewVPNRuleDiff()" :key="i">
+                      <div class="vpn-diff-line" :class="line.type === 'add' ? 'is-add' : line.type === 'del' ? 'is-remove' : ''">
+                        <span x-text="line.type === 'add' ? '+' : line.type === 'del' ? '−' : ' '"></span><code x-text="line.text"></code>
+                      </div>
+                    </template>
+                  </div>
+                </section>
+              </template>
+
               <!-- 保存条 -->
               <div class="vpn-save-bar" x-show="vpnRulesDirty() || vpnRulesIssues.length">
                 <span class="vpn-save-text" x-text="vpnRulesIssues.length ? ('有 ' + vpnRulesIssues.length + ' 处需要修改（已标红）') : '有未保存的修改'"></span>
+                <button class="btn-edit" @click="vpnRuleDiffOpen = true" :aria-expanded="vpnRuleDiffOpen && vpnRulesDirty()" :disabled="!vpnRulesDirty()">查看改动</button>
                 <button class="btn-edit" @click="discardVPNRules()" :disabled="vpnRulesSaving">放弃修改</button>
                 <button class="btn-primary vpn-save-btn" @click="saveVPNRules()" :aria-busy="vpnRulesSaving" :disabled="vpnRulesSaving"
                   x-text="vpnRules.coreReachable ? '保存并生效' : '保存'"></button>
