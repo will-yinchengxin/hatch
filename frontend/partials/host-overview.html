@@ -1,0 +1,140 @@
+        <div x-show="hostSubTab === 'overview'" class="ai-subpage">
+          <details class="settings-section host-panel host-disclosure" x-show="moduleOn('ai')">
+            <summary><strong>✦ AI 状态诊断</strong></summary>
+            <div class="host-disclosure-body">
+              <button type="button" class="btn-sm" x-show="!aiReady" @click="openTab('ai', 'connect')">去配置 AI Provider →</button>
+              <form class="host-tools" x-show="aiReady" @submit.prevent="hostRunDiagnosis()">
+                <input type="text" class="host-search" aria-label="补充症状（可选）"
+                  placeholder="可补充症状，如「风扇一直转」「最近很卡」" maxlength="300"
+                  x-model="hostDiagnosisFocus" :disabled="hostDiagnosisBusy">
+                <button type="submit" class="btn-sm" :disabled="hostDiagnosisBusy"
+                  x-text="hostDiagnosisBusy ? '正在诊断…' : '开始诊断'"></button>
+              </form>
+              <p class="host-muted" x-show="aiReady">诊断会向当前 AI Provider 发送脱敏采样及你填写的症状。</p>
+              <p class="host-warning" role="status" x-show="hostDiagnosisError" x-text="hostDiagnosisError"></p>
+              <template x-if="hostDiagnosis">
+                <div class="host-diagnosis" aria-live="polite">
+                  <div class="host-row-actions">
+                    <span class="host-tag" :class="{ 'host-tag-active': hostDiagnosis.status !== 'healthy' }" x-text="hostDiagnosisStatus"></span>
+                    <small class="host-muted" x-text="[hostDiagnosis.model, new Date(hostDiagnosis.generatedAt).toLocaleString()].filter(Boolean).join(' · ')"></small>
+                  </div>
+                  <p x-text="hostDiagnosis.summary"></p>
+                  <template x-if="hostDiagnosis.findings?.length">
+                    <div>
+                      <h4>分项发现</h4>
+                      <ul>
+                        <template x-for="(finding, i) in hostDiagnosis.findings" :key="i">
+                          <li>
+                            <span class="host-tag" :class="{ 'host-tag-active': ['warn', 'high'].includes(finding.severity) }"
+                              x-text="[finding.area, ({ info: '信息', warn: '关注', high: '异常' })[finding.severity]].filter(Boolean).join(' · ')"></span>
+                            <strong x-text="finding.title"></strong>
+                            <div x-text="finding.detail"></div>
+                          </li>
+                        </template>
+                      </ul>
+                    </div>
+                  </template>
+                  <template x-if="hostDiagnosis.suggestions?.length">
+                    <div>
+                      <h4>建议操作</h4>
+                      <ul>
+                        <template x-for="(suggestion, i) in hostDiagnosis.suggestions" :key="i">
+                          <li>
+                            <strong x-text="suggestion.title"></strong>
+                            <div x-text="suggestion.action"></div>
+                            <div class="host-row-actions" x-show="suggestion.command">
+                              <code class="host-wrap" x-text="suggestion.command"></code>
+                              <button type="button" class="btn-sm" @click="copyToClipboard(suggestion.command, '诊断命令')">复制命令</button>
+                            </div>
+                          </li>
+                        </template>
+                      </ul>
+                    </div>
+                  </template>
+                </div>
+              </template>
+            </div>
+          </details>
+
+          <section class="settings-section host-panel">
+            <h3>系统负载</h3>
+            <div class="host-details">
+              <div><small>用户使用率</small><b x-text="hostSnapshot?.cpuUser == null ? '—' : hostSnapshot.cpuUser.toFixed(1) + '%'"></b></div>
+              <div><small>系统使用率</small><b x-text="hostSnapshot?.cpuSystem == null ? '—' : hostSnapshot.cpuSystem.toFixed(1) + '%'"></b></div>
+              <div><small>平均负载 · 1 / 5 / 15 分钟</small><b x-text="hostSnapshot?.loadAverage?.map(n => n.toFixed(2)).join(' / ') || '—'"></b></div>
+              <div><small>可用内存</small><b x-text="hostBytes(hostSnapshot?.memoryAvailable)"></b></div>
+              <div><small>交换空间 · 已用 / 总量</small><b x-text="hostBytes(hostSnapshot?.swapUsed) + ' / ' + hostBytes(hostSnapshot?.swapTotal)"></b></div>
+              <div><small>内存压力</small><b :class="{ 'host-pressure-high': ['warning', 'critical'].includes(hostSnapshot?.memoryPressure) }"
+                x-text="({ normal: '正常', warning: '警告', critical: '紧急' })[hostSnapshot?.memoryPressure] || '—'"></b></div>
+              <div><small>系统运行时间</small><b x-text="hostUptime(hostSnapshot?.uptimeSeconds)"></b></div>
+            </div>
+          </section>
+
+          <section class="settings-section host-panel">
+            <div class="section-header-row">
+              <h3>进程资源排行</h3>
+              <button class="btn-sm" @click="hostLoadProcesses()" :disabled="hostProcessBusy">刷新进程</button>
+            </div>
+            <div class="host-tools">
+              <input class="host-search" type="search" aria-label="搜索进程" placeholder="进程名、命令或 PID" x-model="hostProcessSearch">
+              <select class="host-compact-select" aria-label="进程排序" x-model="hostProcessSort">
+                <option value="cpu">按 CPU 排序</option>
+                <option value="memory">按内存排序</option>
+              </select>
+            </div>
+            <p class="host-warning" role="status" x-show="hostProcessError" x-text="hostProcessError"></p>
+            <p class="host-muted" x-show="!hostProcessError && !hostFilteredProcesses.length" x-text="hostProcessBusy ? '正在读取进程…' : '没有符合条件的进程'"></p>
+            <div class="host-table-scroll" x-show="hostFilteredProcesses.length">
+              <table class="host-data-table">
+                <thead><tr><th scope="col">进程</th><th scope="col">CPU</th><th scope="col">常驻内存</th><th scope="col">操作</th></tr></thead>
+                <tbody>
+                  <template x-for="row in hostFilteredProcesses" :key="row.pid + '|' + row.startToken">
+                    <tr>
+                      <td>
+                        <strong class="host-wrap" :title="row.name" x-text="baseName(row.name) || row.name"></strong> <small x-text="'PID ' + row.pid"></small>
+                        <details x-show="row.command">
+                          <summary>命令</summary>
+                          <code class="host-wrap" x-text="row.command"></code>
+                        </details>
+                      </td>
+                      <td x-text="row.cpu.toFixed(1) + '%'"></td>
+                      <td x-text="hostBytes(row.memory)"></td>
+                      <td><button class="btn-sm" x-show="row.startToken" :disabled="hostEndingProcess" @click="hostTerminate(row)">结束</button></td>
+                    </tr>
+                  </template>
+                </tbody>
+              </table>
+            </div>
+          </section>
+
+          <details class="settings-section host-panel host-disclosure">
+            <summary>
+              <strong>异常通知</strong>
+              <span class="host-tag" :class="{ 'host-tag-active': hostAlertSettings?.enabled }"
+                x-text="hostAlertLoading ? '正在读取…' : hostAlertSettings ? (hostAlertSettings.enabled ? '已开启' : '未开启') : '暂不可用'"></span>
+            </summary>
+            <form class="host-disclosure-body" @submit.prevent="hostSaveAlerts()">
+              <p class="host-muted">Hatch 运行期间，指标持续超出阈值时发送 macOS 通知。</p>
+              <fieldset :disabled="hostAlertLoading || hostAlertSaving">
+                <div class="host-tools">
+                  <label><input type="checkbox" x-model="hostAlertDraft.enabled"> 启用异常通知</label>
+                  <label><input type="checkbox" x-model="hostAlertDraft.memoryPressureAlert"> 内存压力紧急时提醒</label>
+                </div>
+                <div class="host-alert-grid">
+                  <template x-for="field in hostAlertRanges" :key="field.key">
+                    <label>
+                      <span x-text="field.label"></span>
+                      <input type="number" required step="1" :min="field.min" :max="field.max" x-model.number="hostAlertDraft[field.key]">
+                    </label>
+                  </template>
+                </div>
+                <p class="host-warning" role="status" x-show="hostAlertError" x-text="hostAlertError"></p>
+                <div class="host-row-actions">
+                  <button type="submit" class="btn-sm" x-text="hostAlertSaving ? '正在保存…' : '保存设置'"></button>
+                  <button type="button" class="btn-sm" @click="hostTestAlert()" :disabled="hostAlertTesting"
+                    x-text="hostAlertTesting ? '正在发送…' : '测试通知'"></button>
+                </div>
+              </fieldset>
+            </form>
+          </details>
+        </div>

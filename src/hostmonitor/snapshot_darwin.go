@@ -2,11 +2,14 @@ package hostmonitor
 
 import (
 	"context"
+	"encoding/binary"
 	"encoding/json"
 	"fmt"
 	"os/exec"
+	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"golang.org/x/sys/unix"
@@ -25,6 +28,15 @@ type Snapshot struct {
 	Networks        []NetworkCounter `json:"networks"`
 	BatteryPercent  *int             `json:"batteryPercent"`
 	BatteryStatus   string           `json:"batteryStatus"`
+	CPUUser         *float64         `json:"cpuUser"`
+	CPUSystem       *float64         `json:"cpuSystem"`
+	LoadAverage     []float64        `json:"loadAverage"`
+	UptimeSeconds   *int64           `json:"uptimeSeconds"`
+	SwapUsed        *uint64          `json:"swapUsed"`
+	SwapTotal       *uint64          `json:"swapTotal"`
+	MemoryPressure  string           `json:"memoryPressure"`
+	PowerSource     string           `json:"powerSource"`
+	BatteryMinutes  *int             `json:"batteryMinutes"`
 	Errors          []string         `json:"errors"`
 }
 
@@ -34,57 +46,154 @@ func command(timeout time.Duration, name string, args ...string) ([]byte, error)
 	return exec.CommandContext(ctx, name, args...).Output()
 }
 
+var hostMemoryTotal = sync.OnceValue(func() uint64 {
+	total, _ := unix.SysctlUint64("hw.memsize")
+	return total
+})
+
+var hostBootTime = sync.OnceValue(func() int64 {
+	raw, err := unix.SysctlRaw("kern.boottime")
+	if err != nil || len(raw) < 8 {
+		return 0
+	}
+	return int64(binary.NativeEndian.Uint64(raw))
+})
+
+var powerSourcePattern = regexp.MustCompile(`Now drawing from '([^']+)'`)
+var batteryTimePattern = regexp.MustCompile(`(\d+):(\d{2}) remaining`)
+
 func ReadSnapshot() Snapshot {
 	snapshot := Snapshot{Timestamp: time.Now().UnixMilli(), Errors: []string{}, Networks: []NetworkCounter{}}
-	snapshot.CPUTemperature, snapshot.FanSpeeds = readSensors()
-	if data, err := command(3*time.Second, "/usr/bin/pmset", "-g", "batt"); err == nil {
-		if percent, status, ok := parseBattery(string(data)); ok {
-			snapshot.BatteryPercent, snapshot.BatteryStatus = &percent, status
+	var wg sync.WaitGroup
+	var memoryErr, networkErr string
+	wg.Add(3)
+	go func() {
+		defer wg.Done()
+		if raw, err := command(3*time.Second, "/usr/bin/pmset", "-g", "batt"); err == nil {
+			output := string(raw)
+			if percent, status, ok := parseBattery(output); ok {
+				snapshot.BatteryPercent, snapshot.BatteryStatus = &percent, status
+			}
+			if source := powerSourcePattern.FindStringSubmatch(output); len(source) == 2 {
+				snapshot.PowerSource = source[1]
+			}
+			if estimate := batteryTimePattern.FindStringSubmatch(output); len(estimate) == 3 {
+				hours, _ := strconv.Atoi(estimate[1])
+				minutes, _ := strconv.Atoi(estimate[2])
+				total := 60*hours + minutes
+				snapshot.BatteryMinutes = &total
+			}
 		}
-	}
-	if data, err := command(5*time.Second, "/usr/bin/vm_stat"); err == nil {
-		if used, available, parseErr := parseMemory(string(data)); parseErr == nil {
-			snapshot.MemoryUsed, snapshot.MemoryAvailable = used, available
-		} else {
-			snapshot.Errors = append(snapshot.Errors, "内存: "+parseErr.Error())
+	}()
+	go func() {
+		defer wg.Done()
+		data, err := command(5*time.Second, "/usr/bin/vm_stat")
+		if err != nil {
+			memoryErr = "内存采集失败"
+			return
 		}
-	} else {
-		snapshot.Errors = append(snapshot.Errors, "内存采集失败")
-	}
-	if data, err := command(3*time.Second, "/usr/sbin/sysctl", "-n", "hw.memsize"); err == nil {
-		snapshot.MemoryTotal, _ = strconv.ParseUint(strings.TrimSpace(string(data)), 10, 64)
-	}
-	var disk unix.Statfs_t
-	if err := unix.Statfs("/System/Volumes/Data", &disk); err == nil {
-		snapshot.DiskTotal = disk.Blocks * uint64(disk.Bsize)
-		snapshot.DiskAvailable = disk.Bavail * uint64(disk.Bsize)
-	} else {
-		snapshot.Errors = append(snapshot.Errors, "磁盘容量采集失败")
-	}
-	if data, err := command(4*time.Second, "/usr/sbin/netstat", "-ibn"); err == nil {
-		if counters, parseErr := parseNetworkCounters(string(data)); parseErr == nil {
+		var parseErr error
+		snapshot.MemoryUsed, snapshot.MemoryAvailable, parseErr = parseMemory(string(data))
+		if parseErr != nil {
+			memoryErr = "内存: " + parseErr.Error()
+		}
+	}()
+	go func() {
+		defer wg.Done()
+		data, err := command(4*time.Second, "/usr/sbin/netstat", "-ibn")
+		if err != nil {
+			networkErr = "网络采集失败"
+			return
+		}
+		if counters, err := parseNetworkCounters(string(data)); err == nil {
 			snapshot.Networks = counters
 		} else {
-			snapshot.Errors = append(snapshot.Errors, "网络: "+parseErr.Error())
+			networkErr = "网络: " + err.Error()
 		}
-	} else {
-		snapshot.Errors = append(snapshot.Errors, "网络采集失败")
+	}()
+
+	snapshot.CPUTemperature, snapshot.FanSpeeds = readSensors()
+	if load := readCPU(); load != nil {
+		snapshot.CPUPercent, snapshot.CPUUser, snapshot.CPUSystem = &load.total, &load.user, &load.system
 	}
-	snapshot.CPUPercent = readCPU()
+	snapshot.MemoryTotal = hostMemoryTotal()
+	readSystemMetrics(&snapshot)
+	if !readDiskCapacity(&snapshot) {
+		snapshot.Errors = append(snapshot.Errors, "磁盘容量采集失败")
+	}
+	wg.Wait()
+	for _, message := range []string{memoryErr, networkErr} {
+		if message != "" {
+			snapshot.Errors = append(snapshot.Errors, message)
+		}
+	}
 	return snapshot
 }
 
+func readSystemMetrics(snapshot *Snapshot) {
+	if boot := hostBootTime(); boot > 0 && boot <= snapshot.Timestamp/1000 {
+		uptime := snapshot.Timestamp/1000 - boot
+		snapshot.UptimeSeconds = &uptime
+	}
+	// Darwin loadavg stores three uint32 samples followed by a native long
+	// scale on 64-bit macOS. xsw_usage begins with total, available, and used.
+	if data, err := unix.SysctlRaw("vm.loadavg"); err == nil && len(data) >= 24 {
+		if scale := binary.NativeEndian.Uint64(data[16:]); scale > 0 {
+			snapshot.LoadAverage = make([]float64, 3)
+			for i := range snapshot.LoadAverage {
+				snapshot.LoadAverage[i] = float64(binary.NativeEndian.Uint32(data[i*4:])) / float64(scale)
+			}
+		}
+	}
+	if data, err := unix.SysctlRaw("vm.swapusage"); err == nil && len(data) >= 24 {
+		total, used := binary.NativeEndian.Uint64(data), binary.NativeEndian.Uint64(data[16:])
+		snapshot.SwapTotal, snapshot.SwapUsed = &total, &used
+	}
+	snapshot.MemoryPressure = readMemoryPressure()
+}
+
+func readMemoryPressure() string {
+	level, err := unix.SysctlUint32("kern.memorystatus_vm_pressure_level")
+	if err != nil {
+		return ""
+	}
+	return map[uint32]string{1: "normal", 2: "warning", 4: "critical"}[level]
+}
+
+func readDiskCapacity(snapshot *Snapshot) bool {
+	var disk unix.Statfs_t
+	if err := unix.Statfs("/System/Volumes/Data", &disk); err != nil {
+		return false
+	}
+	snapshot.DiskTotal = disk.Blocks * uint64(disk.Bsize)
+	snapshot.DiskAvailable = disk.Bavail * uint64(disk.Bsize)
+	return true
+}
+
+func readAlertSnapshot() Snapshot {
+	snapshot := Snapshot{MemoryPressure: readMemoryPressure()}
+	snapshot.CPUTemperature, _ = readSensors()
+	readDiskCapacity(&snapshot)
+	return snapshot
+}
+
+type DisplayInfo struct {
+	Name       string `json:"name"`
+	Resolution string `json:"resolution"`
+}
+
 type Hardware struct {
-	Model          string `json:"model"`
-	Chip           string `json:"chip"`
-	Cores          string `json:"cores"`
-	Memory         string `json:"memory"`
-	GPU            string `json:"gpu"`
-	Display        string `json:"display"`
-	BatteryCycles  string `json:"batteryCycles"`
-	BatteryHealth  string `json:"batteryHealth"`
-	BatteryMaximum string `json:"batteryMaximum"`
-	OS             string `json:"os"`
+	Model          string        `json:"model"`
+	Chip           string        `json:"chip"`
+	Cores          string        `json:"cores"`
+	Memory         string        `json:"memory"`
+	GPU            string        `json:"gpu"`
+	Display        string        `json:"display"`
+	Displays       []DisplayInfo `json:"displays"`
+	BatteryCycles  string        `json:"batteryCycles"`
+	BatteryHealth  string        `json:"batteryHealth"`
+	BatteryMaximum string        `json:"batteryMaximum"`
+	OS             string        `json:"os"`
 }
 
 func ReadHardware() (Hardware, error) {
@@ -109,12 +218,27 @@ func ReadHardware() (Hardware, error) {
 		result.Cores = value(list[0], "number_processors")
 		result.Memory = value(list[0], "physical_memory")
 	}
-	if list := root["SPDisplaysDataType"]; len(list) > 0 {
-		result.GPU = value(list[0], "sppci_model")
-		if displays, ok := list[0]["spdisplays_ndrvs"].([]any); ok && len(displays) > 0 {
-			if display, ok := displays[0].(map[string]any); ok {
-				result.Display = value(display, "_spdisplays_pixels")
+	for _, gpu := range root["SPDisplaysDataType"] {
+		if model := value(gpu, "sppci_model"); model != "" {
+			if result.GPU != "" {
+				result.GPU += " / "
 			}
+			result.GPU += model
+		}
+		displays, _ := gpu["spdisplays_ndrvs"].([]any)
+		for _, raw := range displays {
+			display, ok := raw.(map[string]any)
+			if !ok {
+				continue
+			}
+			info := DisplayInfo{Name: value(display, "_name"), Resolution: value(display, "_spdisplays_pixels")}
+			if info.Resolution == "" {
+				info.Resolution = value(display, "spdisplays_resolution")
+			}
+			if result.Display == "" {
+				result.Display = info.Resolution
+			}
+			result.Displays = append(result.Displays, info)
 		}
 	}
 	if list := root["SPPowerDataType"]; len(list) > 0 {

@@ -82,12 +82,12 @@ window.hatchApp = function () {
 
     openTab(tab, sub) {
       if (!this.moduleOn(tab)) return;
-      if (this.hostTimer) { clearTimeout(this.hostTimer); this.hostTimer = null; }
+      if (this.tab === 'host') this.hostStopSampling();
       this.tab = tab;
       if (tab === 'ai') { this.loadAITraces(); this.loadAIHeroStats(); this.aiGo(sub || this.aiSubTab); }
       else if (tab === 'vpn') this.loadVPNOverview();
       else if (tab === 'memo') this.loadMemoModule();
-      else if (tab === 'host') this.openHost();
+      else if (tab === 'host') this.openHost(sub || this.hostSubTab);
     },
 
     // Re-reads module visibility from config.json; if the current tab was
@@ -128,6 +128,11 @@ window.hatchApp = function () {
       const ai = params.get('aiSubTab') || params.get('ai');
       const memo = params.get('memoSubTab') || params.get('memo');
       const vpn = params.get('vpnSubTab') || params.get('vpn');
+      const host = params.get('hostSubTab') || params.get('host');
+      if (this.hostTabs.some(tab => tab.id === host)) {
+        this.tab = 'host';
+        this.hostSubTab = host;
+      }
       const allowedAI = ['leaderboards', 'overview', 'connect', 'tools', 'skills', 'mcp', 'hooks', 'docs', 'prompts', 'data'];
       const allowedMemo = ['today', 'upcoming', 'done', 'words', 'review', 'storage'];
       if (allowedAI.includes(ai)) {
@@ -154,7 +159,14 @@ window.hatchApp = function () {
 
     // ── Events ─────────────────────────────────────────────────────────
     setupEvents() {
-      EventsOff('executor:log', 'executor:done', 'executor:status', 'ai:trace', 'memo:reminder');
+      EventsOff('executor:log', 'executor:done', 'executor:status', 'ai:trace', 'memo:reminder', 'host:storage:progress', 'host:caffeinate:changed', 'host:alert');
+      EventsOn('host:storage:progress', progress => {
+        if (this.hostStorageBusy) this.hostStorageProgress = progress;
+      });
+      EventsOn('host:caffeinate:changed', status => this.hostCaffeinateChanged(status));
+      EventsOn('host:alert', alert => {
+        if (this.moduleOn('host')) this.showError(alert.message);
+      });
       EventsOn('ai:trace', (trace) => {
         this.aiTraces = [trace, ...this.aiTraces].slice(0, 50);
       });
@@ -256,7 +268,7 @@ window.hatchApp = function () {
       } else if (this.tab === 'memo') {
         this.loadMemoModule();
       } else if (this.tab === 'host') {
-        this.refreshHost();
+        this.refreshHostPage();
       } else if (this.tab === 'ai') {
         this.loadAITraces();
         this.loadAIHeroStats();

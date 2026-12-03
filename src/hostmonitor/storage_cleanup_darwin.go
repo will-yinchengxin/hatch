@@ -40,6 +40,14 @@ var cleanupRules = [...]cleanupRule{
 	{name: "pip 旧版 HTTP 缓存", relative: "Library/Caches/pip/http"},
 	{name: "pip Wheel 缓存", relative: "Library/Caches/pip/wheels"},
 	{name: "Go 构建缓存", relative: "Library/Caches/go-build"},
+	{name: "Homebrew 下载缓存", relative: "Library/Caches/Homebrew/downloads"},
+	{name: "Xcode DerivedData", relative: "Library/Developer/Xcode/DerivedData"},
+	{name: "uv 下载与构建缓存", relative: "Library/Caches/uv"},
+	{name: "pnpm 内容缓存", relative: "Library/pnpm/store"},
+	{name: "Yarn 下载缓存", relative: "Library/Caches/Yarn"},
+	{name: "Bun 下载缓存", relative: ".bun/install/cache"},
+	{name: "Cargo crate 下载缓存", relative: ".cargo/registry/cache"},
+	{name: "Gradle 依赖下载缓存", relative: ".gradle/caches/modules-2/files-2.1"},
 }
 
 type StorageCleanupItem struct {
@@ -80,8 +88,11 @@ type storageCleanupSession struct {
 
 // StorageAnalyzer retains at most one scan and one confirmation in memory.
 type StorageAnalyzer struct {
-	mu      sync.Mutex
-	session storageCleanupSession
+	mu                sync.Mutex
+	session           storageCleanupSession
+	scanMu            sync.Mutex
+	scanCancel        context.CancelFunc
+	diagnosticStorage []diagnosticStorageGroup
 }
 
 func storageToken() (string, error) {

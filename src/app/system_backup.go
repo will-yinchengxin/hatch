@@ -76,6 +76,7 @@ func (a *App) reloadBackupLocked() error {
 			cfgErr = cfg.Save()
 		}
 		a.cfg = cfg
+		a.syncHostAlertsLocked()
 	}
 
 	st, storeErr := store.New()

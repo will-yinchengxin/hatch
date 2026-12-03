@@ -2,6 +2,7 @@ package hostmonitor
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -310,5 +311,17 @@ func TestStorageInventoryAuthorizesOnlyCheckedDownloadsAndExactCaches(t *testing
 	}
 	if _, err := os.Stat(filepath.Join(downloads, "changed.zip")); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestCanceledStorageScanKeepsPreviousSession(t *testing.T) {
+	analyzer := StorageAnalyzer{session: storageCleanupSession{scanID: "previous"}}
+	_, err := analyzer.Scan(func(progress StorageProgress) {
+		if progress.Phase == "cache" {
+			analyzer.CancelScan()
+		}
+	})
+	if !errors.Is(err, context.Canceled) || analyzer.session.scanID != "previous" {
+		t.Fatalf("scan err=%v, session=%q", err, analyzer.session.scanID)
 	}
 }

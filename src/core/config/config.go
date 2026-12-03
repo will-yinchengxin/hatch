@@ -223,6 +223,7 @@ func (m Modules) Normalized() Modules {
 }
 
 type Config struct {
+	Host                    HostSettings          `json:"host,omitempty"`
 	Modules                 Modules               `json:"modules"`
 	Directories             []Directory           `json:"directories"`
 	Exports                 []ExportVar           `json:"exports"`

@@ -2,4 +2,4 @@
 
 package hostmonitor
 
-func readCPU() *float64 { return nil }
+func readCPU() *cpuLoad { return nil }

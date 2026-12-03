@@ -33,7 +33,7 @@ export function aiState() {
     providerTestResult: '',
 
     // v1.2: prompt templates
-    promptTemplates: { SuggestScriptMeta: '', SuggestZshrcAnnotation: '', SuggestScriptContent: '', SuggestZshrcOrganization: '', TestAIConfig: '', SuggestHookFromDescription: '', SuggestHookEdit: '', SuggestVPNRuleChange: '', SuggestVPNEnhanceEdit: '' },
+    promptTemplates: { SuggestScriptMeta: '', SuggestZshrcAnnotation: '', SuggestScriptContent: '', SuggestZshrcOrganization: '', TestAIConfig: '', SuggestHookFromDescription: '', SuggestHookEdit: '', SuggestVPNRuleChange: '', SuggestVPNEnhanceEdit: '', DiagnoseHost: '' },
     promptDefaults: {},
     promptDefaultsOpen: {},
     promptSaving: false,
@@ -46,6 +46,7 @@ export function aiState() {
       { key: 'SuggestHookEdit',             label: 'Hook 优化',        group: 'Hooks' },
       { key: 'SuggestVPNRuleChange',        label: '一句话改分流规则', group: 'VPN' },
       { key: 'SuggestVPNEnhanceEdit',       label: '订阅增强文件修改', group: 'VPN' },
+      { key: 'DiagnoseHost',                label: 'AI 状态诊断',     group: '主机' },
       { key: 'TestAIConfig',                label: '配置连通性测试',   group: '系统' },
     ],
 
