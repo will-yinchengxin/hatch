@@ -5,12 +5,16 @@
   align-items: stretch;
   gap: 16px;
 }
-.host-hero-top {
-  display: flex;
-  align-items: flex-end;
-  justify-content: space-between;
-  gap: 16px;
-  min-width: 0;
+.host-hero-header {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: start;
+  gap: 1rem 1.5rem;
+}
+.host-hero-controls {
+  display: grid;
+  gap: 0.75rem;
+  padding-block-start: 2.4rem;
 }
 .host-hero-meta {
   display: inline-flex;
@@ -237,7 +241,6 @@
   .host-details { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 }
 @media (max-width: 560px) {
-  .host-hero-top { flex-direction: column; align-items: flex-start; }
   .host-stat-grid,
   .host-details { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .host-actions { flex-direction: column; }
@@ -245,7 +248,7 @@
 
 .host-layout .ai-content { min-width: 0; }
 .host-layout .host-panel { width: 100%; }
-.host-sampling,
+.host-control-group,
 .host-tools,
 .host-row-actions {
   display: flex;
@@ -253,7 +256,6 @@
   flex-wrap: wrap;
   gap: 0.55rem;
 }
-.host-sampling { justify-content: flex-end; }
 .host-tools { margin: 0.65rem 0; }
 .host-tools label { margin: 0; }
 .host-page .host-compact-select {
@@ -315,14 +317,42 @@
 .host-display-list { margin-top: 1rem; }
 
 @media (max-width: 740px) {
-  .host-sampling { justify-content: flex-start; }
+  .host-hero-header { grid-template-columns: minmax(0, 1fr); }
+  .host-hero-controls { padding-block-start: 0; }
   .host-data-table :is(th, td) { padding-inline: 0.35rem; }
   .host-storage-row.host-storage-entry { grid-template-columns: minmax(0, 1fr) auto; }
   .host-storage-entry .host-row-actions { grid-column: 1 / -1; }
 }
 
-.host-power-controls { margin: 0; }
-.host-power-controls .host-tools { margin: 0; }
+.host-control-group { justify-content: flex-end; }
+.host-control-group > :is(.host-compact-select, .btn-sm, .host-hero-meta, .host-tag, .host-display-option) {
+  min-height: 2.125rem;
+  margin: 0;
+}
+.host-control-group > :is(.host-tag, .host-display-option) {
+  display: inline-flex;
+  align-items: center;
+}
+.host-display-option {
+  gap: 0.4rem;
+  color: var(--text-muted);
+  font-size: 0.82rem;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.host-display-option input[type="checkbox"] {
+  margin: 0;
+}
+.host-hardware-header {
+  flex-wrap: wrap;
+  gap: 0.55rem 1rem;
+}
+.host-hardware-header .host-row-actions {
+  margin-inline-start: auto;
+}
+.host-hardware-header .btn-sm {
+  margin: 0;
+}
 .host-tag-active {
   border-color: var(--primary);
   color: var(--primary);

@@ -18,8 +18,9 @@ test('opening host keeps previous rates and leaves benchmarks manual', async t =
   } }) } } };
   t.after(() => { delete globalThis.document; delete globalThis.window; });
   const host = hostState();
+  assert.equal(host.hostInterval, 60_000);
   host.tab = 'host';
-  host.hostPrevious = { timestamp: -10_000, networks: [] };
+  host.hostPrevious = { timestamp: snapshot.timestamp - 4 * host.hostInterval, networks: [] };
   host.hostRates = [{ name: 'en0', receive: 23, send: 12 }];
   host.openHost('hardware');
   await new Promise(resolve => setImmediate(resolve));

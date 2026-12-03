@@ -4,42 +4,49 @@
   <main x-show="tab==='host'" class="host-page"
     @visibilitychange.document="hostSamplingChanged()">
     <section class="page-hero ai-hero host-hero">
-      <div class="host-hero-top">
+      <div class="host-hero-header">
         <div>
           <p class="eyebrow">Your Mac · 实时监控</p>
           <h1>主机状况</h1>
           <p class="page-subtitle">处理器、内存、磁盘、温度与网络的实时采样，以及磁盘 / 网络测速。</p>
         </div>
-        <div class="host-sampling">
-          <div class="host-hero-meta">
-            <span class="host-live-dot" :class="{ 'is-busy': hostLoading && !hostPaused && !hostPageHidden, 'is-paused': hostPaused || hostPageHidden }"></span>
-            <span x-text="hostSamplingStatus"></span>
-            <small x-text="hostSnapshot ? new Date(hostSnapshot.timestamp).toLocaleTimeString() : '等待数据'"></small>
+        <div class="host-hero-controls">
+          <div class="host-control-group">
+            <div class="host-hero-meta">
+              <span class="host-live-dot" :class="{ 'is-busy': hostLoading && !hostPaused && !hostPageHidden, 'is-paused': hostPaused || hostPageHidden }"></span>
+              <span x-text="hostSamplingStatus"></span>
+              <small x-text="hostSnapshot ? new Date(hostSnapshot.timestamp).toLocaleTimeString() : '等待数据'"></small>
+            </div>
+            <select class="host-compact-select" aria-label="采样间隔" x-model.number="hostInterval" @change="hostSamplingChanged()">
+              <option value="1000">1 秒</option>
+              <option value="5000">5 秒</option>
+              <option value="10000">10 秒</option>
+              <option value="30000">30 秒</option>
+              <option value="60000">60 秒</option>
+              <option value="300000">300 秒</option>
+            </select>
+            <button type="button" class="btn-sm" @click="hostPaused = !hostPaused; hostSamplingChanged()"
+              x-text="hostPaused ? '继续采样' : '暂停采样'"></button>
           </div>
-          <select class="host-compact-select" aria-label="采样间隔" x-model.number="hostInterval" @change="hostSamplingChanged()">
-            <option value="1000">1 秒</option>
-            <option value="3000">3 秒</option>
-            <option value="5000">5 秒</option>
-          </select>
-          <button class="btn-sm" @click="hostPaused = !hostPaused; hostSamplingChanged()"
-            x-text="hostPaused ? '继续采样' : '暂停采样'"></button>
+          <div class="host-control-group">
+            <select class="host-compact-select" aria-label="防休眠时长" x-model.number="hostCaffeinateDuration"
+              x-show="!hostCaffeinate.active" :disabled="hostCaffeinateBusy">
+              <option value="60">1 分钟</option>
+              <option value="1800">30 分钟</option>
+              <option value="3600">1 小时</option>
+              <option value="7200">2 小时</option>
+              <option value="0">持续</option>
+            </select>
+            <label class="host-display-option" x-show="!hostCaffeinate.active">
+              <input type="checkbox" x-model="hostKeepDisplay" :disabled="hostCaffeinateBusy">
+              保持亮屏
+            </label>
+            <span class="host-tag host-tag-active" role="status" x-show="hostCaffeinate.active"
+              x-text="hostCaffeinateLabel + (hostCaffeinate.preventDisplay ? ' · 亮屏' : '')"></span>
+            <button type="button" class="btn-sm" @click="hostToggleCaffeinate()" :disabled="hostCaffeinateBusy"
+              x-text="hostCaffeinate.active ? '关闭防休眠' : '☕ 防休眠'"></button>
+          </div>
         </div>
-      </div>
-      <div class="host-tools host-power-controls">
-        <div class="host-tools" x-show="!hostCaffeinate.active">
-          <select class="host-compact-select" aria-label="防休眠时长" x-model.number="hostCaffeinateDuration" :disabled="hostCaffeinateBusy">
-            <option value="60">1 分钟</option>
-            <option value="1800">30 分钟</option>
-            <option value="3600">1 小时</option>
-            <option value="7200">2 小时</option>
-            <option value="0">持续</option>
-          </select>
-          <label><input type="checkbox" x-model="hostKeepDisplay" :disabled="hostCaffeinateBusy"> 保持亮屏</label>
-        </div>
-        <span class="host-tag host-tag-active" role="status" x-show="hostCaffeinate.active"
-          x-text="hostCaffeinateLabel + (hostCaffeinate.preventDisplay ? ' · 亮屏' : '')"></span>
-        <button type="button" class="btn-sm" @click="hostToggleCaffeinate()" :disabled="hostCaffeinateBusy"
-          x-text="hostCaffeinate.active ? '关闭防休眠' : '☕ 防休眠'"></button>
       </div>
       <div class="host-stat-grid">
         <div class="host-card" :class="{ 'is-warn': hostSnapshot?.cpuPercent != null && hostSnapshot.cpuPercent >= 80 }">
@@ -223,10 +230,13 @@
         <!-- @include host-network.html -->
         <div x-show="hostSubTab === 'hardware'" class="ai-subpage">
           <section class="settings-section host-panel">
-            <div class="section-header-row">
+            <div class="section-header-row host-hardware-header">
               <h3>💻 设备详情</h3>
-              <button class="btn-sm" @click="hostLoadHardware(true)" :disabled="hostHardwareBusy" x-text="hostHardwareBusy ? '正在读取…' : '刷新硬件'"></button>
-              <span class="host-tag" x-text="hostHardware?.os ? 'macOS ' + hostHardware.os : 'macOS'"></span>
+              <div class="host-row-actions">
+                <span class="host-tag" x-text="hostHardware?.os ? 'macOS ' + hostHardware.os : 'macOS'"></span>
+                <button type="button" class="btn-sm" @click="hostLoadHardware(true)" :disabled="hostHardwareBusy"
+                  x-text="hostHardwareBusy ? '正在读取…' : '刷新硬件'"></button>
+              </div>
             </div>
             <p class="host-warning" x-show="hostHardwareError" x-text="hostHardwareError"></p>
             <div class="host-details">

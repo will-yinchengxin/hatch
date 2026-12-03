@@ -40,7 +40,7 @@ export function hostState() {
     ],
     hostPaused: false,
     hostPageHidden: false,
-    hostInterval: 3000,
+    hostInterval: 60000,
     hostSnapshot: null,
     hostHardwareBusy: false,
     hostHardwareError: '',
