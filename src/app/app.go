@@ -43,6 +43,8 @@ type App struct {
 	hostNetworkBenchmarkLock sync.Mutex
 	hostStorageAnalysisLock  sync.Mutex
 	hostStorageAnalyzer      hostmonitor.StorageAnalyzer
+	hostCaffeinate           hostmonitor.CaffeinateManager
+	hostAlertsCancel         context.CancelFunc
 
 	backupMu sync.Mutex // serializes backup and script cache writes
 
@@ -82,6 +84,7 @@ func (a *App) startup(ctx context.Context) {
 		cfg = config.Default()
 	}
 	a.cfg = cfg
+	a.syncHostAlertsLocked()
 
 	st, err := store.New()
 	if err != nil {
@@ -125,6 +128,7 @@ func (a *App) startup(ctx context.Context) {
 }
 
 func (a *App) shutdown(_ context.Context) {
+	a.hostStorageAnalyzer.CancelScan()
 	if a.cancel != nil {
 		a.cancel()
 	}
@@ -136,6 +140,7 @@ func (a *App) shutdown(_ context.Context) {
 	}
 	a.mu.Unlock()
 	a.scheduleMu.Unlock()
+	a.hostCaffeinate.Stop()
 
 	a.memoReminderMu.Lock()
 	defer a.memoReminderMu.Unlock()

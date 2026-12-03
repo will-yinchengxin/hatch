@@ -118,11 +118,16 @@ func MoveToTrash(path string) (string, error) {
 // Notify triggers a macOS notification banner via osascript. Best-effort:
 // errors are swallowed (the user may have notifications disabled).
 func Notify(title, body string) {
-	esc := func(s string) string {
-		return strings.ReplaceAll(s, `"`, `\"`)
-	}
-	script := fmt.Sprintf(`display notification "%s" with title "%s"`, esc(body), esc(title))
-	_ = exec.Command("osascript", "-e", script).Start()
+	go func() { _ = NotifyChecked(title, body) }()
+}
+
+// NotifyChecked reports a failure to submit the notification to macOS.
+func NotifyChecked(title, body string) error {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	esc := strings.NewReplacer(`\`, `\\`, `"`, `\"`)
+	script := fmt.Sprintf(`display notification "%s" with title "%s"`, esc.Replace(body), esc.Replace(title))
+	return exec.CommandContext(ctx, "/usr/bin/osascript", "-e", script).Run()
 }
 
 // Beep plays the system alert sound.

@@ -34,6 +34,8 @@ export function ApplyVPNEnhanceEdit(arg1:string,arg2:string):Promise<vpn.RulesSa
 
 export function ApplyZshrcOrganization(arg1:string):Promise<app.ZshrcApplyResult>;
 
+export function CancelHostStorageScan():Promise<void>;
+
 export function CheckCommandAvailable(arg1:string):Promise<boolean>;
 
 export function CheckPathHealth():Promise<diagnostics.PathHealth>;
@@ -75,6 +77,8 @@ export function DeleteSkillEverywhere(arg1:string):Promise<void>;
 export function DeleteVPNBackup(arg1:string):Promise<void>;
 
 export function DeleteVocabEntry(arg1:string):Promise<void>;
+
+export function DiagnoseHostStatus(arg1:string):Promise<hostmonitor.HostDiagnosis>;
 
 export function DiscardLegacyMCP(arg1:string):Promise<void>;
 
@@ -130,9 +134,19 @@ export function GetHookTemplates():Promise<Array<config.HookDef>>;
 
 export function GetHooksStats():Promise<hooks.Stats>;
 
+export function GetHostAlertSettings():Promise<config.HostAlertSettings>;
+
+export function GetHostCaffeinateStatus():Promise<hostmonitor.CaffeinateStatus>;
+
 export function GetHostHardware():Promise<hostmonitor.Hardware>;
 
+export function GetHostNetworkSummary():Promise<hostmonitor.NetworkSummary>;
+
 export function GetHostPorts():Promise<Array<hostmonitor.Port>>;
+
+export function GetHostPortsByProtocol(arg1:boolean):Promise<Array<hostmonitor.Port>>;
+
+export function GetHostProcesses():Promise<Array<hostmonitor.Process>>;
 
 export function GetHostSnapshot():Promise<hostmonitor.Snapshot>;
 
@@ -202,6 +216,8 @@ export function ImportVPNBackup(arg1:string):Promise<string>;
 
 export function InstallAssistantCLI(arg1:string):Promise<string>;
 
+export function KillHostProcess(arg1:number,arg2:string):Promise<void>;
+
 export function ListAliasInventory():Promise<Array<zshrc.Group>>;
 
 export function ListAntigravityModels():Promise<Array<string>>;
@@ -268,6 +284,8 @@ export function ResolveSkillImportConflict(arg1:string,arg2:string,arg3:boolean)
 
 export function RevealFile(arg1:string):Promise<void>;
 
+export function RevealHostPath(arg1:string):Promise<void>;
+
 export function ReviewVocabEntry(arg1:string,arg2:string):Promise<memo.VocabEntry>;
 
 export function RunHostDiskBenchmark():Promise<hostmonitor.DiskBenchmark>;
@@ -299,6 +317,8 @@ export function SaveDocLinks(arg1:Array<config.DocLink>):Promise<void>;
 export function SaveExports(arg1:Array<config.ExportVar>):Promise<void>;
 
 export function SaveHook(arg1:config.HookDef):Promise<void>;
+
+export function SaveHostAlertSettings(arg1:config.HostAlertSettings):Promise<config.HostAlertSettings>;
 
 export function SaveMemo(arg1:memo.Item):Promise<memo.Item>;
 
@@ -356,6 +376,10 @@ export function SetSkillSync(arg1:string,arg2:string,arg3:boolean):Promise<void>
 
 export function SpeakVocabWord(arg1:string):Promise<void>;
 
+export function StartHostCaffeinate(arg1:number,arg2:boolean):Promise<hostmonitor.CaffeinateStatus>;
+
+export function StopHostCaffeinate():Promise<hostmonitor.CaffeinateStatus>;
+
 export function SuggestHookEdit(arg1:config.HookDef,arg2:string):Promise<config.HookDef>;
 
 export function SuggestHookFromDescription(arg1:string):Promise<config.HookDef>;
@@ -381,6 +405,8 @@ export function SuggestZshrcAnnotation(arg1:zshrc.Entry):Promise<string>;
 export function SuggestZshrcOrganization(arg1:string):Promise<app.ZshrcOrganizationSuggestion>;
 
 export function TestAIConfig(arg1:config.AIConfig):Promise<string>;
+
+export function TestHostAlertNotification():Promise<void>;
 
 export function TestVPNNodeDelay(arg1:string):Promise<number>;
 

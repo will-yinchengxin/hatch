@@ -1,7 +1,8 @@
   <!-- ══════════════════════════════════════════════════════════════════
        HOST — macOS host monitoring
   ══════════════════════════════════════════════════════════════════ -->
-  <main x-show="tab==='host'" class="host-page">
+  <main x-show="tab==='host'" class="host-page"
+    @visibilitychange.document="hostSamplingChanged()">
     <section class="page-hero ai-hero host-hero">
       <div class="host-hero-top">
         <div>
@@ -9,34 +10,71 @@
           <h1>主机状况</h1>
           <p class="page-subtitle">处理器、内存、磁盘、温度与网络的实时采样，以及磁盘 / 网络测速。</p>
         </div>
-        <div class="host-hero-meta">
-          <span class="host-live-dot" :class="{ 'is-busy': hostLoading }"></span>
-          <span x-text="hostLoading ? '正在采样' : '实时采样'"></span>
-          <small x-text="hostSnapshot ? new Date(hostSnapshot.timestamp).toLocaleTimeString() : '等待数据'"></small>
+        <div class="host-sampling">
+          <div class="host-hero-meta">
+            <span class="host-live-dot" :class="{ 'is-busy': hostLoading && !hostPaused && !hostPageHidden, 'is-paused': hostPaused || hostPageHidden }"></span>
+            <span x-text="hostSamplingStatus"></span>
+            <small x-text="hostSnapshot ? new Date(hostSnapshot.timestamp).toLocaleTimeString() : '等待数据'"></small>
+          </div>
+          <select class="host-compact-select" aria-label="采样间隔" x-model.number="hostInterval" @change="hostSamplingChanged()">
+            <option value="1000">1 秒</option>
+            <option value="3000">3 秒</option>
+            <option value="5000">5 秒</option>
+          </select>
+          <button class="btn-sm" @click="hostPaused = !hostPaused; hostSamplingChanged()"
+            x-text="hostPaused ? '继续采样' : '暂停采样'"></button>
         </div>
+      </div>
+      <div class="host-tools host-power-controls">
+        <div class="host-tools" x-show="!hostCaffeinate.active">
+          <select class="host-compact-select" aria-label="防休眠时长" x-model.number="hostCaffeinateDuration" :disabled="hostCaffeinateBusy">
+            <option value="60">1 分钟</option>
+            <option value="1800">30 分钟</option>
+            <option value="3600">1 小时</option>
+            <option value="7200">2 小时</option>
+            <option value="0">持续</option>
+          </select>
+          <label><input type="checkbox" x-model="hostKeepDisplay" :disabled="hostCaffeinateBusy"> 保持亮屏</label>
+        </div>
+        <span class="host-tag host-tag-active" role="status" x-show="hostCaffeinate.active"
+          x-text="hostCaffeinateLabel + (hostCaffeinate.preventDisplay ? ' · 亮屏' : '')"></span>
+        <button type="button" class="btn-sm" @click="hostToggleCaffeinate()" :disabled="hostCaffeinateBusy"
+          x-text="hostCaffeinate.active ? '关闭防休眠' : '☕ 防休眠'"></button>
       </div>
       <div class="host-stat-grid">
         <div class="host-card" :class="{ 'is-warn': hostSnapshot?.cpuPercent != null && hostSnapshot.cpuPercent >= 80 }">
           <span class="host-label">处理器使用率</span>
           <strong x-text="hostSnapshot?.cpuPercent == null ? '—' : hostSnapshot.cpuPercent.toFixed(1) + '%'"></strong>
+          <svg class="host-sparkline" viewBox="0 0 120 28" preserveAspectRatio="none" role="img" aria-label="CPU 使用率趋势" x-show="hostTrend('cpu')">
+            <path :d="hostTrend('cpu')"></path>
+          </svg>
           <small>系统采样 · CPU</small>
           <small class="host-card-warning" x-show="hostSnapshot?.cpuPercent != null && hostSnapshot.cpuPercent >= 80">使用率较高（≥ 80%）</small>
         </div>
         <div class="host-card" :class="{ 'is-warn': hostSnapshot?.memoryTotal > 0 && hostSnapshot.memoryUsed / hostSnapshot.memoryTotal >= 0.85 }">
           <span class="host-label">活跃 / 固定 / 压缩内存</span>
           <strong x-text="hostBytes(hostSnapshot?.memoryUsed)"></strong>
+          <svg class="host-sparkline" viewBox="0 0 120 28" preserveAspectRatio="none" role="img" aria-label="内存使用量趋势" x-show="hostTrend('memory')">
+            <path :d="hostTrend('memory')"></path>
+          </svg>
           <small x-text="'物理内存 ' + hostBytes(hostSnapshot?.memoryTotal)"></small>
           <small class="host-card-warning" x-show="hostSnapshot?.memoryTotal > 0 && hostSnapshot.memoryUsed / hostSnapshot.memoryTotal >= 0.85">使用量较高（≥ 85%）</small>
         </div>
         <div class="host-card" :class="{ 'is-warn': hostSnapshot?.diskTotal > 0 && hostSnapshot.diskAvailable / hostSnapshot.diskTotal <= 0.1 }">
           <span class="host-label">磁盘可用空间</span>
           <strong x-text="hostBytes(hostSnapshot?.diskAvailable)"></strong>
+          <svg class="host-sparkline" viewBox="0 0 120 28" preserveAspectRatio="none" role="img" aria-label="磁盘可用比例趋势" x-show="hostTrend('disk')">
+            <path :d="hostTrend('disk')"></path>
+          </svg>
           <small x-text="'APFS 容器总量 ' + hostBytes(hostSnapshot?.diskTotal)"></small>
           <small class="host-card-warning" x-show="hostSnapshot?.diskTotal > 0 && hostSnapshot.diskAvailable / hostSnapshot.diskTotal <= 0.1">可用空间不足（≤ 10%）</small>
         </div>
         <div class="host-card" :class="{ 'is-warn': hostSnapshot?.cpuTemperature != null && hostSnapshot.cpuTemperature >= 85 }">
           <span class="host-label">CPU 温度</span>
           <strong x-text="hostSnapshot?.cpuTemperature == null ? '—' : hostSnapshot.cpuTemperature.toFixed(1) + ' °C'"></strong>
+          <svg class="host-sparkline" viewBox="0 0 120 28" preserveAspectRatio="none" role="img" aria-label="CPU 温度趋势" x-show="hostTrend('temperature')">
+            <path :d="hostTrend('temperature')"></path>
+          </svg>
           <small x-text="hostSnapshot?.fanSpeeds?.length ? '风扇 ' + hostSnapshot.fanSpeeds.map(speed => speed + ' RPM').join(' / ') : '风扇读数不可用或设备无风扇'"></small>
           <small class="host-card-warning" x-show="hostSnapshot?.cpuTemperature != null && hostSnapshot.cpuTemperature >= 85">温度较高（≥ 85 °C）</small>
         </div>
@@ -45,160 +83,177 @@
 
     <p class="host-warning" x-show="hostError" x-text="hostError"></p>
 
-    <div class="host-grid">
-      <section class="settings-section host-panel">
-        <div class="section-header-row">
-          <h3>💽 磁盘空间与测速</h3>
-          <span class="host-tag">本机存储</span>
-        </div>
-        <div class="host-storage"><strong x-text="hostSnapshot?.diskTotal ? ((1 - hostSnapshot.diskAvailable / hostSnapshot.diskTotal) * 100).toFixed(1) + '%' : '—'"></strong><span>容器空间已使用或不可用</span></div>
-        <progress :value="hostSnapshot?.diskTotal ? hostSnapshot.diskTotal - hostSnapshot.diskAvailable : 0" :max="hostSnapshot?.diskTotal || 1"></progress>
-        <p class="host-muted">可用 <b x-text="hostBytes(hostSnapshot?.diskAvailable)"></b> / 总计 <b x-text="hostBytes(hostSnapshot?.diskTotal)"></b>。空间可能包含可清除数据及系统保留空间。</p>
-        <div class="host-actions">
-          <button class="btn-sm" @click="hostDiskTest()" :disabled="hostDiskBusy" x-text="hostDiskBusy ? '正在测速…' : '↻ 重新测速'"></button>
-          <span>首次打开主机页时自动测速，之后保留结果：写入并同步 64 MiB 临时文件，结束后删除；读取可能命中缓存。</span>
-        </div>
-        <div class="host-result" x-show="hostDiskResult">
-          <div><small>顺序写入</small><strong x-text="hostBytes(hostDiskResult?.writeBytesPerSecond) + '/s'"></strong></div>
-          <div><small>顺序读取</small><strong x-text="hostBytes(hostDiskResult?.readBytesPerSecond) + '/s'"></strong></div>
-        </div>
-        <div class="host-actions">
-          <button class="btn-sm" @click="hostAnalyzeStorage()" :disabled="hostStorageBusy || hostCleanupBusy"
-                  :aria-busy="hostStorageBusy" x-text="hostStorageBusy ? '正在分析…' : (hostStorage ? '重新分析' : '分析 Mac 目录')"></button>
-          <span>只读统计本机目录，查找占用空间较大的位置和可重建缓存。</span>
-        </div>
-        <template x-if="hostStorage">
-          <div class="host-storage-report">
-            <details class="host-storage-inventory">
-              <summary>目录占用概览 <span x-show="hostStorage.groups.some(group => group.partial)">部分统计不完整</span></summary>
-              <p class="host-muted">每组按大小展示，重叠目录的数值不可相加。通过检查的下载文件和缓存可移到废纸篓。</p>
-              <template x-for="group in hostStorage.groups" :key="group.name">
-                <details class="host-storage-group">
-                  <summary>
-                    <span x-text="group.name"></span>
-                    <small x-text="group.partial ? '统计不完整' : (group.entries.length ? group.entries.length + ' 项' : '无较大占用')"></small>
-                  </summary>
-                  <template x-for="entry in group.entries" :key="entry.path">
-                    <div class="host-storage-row host-storage-entry">
-                      <bdi class="host-storage-path" dir="ltr" x-text="entry.path"></bdi>
-                      <small x-text="entry.stale ? '待刷新' : (entry.partial ? '至少 ' : '') + hostBytes(entry.bytes)"></small>
-                      <button class="btn-sm host-storage-trash" x-show="entry.cleanupId" :disabled="hostCleanupBusy"
-                              :aria-label="'移到废纸篓：' + entry.path" @click="hostCleanStorage([entry.cleanupId])">移到废纸篓</button>
+    <div class="ai-layout host-layout">
+      <aside class="ai-sidenav" aria-label="主机页面">
+        <template x-for="item in hostTabs" :key="item.id">
+          <button class="ai-sidenav-item" :class="{ active: hostSubTab === item.id }"
+            :aria-current="hostSubTab === item.id ? 'page' : null" @click="hostGo(item.id)">
+            <span class="ai-sidenav-icon" aria-hidden="true" x-text="item.icon"></span>
+            <span x-text="item.label"></span>
+          </button>
+        </template>
+      </aside>
+
+      <div class="ai-content">
+        <!-- @include host-overview.html -->
+        <div x-show="hostSubTab === 'storage'" class="ai-subpage">
+          <section class="settings-section host-panel">
+            <div class="section-header-row">
+              <h3>💽 磁盘空间与测速</h3>
+              <span class="host-tag">本机存储</span>
+            </div>
+            <div class="host-storage"><strong x-text="hostSnapshot?.diskTotal ? ((1 - hostSnapshot.diskAvailable / hostSnapshot.diskTotal) * 100).toFixed(1) + '%' : '—'"></strong><span>容器空间已使用或不可用</span></div>
+            <progress :value="hostSnapshot?.diskTotal ? hostSnapshot.diskTotal - hostSnapshot.diskAvailable : 0" :max="hostSnapshot?.diskTotal || 1"></progress>
+            <p class="host-muted">可用 <b x-text="hostBytes(hostSnapshot?.diskAvailable)"></b> / 总计 <b x-text="hostBytes(hostSnapshot?.diskTotal)"></b>。空间可能包含可清除数据及系统保留空间。</p>
+            <div class="host-actions">
+              <button class="btn-sm" @click="hostDiskTest()" :disabled="hostDiskBusy" x-text="hostDiskBusy ? '正在测速…' : (hostDiskResult ? '重新测磁盘速度' : '测磁盘速度')"></button>
+              <span>手动写入并同步 64 MiB 临时文件，测速结束后自动删除。顺序读取可能命中系统缓存。</span>
+            </div>
+            <div class="host-result" x-show="hostDiskResult">
+              <div><small>顺序写入</small><strong x-text="hostBytes(hostDiskResult?.writeBytesPerSecond) + '/s'"></strong></div>
+              <div><small>顺序读取</small><strong x-text="hostBytes(hostDiskResult?.readBytesPerSecond) + '/s'"></strong></div>
+            </div>
+            <p class="host-muted" x-show="hostDiskAt" x-text="'上次测速 ' + new Date(hostDiskAt).toLocaleString()"></p>
+            <div class="host-actions">
+              <button class="btn-sm" @click="hostAnalyzeStorage()" :disabled="hostStorageBusy || hostCleanupBusy"
+                      :aria-busy="hostStorageBusy" x-text="hostStorageBusy ? '正在分析…' : (hostStorage ? '重新分析' : '分析 Mac 目录')"></button>
+              <button class="btn-sm" x-show="hostStorageBusy" :disabled="hostStorageCanceling"
+                @click="hostCancelStorage()" x-text="hostStorageCanceling ? '正在取消…' : '取消扫描'"></button>
+              <span>只读统计本机目录，查找占用空间较大的位置和可重建缓存。</span>
+            </div>
+            <div class="host-storage-progress" x-show="hostStorageBusy">
+              <p class="host-muted" role="status" x-text="hostStorageProgress?.phase === 'inventory'
+                ? (hostStorageProgress.group ? '已完成「' + hostStorageProgress.group + '」 · ' : '目录分组 · ') + hostStorageProgress.completed + ' / ' + hostStorageProgress.total
+                : '正在检查可重建缓存…'"></p>
+              <progress aria-label="存储扫描进度" :value="hostStorageProgress?.total ? hostStorageProgress.completed : null"
+                :max="hostStorageProgress?.total || 1"></progress>
+            </div>
+            <template x-if="hostStorage">
+              <div class="host-storage-report">
+                <div class="host-actions host-storage-summary">
+                  <span x-text="'废纸篓占用 ' + (hostTrashNeedsRefresh ? '待重新分析' : hostStorage.trashBytes == null ? '暂不可读' : hostBytes(hostStorage.trashBytes))"></span>
+                  <button class="btn-sm" x-show="hostStorage.trashPath" @click="hostRevealPath(hostStorage.trashPath)">在 Finder 显示废纸篓</button>
+                  <span x-text="hostStorage.localSnapshots == null ? 'APFS 本地快照数量暂不可读' : '本地 Time Machine 快照 ' + hostStorage.localSnapshots + ' 个'"></span>
+                </div>
+                <details class="host-storage-inventory" open>
+                  <summary>目录占用概览 <span x-show="hostStorage.groups.some(group => group.partial)">部分统计不完整</span></summary>
+                  <p class="host-muted">每组按大小展示，重叠目录的数值不可相加。通过检查的下载文件和缓存可移到废纸篓。</p>
+                  <template x-for="group in hostStorage.groups" :key="group.name">
+                    <details class="host-storage-group">
+                      <summary>
+                        <span x-text="group.name"></span>
+                        <small x-text="group.partial ? '统计不完整' : (group.entries.length ? group.entries.length + ' 项' : '无较大占用')"></small>
+                      </summary>
+                      <template x-for="entry in group.entries" :key="entry.path">
+                        <div class="host-storage-row host-storage-entry">
+                          <div class="host-storage-entry-path">
+                            <bdi class="host-storage-path" dir="ltr" x-text="entry.path"></bdi>
+                            <progress x-show="!entry.stale" :value="entry.bytes" :max="group.bytes || 1"
+                              :aria-label="'组内测得占用比例：' + entry.path"></progress>
+                          </div>
+                          <small x-text="entry.stale ? '待刷新' : (entry.partial ? '至少 ' : '') + hostBytes(entry.bytes)"></small>
+                          <div class="host-row-actions">
+                            <button class="btn-sm" @click="hostRevealPath(entry.path)">Finder</button>
+                            <button class="btn-sm" @click="copyToClipboard(entry.path, '路径')">复制路径</button>
+                            <button class="btn-sm host-storage-trash" x-show="entry.cleanupId" :disabled="hostStorageBusy || hostCleanupBusy"
+                                    :aria-label="'移到废纸篓：' + entry.path" @click="hostCleanStorage([entry.cleanupId])">移到废纸篓</button>
+                          </div>
+                        </div>
+                      </template>
+                      <p class="host-muted" x-show="group.more" x-text="'另外 ' + group.more + ' 项较小的结果'"></p>
+                    </details>
+                  </template>
+                </details>
+                <div class="host-cleanup">
+                  <div class="section-header-row">
+                    <h4>可清理缓存</h4>
+                    <small x-show="hostStorage.candidates.length" x-text="hostStorage.candidates.length + ' 项 · 约 ' + hostBytes(hostStorage.candidates.reduce((total, item) => total + item.bytes, 0))"></small>
+                  </div>
+                  <p class="host-muted" x-show="hostStorage.cleanupNote" x-text="hostStorage.cleanupNote"></p>
+                  <p class="host-muted" x-show="!hostStorage.candidates.length && !hostCleanupApplying"
+                     x-text="hostCleanupResults.length ? '当前没有待清理缓存。' : '没有通过检查且占用至少 50 MiB 的已知缓存。'"></p>
+                  <template x-if="hostStorage.candidates.length">
+                    <div class="host-cleanup-selection">
+                      <div class="host-cleanup-selectors" role="group" aria-label="选择缓存">
+                        <button class="btn-sm" :disabled="hostCleanupBusy" @click="hostSelectAllStorage('all')">全选</button>
+                        <button class="btn-sm" :disabled="hostCleanupBusy" @click="hostSelectAllStorage('invert')">反选</button>
+                        <button class="btn-sm" :disabled="hostCleanupBusy || !hostStorageSelection.length" @click="hostSelectAllStorage('none')">取消全选</button>
+                      </div>
+                      <div class="host-cleanup-list">
+                        <template x-for="item in hostStorage.candidates" :key="item.id">
+                          <label class="host-storage-row host-cleanup-option">
+                            <input type="checkbox" :checked="hostStorageSelection.includes(item.id)" :disabled="hostCleanupBusy"
+                                   @change="hostSelectStorage(item.id, $event.target.checked)">
+                            <span><strong x-text="item.name"></strong><bdi class="host-storage-path" dir="ltr" x-text="item.path"></bdi></span>
+                            <small x-text="hostBytes(item.bytes)"></small>
+                          </label>
+                        </template>
+                      </div>
+                      <div class="host-cleanup-footer">
+                        <small aria-live="polite" x-text="'已选 ' + hostStorageSelection.length + ' 项 · 约 ' + hostBytes(hostSelectedStorageBytes)"></small>
+                        <button class="btn-sm active" :disabled="hostStorageBusy || hostCleanupBusy || !hostStorageSelection.length"
+                                @click="hostCleanStorage()">清理所选</button>
+                      </div>
                     </div>
                   </template>
-                  <p class="host-muted" x-show="group.more" x-text="'另外 ' + group.more + ' 项较小的结果'"></p>
-                </details>
-              </template>
-            </details>
-            <div class="host-cleanup">
-              <div class="section-header-row">
-                <h4>可清理缓存</h4>
-                <small x-show="hostStorage.candidates.length" x-text="hostStorage.candidates.length + ' 项 · 约 ' + hostBytes(hostStorage.candidates.reduce((total, item) => total + item.bytes, 0))"></small>
+                  <p class="host-muted" role="status" x-show="hostCleanupApplying">正在复核并移动所选项目…</p>
+                  <template x-if="hostCleanupResults.length">
+                    <details class="host-cleanup-results">
+                      <summary>上次清理结果 <small role="status"
+                        x-text="'已移动 ' + hostCleanupResults.filter(item => item.status === 'moved').length + ' 项 · 已跳过 ' + hostCleanupResults.filter(item => item.status === 'skipped').length + ' 项 · 待检查 ' + hostCleanupResults.filter(item => item.status === 'review').length + ' 项'"></small></summary>
+                      <template x-for="item in hostCleanupResults" :key="item.id">
+                        <div class="host-storage-row">
+                          <span>
+                            <strong x-text="item.name"></strong>
+                            <bdi class="host-storage-path" dir="ltr" x-text="item.path"></bdi>
+                            <bdi class="host-storage-path" dir="ltr" x-show="item.trashPath" x-text="item.trashPath || ''"></bdi>
+                            <small x-show="item.message" x-text="item.message || ''"></small>
+                          </span>
+                          <small x-text="item.status === 'moved' ? '已移到废纸篓' : (item.status === 'review' ? '需要检查' : '已跳过')"></small>
+                        </div>
+                      </template>
+                    </details>
+                  </template>
+                </div>
               </div>
-              <p class="host-muted" x-show="hostStorage.cleanupNote" x-text="hostStorage.cleanupNote"></p>
-              <p class="host-muted" x-show="!hostStorage.candidates.length && !hostCleanupApplying"
-                 x-text="hostCleanupResults.length ? '当前没有待清理缓存。' : '没有通过检查且占用至少 50 MiB 的已知缓存。'"></p>
-              <template x-if="hostStorage.candidates.length">
-                <div class="host-cleanup-selection">
-                  <div class="host-cleanup-selectors" role="group" aria-label="选择缓存">
-                    <button class="btn-sm" :disabled="hostCleanupBusy" @click="hostSelectAllStorage('all')">全选</button>
-                    <button class="btn-sm" :disabled="hostCleanupBusy" @click="hostSelectAllStorage('invert')">反选</button>
-                    <button class="btn-sm" :disabled="hostCleanupBusy || !hostStorageSelection.length" @click="hostSelectAllStorage('none')">取消全选</button>
-                  </div>
-                  <div class="host-cleanup-list">
-                    <template x-for="item in hostStorage.candidates" :key="item.id">
-                      <label class="host-storage-row host-cleanup-option">
-                        <input type="checkbox" :checked="hostStorageSelection.includes(item.id)" :disabled="hostCleanupBusy"
-                               @change="hostSelectStorage(item.id, $event.target.checked)">
-                        <span><strong x-text="item.name"></strong><bdi class="host-storage-path" dir="ltr" x-text="item.path"></bdi></span>
-                        <small x-text="hostBytes(item.bytes)"></small>
-                      </label>
-                    </template>
-                  </div>
-                  <div class="host-cleanup-footer">
-                    <small aria-live="polite" x-text="'已选 ' + hostStorageSelection.length + ' 项 · 约 ' + hostBytes(hostSelectedStorageBytes)"></small>
-                    <button class="btn-sm active" :disabled="hostCleanupBusy || !hostStorageSelection.length"
-                            @click="hostCleanStorage()">清理所选</button>
-                  </div>
+            </template>
+          </section>
+
+        </div>
+        <!-- @include host-network.html -->
+        <div x-show="hostSubTab === 'hardware'" class="ai-subpage">
+          <section class="settings-section host-panel">
+            <div class="section-header-row">
+              <h3>💻 设备详情</h3>
+              <button class="btn-sm" @click="hostLoadHardware(true)" :disabled="hostHardwareBusy" x-text="hostHardwareBusy ? '正在读取…' : '刷新硬件'"></button>
+              <span class="host-tag" x-text="hostHardware?.os ? 'macOS ' + hostHardware.os : 'macOS'"></span>
+            </div>
+            <p class="host-warning" x-show="hostHardwareError" x-text="hostHardwareError"></p>
+            <div class="host-details">
+              <div><small>设备</small><b x-text="hostHardware?.model || '—'"></b></div>
+              <div><small>芯片</small><b x-text="hostHardware?.chip || '—'"></b></div>
+              <div><small>核心</small><b x-text="hostHardware?.cores || '—'"></b></div>
+              <div><small>图形处理器</small><b x-text="hostHardware?.gpu || '—'"></b></div>
+              <div><small>已运行</small><b x-text="hostUptime(hostSnapshot?.uptimeSeconds)"></b></div>
+              <div><small>供电来源</small><b x-text="hostSnapshot?.powerSource || '—'"></b></div>
+              <div><small>电池预计时间</small><b x-text="hostSnapshot?.batteryMinutes == null ? '—' : hostUptime(hostSnapshot.batteryMinutes * 60)"></b></div>
+              <div><small>物理内存</small><b x-text="hostHardware?.memory || '—'"></b></div>
+              <div><small>当前电量</small><b x-text="hostSnapshot?.batteryPercent == null ? '—' : hostSnapshot.batteryPercent + '% · ' + hostSnapshot.batteryStatus"></b></div>
+              <div><small>电池循环</small><b x-text="hostHardware?.batteryCycles || '—'"></b></div>
+              <div><small>电池最大容量</small><b x-text="hostHardware?.batteryMaximum || '—'"></b></div>
+              <div><small>电池状况</small><b x-text="hostHardware?.batteryHealth || '—'"></b></div>
+            </div>
+            <div class="host-display-list" x-show="hostHardware?.displays?.length">
+              <h4>显示器</h4>
+              <template x-for="(display, index) in hostHardware?.displays || []" :key="index">
+                <div class="host-network-row">
+                  <strong x-text="display.name || '显示器 ' + (index + 1)"></strong>
+                  <span x-text="display.resolution || '—'"></span>
                 </div>
               </template>
-              <p class="host-muted" role="status" x-show="hostCleanupApplying">正在复核并移动所选项目…</p>
-              <template x-if="hostCleanupResults.length">
-                <details class="host-cleanup-results">
-                  <summary>上次清理结果 <small role="status"
-                    x-text="'已移动 ' + hostCleanupResults.filter(item => item.status === 'moved').length + ' 项 · 已跳过 ' + hostCleanupResults.filter(item => item.status === 'skipped').length + ' 项 · 待检查 ' + hostCleanupResults.filter(item => item.status === 'review').length + ' 项'"></small></summary>
-                  <template x-for="item in hostCleanupResults" :key="item.id">
-                    <div class="host-storage-row">
-                      <span>
-                        <strong x-text="item.name"></strong>
-                        <bdi class="host-storage-path" dir="ltr" x-text="item.path"></bdi>
-                        <bdi class="host-storage-path" dir="ltr" x-show="item.trashPath" x-text="item.trashPath || ''"></bdi>
-                        <small x-show="item.message" x-text="item.message || ''"></small>
-                      </span>
-                      <small x-text="item.status === 'moved' ? '已移到废纸篓' : (item.status === 'review' ? '需要检查' : '已跳过')"></small>
-                    </div>
-                  </template>
-                </details>
-              </template>
             </div>
-          </div>
-        </template>
-      </section>
-
-      <section class="settings-section host-panel">
-        <div class="section-header-row">
-          <h3>📶 网络流量与测速</h3>
-          <span class="host-tag">按网卡统计</span>
+          </section>
         </div>
-        <div class="host-network-list">
-          <template x-for="network in hostVisibleRates" :key="network.name">
-            <div class="host-network-row"><b x-text="network.name"></b><span>↓ <span x-text="network.receive == null ? '采样中' : hostBytes(network.receive) + '/s'"></span></span><span>↑ <span x-text="network.send == null ? '采样中' : hostBytes(network.send) + '/s'"></span></span></div>
-          </template>
-          <p class="host-muted" x-show="!hostRates.length">等待网络接口数据</p>
-          <p class="host-muted" x-show="hostRates.length && !hostVisibleRates.length">当前没有网卡在收发数据</p>
-        </div>
-        <button class="host-net-toggle" x-show="hostIdleNetCount > 0" @click="hostShowIdleNet = !hostShowIdleNet"
-          x-text="hostShowIdleNet ? '收起空闲网卡' : '显示 ' + hostIdleNetCount + ' 个空闲网卡'"></button>
-        <p class="host-muted">按下载和上传速率之和降序排列；VPN / 虚拟接口可能与物理接口重复，不能直接相加。</p>
-        <div class="host-actions">
-          <button class="btn-sm" @click="hostNetworkTest()" :disabled="hostNetworkBusy" x-text="hostNetworkBusy ? '正在测速…' : '↻ 重新测速'"></button>
-          <span>首次打开主机页时自动使用 macOS networkQuality 测速，之后保留结果；每次测速可能消耗大量流量，结果受代理和测试节点影响。</span>
-        </div>
-        <div class="host-result" x-show="hostNetworkResult">
-          <div><small>下载</small><strong x-text="((hostNetworkResult?.downloadBps || 0) / 1000000).toFixed(1) + ' Mbps'"></strong></div>
-          <div><small>上传</small><strong x-text="((hostNetworkResult?.uploadBps || 0) / 1000000).toFixed(1) + ' Mbps'"></strong></div>
-          <div><small>延迟</small><strong x-text="(hostNetworkResult?.latencyMs || 0).toFixed(0) + ' ms'"></strong></div>
-        </div>
-        <p class="host-muted" x-show="hostNetworkResult" x-text="'测速接口 ' + (hostNetworkResult?.interface || '未知') + ' · 消耗 ' + hostBytes((hostNetworkResult?.downloadBytes || 0) + (hostNetworkResult?.uploadBytes || 0))"></p>
-        <div class="host-actions">
-          <button class="btn-sm" @click="hostLoadPorts()" :disabled="hostPortsBusy" x-text="hostPortsBusy ? '正在读取…' : '查看网络端口'"></button>
-          <span>显示当前用户可见的 TCP 监听与 UDP 端口，系统权限可能限制结果。</span>
-        </div>
-        <div class="host-network-list" x-show="hostPorts">
-          <template x-for="port in (hostPorts || [])" :key="`${port.pid}-${port.protocol}-${port.address}`">
-            <div class="host-network-row"><b x-text="port.process + ' · ' + port.pid"></b><span x-text="port.protocol"></span><span x-text="port.address"></span></div>
-          </template>
-          <p class="host-muted" x-show="hostPorts && !hostPorts.length">未发现可见端口</p>
-        </div>
-      </section>
+      </div>
     </div>
-
-    <section class="settings-section host-panel">
-      <div class="section-header-row">
-        <h3>💻 设备详情</h3>
-        <span class="host-tag" x-text="hostHardware?.os ? 'macOS ' + hostHardware.os : 'macOS'"></span>
-      </div>
-      <div class="host-details">
-        <div><small>设备</small><b x-text="hostHardware?.model || '—'"></b></div>
-        <div><small>芯片</small><b x-text="hostHardware?.chip || '—'"></b></div>
-        <div><small>核心</small><b x-text="hostHardware?.cores || '—'"></b></div>
-        <div><small>图形处理器</small><b x-text="hostHardware?.gpu || '—'"></b></div>
-        <div><small>显示器分辨率</small><b x-text="hostHardware?.display || '—'"></b></div>
-        <div><small>物理内存</small><b x-text="hostHardware?.memory || '—'"></b></div>
-        <div><small>当前电量</small><b x-text="hostSnapshot?.batteryPercent == null ? '—' : hostSnapshot.batteryPercent + '% · ' + hostSnapshot.batteryStatus"></b></div>
-        <div><small>电池循环</small><b x-text="hostHardware?.batteryCycles || '—'"></b></div>
-        <div><small>电池最大容量</small><b x-text="hostHardware?.batteryMaximum || '—'"></b></div>
-        <div><small>电池状况</small><b x-text="hostHardware?.batteryHealth || '—'"></b></div>
-      </div>
-    </section>
   </main>

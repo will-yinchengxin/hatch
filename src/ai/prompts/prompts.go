@@ -102,6 +102,7 @@ func HookEdit() string {
 func Defaults() map[string]string {
 	return map[string]string{
 		OpTestAIConfig:               TestAIConfig,
+		OpDiagnoseHost:               HostDiagnose,
 		OpSuggestScriptMeta:          ScriptMeta,
 		OpSuggestScriptContent:       ScriptContent,
 		OpSuggestZshrcAnnotation:     ZshrcAnnotation,

@@ -872,7 +872,60 @@ export namespace config {
 	        this.host = source["host"];
 	    }
 	}
+	export class HostAlertSettings {
+	    enabled: boolean;
+	    cpuTempThresholdC: number;
+	    diskAvailableMinGB: number;
+	    memoryPressureAlert: boolean;
+	    sustainedSeconds: number;
+	    cooldownMinutes: number;
+	
+	    static createFrom(source: any = {}) {
+	        return new HostAlertSettings(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.enabled = source["enabled"];
+	        this.cpuTempThresholdC = source["cpuTempThresholdC"];
+	        this.diskAvailableMinGB = source["diskAvailableMinGB"];
+	        this.memoryPressureAlert = source["memoryPressureAlert"];
+	        this.sustainedSeconds = source["sustainedSeconds"];
+	        this.cooldownMinutes = source["cooldownMinutes"];
+	    }
+	}
+	export class HostSettings {
+	    alerts?: HostAlertSettings;
+	
+	    static createFrom(source: any = {}) {
+	        return new HostSettings(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.alerts = this.convertValues(source["alerts"], HostAlertSettings);
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
 	export class Config {
+	    host?: HostSettings;
 	    modules: Modules;
 	    directories: Directory[];
 	    exports: ExportVar[];
@@ -906,6 +959,7 @@ export namespace config {
 	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.host = this.convertValues(source["host"], HostSettings);
 	        this.modules = this.convertValues(source["modules"], Modules);
 	        this.directories = this.convertValues(source["directories"], Directory);
 	        this.exports = this.convertValues(source["exports"], ExportVar);
@@ -952,6 +1006,8 @@ export namespace config {
 		    return a;
 		}
 	}
+	
+	
 	
 	
 	
@@ -1207,6 +1263,60 @@ export namespace hooks {
 
 export namespace hostmonitor {
 	
+	export class CaffeinateStatus {
+	    active: boolean;
+	    preventDisplay: boolean;
+	    durationSec: number;
+	    startedAt?: number;
+	    expiresAt?: number;
+	
+	    static createFrom(source: any = {}) {
+	        return new CaffeinateStatus(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.active = source["active"];
+	        this.preventDisplay = source["preventDisplay"];
+	        this.durationSec = source["durationSec"];
+	        this.startedAt = source["startedAt"];
+	        this.expiresAt = source["expiresAt"];
+	    }
+	}
+	export class DiagnosisFinding {
+	    area: string;
+	    severity: string;
+	    title: string;
+	    detail: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new DiagnosisFinding(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.area = source["area"];
+	        this.severity = source["severity"];
+	        this.title = source["title"];
+	        this.detail = source["detail"];
+	    }
+	}
+	export class DiagnosisSuggestion {
+	    title: string;
+	    action: string;
+	    command?: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new DiagnosisSuggestion(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.title = source["title"];
+	        this.action = source["action"];
+	        this.command = source["command"];
+	    }
+	}
 	export class DiskBenchmark {
 	    bytes: number;
 	    writeBytesPerSecond: number;
@@ -1223,6 +1333,20 @@ export namespace hostmonitor {
 	        this.readBytesPerSecond = source["readBytesPerSecond"];
 	    }
 	}
+	export class DisplayInfo {
+	    name: string;
+	    resolution: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new DisplayInfo(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.name = source["name"];
+	        this.resolution = source["resolution"];
+	    }
+	}
 	export class Hardware {
 	    model: string;
 	    chip: string;
@@ -1230,6 +1354,7 @@ export namespace hostmonitor {
 	    memory: string;
 	    gpu: string;
 	    display: string;
+	    displays: DisplayInfo[];
 	    batteryCycles: string;
 	    batteryHealth: string;
 	    batteryMaximum: string;
@@ -1247,11 +1372,70 @@ export namespace hostmonitor {
 	        this.memory = source["memory"];
 	        this.gpu = source["gpu"];
 	        this.display = source["display"];
+	        this.displays = this.convertValues(source["displays"], DisplayInfo);
 	        this.batteryCycles = source["batteryCycles"];
 	        this.batteryHealth = source["batteryHealth"];
 	        this.batteryMaximum = source["batteryMaximum"];
 	        this.os = source["os"];
 	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+	export class HostDiagnosis {
+	    status: string;
+	    summary: string;
+	    findings: DiagnosisFinding[];
+	    suggestions: DiagnosisSuggestion[];
+	    model: string;
+	    generatedAt: number;
+	
+	    static createFrom(source: any = {}) {
+	        return new HostDiagnosis(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.status = source["status"];
+	        this.summary = source["summary"];
+	        this.findings = this.convertValues(source["findings"], DiagnosisFinding);
+	        this.suggestions = this.convertValues(source["suggestions"], DiagnosisSuggestion);
+	        this.model = source["model"];
+	        this.generatedAt = source["generatedAt"];
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
 	}
 	export class NetworkCounter {
 	    name: string;
@@ -1269,6 +1453,30 @@ export namespace hostmonitor {
 	        this.sent = source["sent"];
 	    }
 	}
+	export class NetworkInterfaceInfo {
+	    name: string;
+	    label: string;
+	    kind: string;
+	    up: boolean;
+	    ipv4: string[];
+	    ipv6: string[];
+	    isDefault: boolean;
+	
+	    static createFrom(source: any = {}) {
+	        return new NetworkInterfaceInfo(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.name = source["name"];
+	        this.label = source["label"];
+	        this.kind = source["kind"];
+	        this.up = source["up"];
+	        this.ipv4 = source["ipv4"];
+	        this.ipv6 = source["ipv6"];
+	        this.isDefault = source["isDefault"];
+	    }
+	}
 	export class NetworkQuality {
 	    downloadBps: number;
 	    uploadBps: number;
@@ -1276,6 +1484,8 @@ export namespace hostmonitor {
 	    downloadBytes: number;
 	    uploadBytes: number;
 	    interface: string;
+	    downloadRpm?: number;
+	    uploadRpm?: number;
 	
 	    static createFrom(source: any = {}) {
 	        return new NetworkQuality(source);
@@ -1289,13 +1499,81 @@ export namespace hostmonitor {
 	        this.downloadBytes = source["downloadBytes"];
 	        this.uploadBytes = source["uploadBytes"];
 	        this.interface = source["interface"];
+	        this.downloadRpm = source["downloadRpm"];
+	        this.uploadRpm = source["uploadRpm"];
 	    }
+	}
+	export class WiFiInfo {
+	    interface: string;
+	    ssid?: string;
+	    redacted?: boolean;
+	    phyMode?: string;
+	    channel?: string;
+	    rssi?: number;
+	
+	    static createFrom(source: any = {}) {
+	        return new WiFiInfo(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.interface = source["interface"];
+	        this.ssid = source["ssid"];
+	        this.redacted = source["redacted"];
+	        this.phyMode = source["phyMode"];
+	        this.channel = source["channel"];
+	        this.rssi = source["rssi"];
+	    }
+	}
+	export class NetworkSummary {
+	    defaultInterface: string;
+	    gateway: string;
+	    dnsServers: string[];
+	    wifi?: WiFiInfo;
+	    interfaces: NetworkInterfaceInfo[];
+	    vpnActive: boolean;
+	
+	    static createFrom(source: any = {}) {
+	        return new NetworkSummary(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.defaultInterface = source["defaultInterface"];
+	        this.gateway = source["gateway"];
+	        this.dnsServers = source["dnsServers"];
+	        this.wifi = this.convertValues(source["wifi"], WiFiInfo);
+	        this.interfaces = this.convertValues(source["interfaces"], NetworkInterfaceInfo);
+	        this.vpnActive = source["vpnActive"];
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
 	}
 	export class Port {
 	    pid: number;
 	    process: string;
 	    protocol: string;
 	    address: string;
+	    scope: string;
+	    localUrl: string;
+	    startToken: string;
+	    service: string;
 	
 	    static createFrom(source: any = {}) {
 	        return new Port(source);
@@ -1307,6 +1585,32 @@ export namespace hostmonitor {
 	        this.process = source["process"];
 	        this.protocol = source["protocol"];
 	        this.address = source["address"];
+	        this.scope = source["scope"];
+	        this.localUrl = source["localUrl"];
+	        this.startToken = source["startToken"];
+	        this.service = source["service"];
+	    }
+	}
+	export class Process {
+	    pid: number;
+	    name: string;
+	    command: string;
+	    cpu: number;
+	    memory: number;
+	    startToken: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new Process(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.pid = source["pid"];
+	        this.name = source["name"];
+	        this.command = source["command"];
+	        this.cpu = source["cpu"];
+	        this.memory = source["memory"];
+	        this.startToken = source["startToken"];
 	    }
 	}
 	export class Snapshot {
@@ -1322,6 +1626,15 @@ export namespace hostmonitor {
 	    networks: NetworkCounter[];
 	    batteryPercent?: number;
 	    batteryStatus: string;
+	    cpuUser?: number;
+	    cpuSystem?: number;
+	    loadAverage: number[];
+	    uptimeSeconds?: number;
+	    swapUsed?: number;
+	    swapTotal?: number;
+	    memoryPressure: string;
+	    powerSource: string;
+	    batteryMinutes?: number;
 	    errors: string[];
 	
 	    static createFrom(source: any = {}) {
@@ -1342,6 +1655,15 @@ export namespace hostmonitor {
 	        this.networks = this.convertValues(source["networks"], NetworkCounter);
 	        this.batteryPercent = source["batteryPercent"];
 	        this.batteryStatus = source["batteryStatus"];
+	        this.cpuUser = source["cpuUser"];
+	        this.cpuSystem = source["cpuSystem"];
+	        this.loadAverage = source["loadAverage"];
+	        this.uptimeSeconds = source["uptimeSeconds"];
+	        this.swapUsed = source["swapUsed"];
+	        this.swapTotal = source["swapTotal"];
+	        this.memoryPressure = source["memoryPressure"];
+	        this.powerSource = source["powerSource"];
+	        this.batteryMinutes = source["batteryMinutes"];
 	        this.errors = source["errors"];
 	    }
 	
@@ -1480,6 +1802,7 @@ export namespace hostmonitor {
 	    entries: StorageUsage[];
 	    partial: boolean;
 	    more: number;
+	    bytes: number;
 	
 	    static createFrom(source: any = {}) {
 	        return new StorageGroup(source);
@@ -1491,6 +1814,7 @@ export namespace hostmonitor {
 	        this.entries = this.convertValues(source["entries"], StorageUsage);
 	        this.partial = source["partial"];
 	        this.more = source["more"];
+	        this.bytes = source["bytes"];
 	    }
 	
 		convertValues(a: any, classs: any, asMap: boolean = false): any {
@@ -1516,6 +1840,9 @@ export namespace hostmonitor {
 	    groups: StorageGroup[];
 	    candidates: StorageCleanupItem[];
 	    cleanupNote?: string;
+	    trashPath: string;
+	    trashBytes?: number;
+	    localSnapshots?: number;
 	
 	    static createFrom(source: any = {}) {
 	        return new StorageReport(source);
@@ -1527,6 +1854,9 @@ export namespace hostmonitor {
 	        this.groups = this.convertValues(source["groups"], StorageGroup);
 	        this.candidates = this.convertValues(source["candidates"], StorageCleanupItem);
 	        this.cleanupNote = source["cleanupNote"];
+	        this.trashPath = source["trashPath"];
+	        this.trashBytes = source["trashBytes"];
+	        this.localSnapshots = source["localSnapshots"];
 	    }
 	
 		convertValues(a: any, classs: any, asMap: boolean = false): any {
@@ -1547,6 +1877,7 @@ export namespace hostmonitor {
 		    return a;
 		}
 	}
+	
 
 }
 

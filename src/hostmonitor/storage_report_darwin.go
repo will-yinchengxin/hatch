@@ -29,10 +29,13 @@ const (
 )
 
 type StorageReport struct {
-	ID          string               `json:"id"`
-	Groups      []StorageGroup       `json:"groups"`
-	Candidates  []StorageCleanupItem `json:"candidates"`
-	CleanupNote string               `json:"cleanupNote,omitempty"`
+	ID             string               `json:"id"`
+	Groups         []StorageGroup       `json:"groups"`
+	Candidates     []StorageCleanupItem `json:"candidates"`
+	CleanupNote    string               `json:"cleanupNote,omitempty"`
+	TrashPath      string               `json:"trashPath"`
+	TrashBytes     *uint64              `json:"trashBytes"`
+	LocalSnapshots *int                 `json:"localSnapshots"`
 }
 
 type StorageGroup struct {
@@ -41,6 +44,7 @@ type StorageGroup struct {
 	Entries []StorageUsage `json:"entries"`
 	Partial bool           `json:"partial"`
 	More    int            `json:"more"`
+	Bytes   uint64         `json:"bytes"`
 }
 
 type StorageUsage struct {
@@ -64,42 +68,112 @@ func storageAccountHome() (string, error) {
 	return account.HomeDir, nil
 }
 
-func (a *StorageAnalyzer) Scan() (StorageReport, error) {
+type StorageProgress struct {
+	Phase     string `json:"phase"`
+	Group     string `json:"group"`
+	Completed int    `json:"completed"`
+	Total     int    `json:"total"`
+}
+
+func (a *StorageAnalyzer) CancelScan() {
+	a.scanMu.Lock()
+	defer a.scanMu.Unlock()
+	if a.scanCancel != nil {
+		a.scanCancel()
+	}
+}
+
+func (a *StorageAnalyzer) Scan(progress func(StorageProgress)) (StorageReport, error) {
+	a.scanMu.Lock()
 	if !a.mu.TryLock() {
+		a.scanMu.Unlock()
 		return StorageReport{}, errors.New("磁盘分析或清理正在进行")
 	}
-	defer a.mu.Unlock()
-	a.session = storageCleanupSession{}
+	base, cancelScan := context.WithCancel(context.Background())
+	a.scanCancel = cancelScan
+	a.scanMu.Unlock()
+	defer func() {
+		a.scanMu.Lock()
+		a.scanCancel = nil
+		cancelScan()
+		a.mu.Unlock()
+		a.scanMu.Unlock()
+	}()
 
 	id, err := storageToken()
 	if err != nil {
 		return StorageReport{}, err
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), storageScanTimeout)
+	ctx, cancel := context.WithTimeout(base, storageScanTimeout)
 	defer cancel()
 	report := StorageReport{ID: id, Candidates: []StorageCleanupItem{}}
 	targets := make(map[string]cleanupTarget)
 	home, homeErr := storageAccountHome()
+	if progress != nil {
+		progress(StorageProgress{Phase: "cache"})
+	}
 	if homeErr != nil {
 		report.CleanupNote = homeErr.Error()
 	} else if !nativeStorageTrashAvailable {
 		report.CleanupNote = "当前构建缺少 macOS 废纸篓支持。"
 	} else {
-		// Evaluate fixed targets first so wide, read-only inventory cannot
-		// prevent the known cache locations from being inspected.
 		cacheCtx, cancelCache := context.WithTimeout(ctx, 16*time.Second)
 		report.Candidates, report.CleanupNote = scanCleanupCandidates(cacheCtx, home, targets)
 		cancelCache()
 	}
-	report.Groups = scanStorageGroups(ctx, home)
-	if home != "" && nativeStorageTrashAvailable {
-		linkCtx, cancelLink := context.WithTimeout(context.Background(), time.Second)
+	if base.Err() != nil {
+		return StorageReport{}, base.Err()
+	}
+
+	// These optional probes share the scan deadline and run alongside inventory.
+	var extras sync.WaitGroup
+	var volumes StorageReport
+	extras.Add(1)
+	go func() {
+		defer extras.Done()
+		readStorageExtras(ctx, home, &volumes)
+	}()
+	report.Groups = scanStorageGroups(ctx, home, progress)
+	if home != "" && nativeStorageTrashAvailable && base.Err() == nil {
+		linkCtx, cancelLink := context.WithTimeout(base, time.Second)
 		attachStorageActions(linkCtx, home, &report, targets)
 		cancelLink()
 	}
-	expires := time.Now().Add(cleanupScanTTL)
-	a.session = storageCleanupSession{scanID: id, targets: targets, expires: expires}
+	extras.Wait()
+	report.TrashPath, report.TrashBytes, report.LocalSnapshots = volumes.TrashPath, volumes.TrashBytes, volumes.LocalSnapshots
+
+	a.scanMu.Lock()
+	defer a.scanMu.Unlock()
+	if base.Err() != nil {
+		return StorageReport{}, base.Err()
+	}
+	// Keep the old report and its confirmation session valid after cancellation.
+	a.session = storageCleanupSession{scanID: id, targets: targets, expires: time.Now().Add(cleanupScanTTL)}
+	a.diagnosticStorage = summarizeDiagnosticStorage(report, home)
 	return report, nil
+}
+
+func readStorageExtras(ctx context.Context, home string, report *StorageReport) {
+	if home != "" {
+		trash := filepath.Join(home, ".Trash")
+		if sameStorageVolume(home, trash) {
+			report.TrashPath = trash
+			if usage := measureStorage(ctx, trash); !usage.Partial {
+				report.TrashBytes = &usage.Bytes
+			}
+		}
+	}
+	probe, cancel := context.WithTimeout(ctx, 4*time.Second)
+	defer cancel()
+	if output, err := exec.CommandContext(probe, "/usr/bin/tmutil", "listlocalsnapshots", "/").Output(); err == nil {
+		count := 0
+		for _, line := range strings.Split(string(output), "\n") {
+			if strings.HasPrefix(strings.TrimSpace(line), "com.apple.TimeMachine.") {
+				count++
+			}
+		}
+		report.LocalSnapshots = &count
+	}
 }
 
 func attachStorageActions(ctx context.Context, homePath string, report *StorageReport, targets map[string]cleanupTarget) {
@@ -218,7 +292,7 @@ func scanCleanupCandidates(ctx context.Context, homePath string, targets map[str
 	return items, ""
 }
 
-func scanStorageGroups(ctx context.Context, home string) []StorageGroup {
+func scanStorageGroups(ctx context.Context, home string, progress func(StorageProgress)) []StorageGroup {
 	groups := []StorageGroup{
 		{Name: "根目录", path: "/"},
 		{Name: "已安装应用", path: "/Applications"},
@@ -263,15 +337,40 @@ func scanStorageGroups(ctx context.Context, home string) []StorageGroup {
 		longest = max(longest, len(dev.Entries))
 	}
 
-	jobs := make(chan *StorageUsage)
+	type storageJob struct {
+		group int
+		entry *StorageUsage
+	}
+	jobs := make(chan storageJob)
+	pending := make([]int, len(groups))
+	completed := 0
+	for i, group := range groups {
+		pending[i] = len(group.Entries)
+		if pending[i] == 0 {
+			completed++
+		}
+	}
+	if progress != nil {
+		progress(StorageProgress{Phase: "inventory", Completed: completed, Total: len(groups)})
+	}
+	var progressMu sync.Mutex
 	var workers sync.WaitGroup
 	for i := 0; i < storageWorkers; i++ {
 		workers.Add(1)
 		go func() {
 			defer workers.Done()
-			for entry := range jobs {
-				measured := measureStorage(ctx, entry.Path)
-				entry.Bytes, entry.Partial = measured.Bytes, measured.Partial
+			for job := range jobs {
+				measured := measureStorage(ctx, job.entry.Path)
+				job.entry.Bytes, job.entry.Partial = measured.Bytes, measured.Partial
+				if progress != nil {
+					progressMu.Lock()
+					pending[job.group]--
+					if pending[job.group] == 0 {
+						completed++
+						progress(StorageProgress{Phase: "inventory", Group: groups[job.group].Name, Completed: completed, Total: len(groups)})
+					}
+					progressMu.Unlock()
+				}
 			}
 		}()
 	}
@@ -279,7 +378,7 @@ func scanStorageGroups(ctx context.Context, home string) []StorageGroup {
 	for i := 0; i < longest; i++ {
 		for j := range groups {
 			if i < len(groups[j].Entries) {
-				jobs <- &groups[j].Entries[i]
+				jobs <- storageJob{group: j, entry: &groups[j].Entries[i]}
 			}
 		}
 	}
@@ -291,6 +390,7 @@ func scanStorageGroups(ctx context.Context, home string) []StorageGroup {
 		visible := group.Entries[:0]
 		for _, entry := range group.Entries {
 			group.Partial = group.Partial || entry.Partial
+			group.Bytes += entry.Bytes
 			if entry.Bytes >= cleanupMinBytes || (group.path == "/" && entry.Bytes > 0) {
 				visible = append(visible, entry)
 			}

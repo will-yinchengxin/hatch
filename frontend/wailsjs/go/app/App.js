@@ -34,6 +34,10 @@ export function ApplyZshrcOrganization(arg1) {
   return window['go']['app']['App']['ApplyZshrcOrganization'](arg1);
 }
 
+export function CancelHostStorageScan() {
+  return window['go']['app']['App']['CancelHostStorageScan']();
+}
+
 export function CheckCommandAvailable(arg1) {
   return window['go']['app']['App']['CheckCommandAvailable'](arg1);
 }
@@ -116,6 +120,10 @@ export function DeleteVPNBackup(arg1) {
 
 export function DeleteVocabEntry(arg1) {
   return window['go']['app']['App']['DeleteVocabEntry'](arg1);
+}
+
+export function DiagnoseHostStatus(arg1) {
+  return window['go']['app']['App']['DiagnoseHostStatus'](arg1);
 }
 
 export function DiscardLegacyMCP(arg1) {
@@ -226,12 +234,32 @@ export function GetHooksStats() {
   return window['go']['app']['App']['GetHooksStats']();
 }
 
+export function GetHostAlertSettings() {
+  return window['go']['app']['App']['GetHostAlertSettings']();
+}
+
+export function GetHostCaffeinateStatus() {
+  return window['go']['app']['App']['GetHostCaffeinateStatus']();
+}
+
 export function GetHostHardware() {
   return window['go']['app']['App']['GetHostHardware']();
 }
 
+export function GetHostNetworkSummary() {
+  return window['go']['app']['App']['GetHostNetworkSummary']();
+}
+
 export function GetHostPorts() {
   return window['go']['app']['App']['GetHostPorts']();
+}
+
+export function GetHostPortsByProtocol(arg1) {
+  return window['go']['app']['App']['GetHostPortsByProtocol'](arg1);
+}
+
+export function GetHostProcesses() {
+  return window['go']['app']['App']['GetHostProcesses']();
 }
 
 export function GetHostSnapshot() {
@@ -370,6 +398,10 @@ export function InstallAssistantCLI(arg1) {
   return window['go']['app']['App']['InstallAssistantCLI'](arg1);
 }
 
+export function KillHostProcess(arg1, arg2) {
+  return window['go']['app']['App']['KillHostProcess'](arg1, arg2);
+}
+
 export function ListAliasInventory() {
   return window['go']['app']['App']['ListAliasInventory']();
 }
@@ -502,6 +534,10 @@ export function RevealFile(arg1) {
   return window['go']['app']['App']['RevealFile'](arg1);
 }
 
+export function RevealHostPath(arg1) {
+  return window['go']['app']['App']['RevealHostPath'](arg1);
+}
+
 export function ReviewVocabEntry(arg1, arg2) {
   return window['go']['app']['App']['ReviewVocabEntry'](arg1, arg2);
 }
@@ -564,6 +600,10 @@ export function SaveExports(arg1) {
 
 export function SaveHook(arg1) {
   return window['go']['app']['App']['SaveHook'](arg1);
+}
+
+export function SaveHostAlertSettings(arg1) {
+  return window['go']['app']['App']['SaveHostAlertSettings'](arg1);
 }
 
 export function SaveMemo(arg1) {
@@ -678,6 +718,14 @@ export function SpeakVocabWord(arg1) {
   return window['go']['app']['App']['SpeakVocabWord'](arg1);
 }
 
+export function StartHostCaffeinate(arg1, arg2) {
+  return window['go']['app']['App']['StartHostCaffeinate'](arg1, arg2);
+}
+
+export function StopHostCaffeinate() {
+  return window['go']['app']['App']['StopHostCaffeinate']();
+}
+
 export function SuggestHookEdit(arg1, arg2) {
   return window['go']['app']['App']['SuggestHookEdit'](arg1, arg2);
 }
@@ -728,6 +776,10 @@ export function SuggestZshrcOrganization(arg1) {
 
 export function TestAIConfig(arg1) {
   return window['go']['app']['App']['TestAIConfig'](arg1);
+}
+
+export function TestHostAlertNotification() {
+  return window['go']['app']['App']['TestHostAlertNotification']();
 }
 
 export function TestVPNNodeDelay(arg1) {

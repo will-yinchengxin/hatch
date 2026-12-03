@@ -1,0 +1,130 @@
+        <div x-show="hostSubTab === 'network'" class="ai-subpage">
+          <section class="settings-section host-panel">
+            <div class="section-header-row">
+              <h3>网络环境摘要</h3>
+              <div class="host-row-actions">
+                <button type="button" class="btn-sm" @click="hostLoadNetworkSummary()" :disabled="hostNetworkSummaryBusy">刷新摘要</button>
+                <button type="button" class="btn-sm" x-show="hostCanOpenVPN" @click="openTab('vpn')">前往 VPN 配置 →</button>
+              </div>
+            </div>
+            <p class="host-warning" role="status" x-show="hostNetworkSummaryError" x-text="hostNetworkSummaryError"></p>
+            <p class="host-muted" x-show="hostNetworkSummaryBusy && !hostNetworkSummary">正在读取网络环境…</p>
+            <div class="host-details host-network-summary" x-show="hostNetworkSummary">
+              <div>
+                <small>默认出口</small>
+                <b x-text="[hostNetworkSummary?.defaultInterface, hostDefaultInterface?.label].filter(Boolean).join(' · ') || '—'"></b>
+              </div>
+              <div>
+                <small>局域网 IPv4</small>
+                <template x-for="ip in hostLANIPv4" :key="ip">
+                  <button type="button" class="host-net-toggle host-copy-address" @click="copyToClipboard(ip, '局域网 IP')"
+                    :aria-label="'复制 IP ' + ip" x-text="ip"></button>
+                </template>
+                <b x-show="!hostLANIPv4.length">—</b>
+              </div>
+              <div><small>默认网关</small><b x-text="hostNetworkSummary?.gateway || '—'"></b></div>
+              <div>
+                <small>主 DNS</small>
+                <template x-for="server in hostNetworkSummary?.dnsServers || []" :key="server"><b x-text="server"></b></template>
+                <b x-show="!hostNetworkSummary?.dnsServers?.length">—</b>
+              </div>
+              <div class="host-wifi-summary"><small>Wi-Fi</small><b x-text="hostWiFiStatus"></b></div>
+            </div>
+          </section>
+
+          <section class="settings-section host-panel">
+            <div class="section-header-row">
+              <h3>网络流量</h3>
+              <span class="host-tag">按网卡统计</span>
+            </div>
+            <div class="host-network-list">
+              <template x-for="network in hostVisibleRates" :key="network.name">
+                <div class="host-network-row">
+                  <div class="host-interface-name">
+                    <b x-text="network.name"></b>
+                    <small x-show="hostInterface(network.name)?.label" x-text="hostInterface(network.name)?.label"></small>
+                    <button type="button" class="host-net-toggle host-copy-address"
+                      x-show="hostInterface(network.name)?.ipv4?.[0]" x-text="hostInterface(network.name)?.ipv4?.[0] || ''"
+                      :aria-label="'复制 ' + network.name + ' 的 IPv4'"
+                      @click="copyToClipboard(hostInterface(network.name)?.ipv4?.[0], '网卡 IP')"></button>
+                  </div>
+                  <span>↓ <span x-text="network.receive == null ? '采样中' : hostBytes(network.receive) + '/s'"></span></span>
+                  <span>↑ <span x-text="network.send == null ? '采样中' : hostBytes(network.send) + '/s'"></span></span>
+                  <svg class="host-sparkline" viewBox="0 0 120 28" preserveAspectRatio="none" role="img" :aria-label="network.name + ' 下载速率趋势'"
+                    x-show="hostTrend('receive', network.name)">
+                    <path :d="hostTrend('receive', network.name)"></path>
+                  </svg>
+                  <svg class="host-sparkline host-sparkline-upload" viewBox="0 0 120 28" preserveAspectRatio="none" role="img" :aria-label="network.name + ' 上传速率趋势'"
+                    x-show="hostTrend('send', network.name)">
+                    <path :d="hostTrend('send', network.name)"></path>
+                  </svg>
+                </div>
+              </template>
+              <p class="host-muted" x-show="!hostRates.length">等待网络接口数据</p>
+              <p class="host-muted" x-show="hostRates.length && !hostVisibleRates.length">当前没有网卡在收发数据</p>
+            </div>
+            <button class="host-net-toggle" x-show="hostIdleNetCount > 0" @click="hostShowIdleNet = !hostShowIdleNet"
+              x-text="hostShowIdleNet ? '收起空闲网卡' : '显示 ' + hostIdleNetCount + ' 个空闲网卡'"></button>
+            <p class="host-muted">按收发速率排序。VPN 与虚拟接口可能与物理网卡重复计数。</p>
+          </section>
+
+          <section class="settings-section host-panel">
+            <div class="section-header-row">
+              <h3>监听端口</h3>
+              <button class="btn-sm" @click="hostLoadPorts()" :disabled="hostPortsBusy">刷新端口</button>
+            </div>
+            <div class="host-tools">
+              <input class="host-search" type="search" aria-label="搜索监听端口" placeholder="端口号、地址、进程或协议" x-model="hostPortSearch">
+              <label><input type="checkbox" x-model="hostIncludeUDP" :disabled="hostPortsBusy" @change="hostIncludeUDP = $event.target.checked; hostLoadPorts()"> 包含 UDP</label>
+            </div>
+            <p class="host-muted" x-show="!hostFilteredPorts.length" x-text="hostPortsBusy ? '正在读取端口…' : '没有符合条件的端口'"></p>
+            <div class="host-table-scroll" x-show="hostFilteredPorts.length">
+              <table class="host-data-table host-port-table">
+                <thead><tr><th scope="col">进程</th><th scope="col">协议</th><th scope="col">监听地址</th><th scope="col">操作</th></tr></thead>
+                <tbody>
+                  <template x-for="port in hostFilteredPorts" :key="[port.pid, port.protocol, port.address].join('|')">
+                    <tr>
+                      <td><strong class="host-wrap" x-text="port.process"></strong> <small x-text="'PID ' + port.pid"></small>
+                        <div class="host-service-mark" x-show="port.service" x-text="'Hatch · ' + port.service"></div>
+                      </td>
+                      <td x-text="port.protocol"></td>
+                      <td>
+                        <bdi class="host-wrap" dir="ltr" x-text="port.address"></bdi>
+                        <div class="host-muted" x-text="({ loopback: '仅本机', all: '所有接口', interface: '指定接口' })[port.scope] || '—'"></div>
+                      </td>
+                      <td>
+                        <div class="host-row-actions">
+                          <button class="btn-sm" @click="copyToClipboard(port.address, '监听地址')">复制</button>
+                          <button class="btn-sm" x-show="port.localUrl" @click="hostOpenPort(port)">打开</button>
+                          <button class="btn-sm" x-show="port.startToken" :disabled="hostEndingProcess" @click="hostTerminate(port, true)">释放</button>
+                        </div>
+                      </td>
+                    </tr>
+                  </template>
+                </tbody>
+              </table>
+            </div>
+          </section>
+
+          <section class="settings-section host-panel">
+            <div class="section-header-row">
+              <h3>网络测速</h3>
+              <button class="btn-sm" @click="hostNetworkTest()" :disabled="hostNetworkBusy"
+                x-text="hostNetworkBusy ? '正在测速…' : (hostNetworkResult ? '重新测速' : '开始测速')"></button>
+            </div>
+            <p class="host-muted">通过 macOS networkQuality 测试。测速可能消耗大量流量，结果会受代理和测试节点影响。</p>
+            <template x-if="hostNetworkResult">
+              <div>
+                <div class="host-result">
+                  <div><small>下载</small><strong x-text="(hostNetworkResult.downloadBps / 1000000).toFixed(1) + ' Mbps'"></strong>
+                    <small x-show="hostNetworkResult.downloadRpm != null" x-text="Math.round(hostNetworkResult.downloadRpm) + ' RPM'"></small></div>
+                  <div><small>上传</small><strong x-text="(hostNetworkResult.uploadBps / 1000000).toFixed(1) + ' Mbps'"></strong>
+                    <small x-show="hostNetworkResult.uploadRpm != null" x-text="Math.round(hostNetworkResult.uploadRpm) + ' RPM'"></small></div>
+                  <div><small>空闲延迟</small><strong x-text="hostNetworkResult.latencyMs.toFixed(0) + ' ms'"></strong></div>
+                </div>
+                <p class="host-muted" x-text="'上次测速 ' + new Date(hostNetworkAt).toLocaleString() + ' · 接口 ' + (hostNetworkResult.interface || '未知') +
+                  ' · 消耗 ' + hostBytes(hostNetworkResult.downloadBytes + hostNetworkResult.uploadBytes)"></p>
+              </div>
+            </template>
+          </section>
+        </div>

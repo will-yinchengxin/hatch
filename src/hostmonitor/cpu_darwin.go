@@ -14,23 +14,37 @@ static kern_return_t read_cpu_ticks(host_cpu_load_info_data_t *load) {
 */
 import "C"
 
-import "sync"
+import (
+	"sync"
+	"time"
+)
 
 var cpuLock sync.Mutex
 var previousCPUTicks *cpuTicks
 
-func readCPU() *float64 {
-	cpuLock.Lock()
-	defer cpuLock.Unlock()
+func sampleCPUTicks() *cpuTicks {
 	var load C.host_cpu_load_info_data_t
 	if C.read_cpu_ticks(&load) != C.KERN_SUCCESS {
 		return nil
 	}
-	current := cpuTicks{uint64(load.cpu_ticks[0]), uint64(load.cpu_ticks[1]), uint64(load.cpu_ticks[2]), uint64(load.cpu_ticks[3])}
+	return &cpuTicks{uint64(load.cpu_ticks[0]), uint64(load.cpu_ticks[1]), uint64(load.cpu_ticks[2]), uint64(load.cpu_ticks[3])}
+}
+
+func readCPU() *cpuLoad {
+	cpuLock.Lock()
+	defer cpuLock.Unlock()
 	previous := previousCPUTicks
-	previousCPUTicks = &current
 	if previous == nil {
+		previous = sampleCPUTicks()
+		if previous == nil {
+			return nil
+		}
+		time.Sleep(150 * time.Millisecond)
+	}
+	current := sampleCPUTicks()
+	if current == nil {
 		return nil
 	}
-	return cpuUsage(*previous, current)
+	previousCPUTicks = current
+	return cpuBreakdown(*previous, *current)
 }

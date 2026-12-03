@@ -21,7 +21,7 @@
         class="btn-refresh"
         @click="headerRefresh()"
         :aria-busy="loading || vpnStatusRefreshing"
-        :title="tab==='vpn' ? '刷新代理状态' : (tab==='memo' ? '刷新备忘录' : (tab==='ai' ? '刷新 AI 状态与日志' : '重新扫描'))"
+        :title="tab==='host' ? '刷新主机快照与硬件' : tab==='vpn' ? '刷新代理状态' : (tab==='memo' ? '刷新备忘录' : (tab==='ai' ? '刷新 AI 状态与日志' : '重新扫描'))"
       >↻<span class="hdr-label"> 刷新</span></button>
       <!-- v1.3+: quick AI panel (model switch + trace log) -->
       <div class="quick-ai-wrap" x-show="moduleOn('ai')">
