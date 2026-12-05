@@ -46,3 +46,80 @@ test('rule diff reflects new edits while the preview is open', () => {
   assert.ok(changed.some(line => line.type === 'add' && line.text === 'DOMAIN,example.test,REJECT'));
   assert.equal(changed.some(line => line.text === 'DOMAIN,example.test,DIRECT'), false);
 });
+
+test('backup restore blocks a second click during preview and unlocks on cancel', async t => {
+  let finishPreview;
+  let previews = 0;
+  globalThis.window = { go: { app: { App: {
+    PreviewVPNBackup: () => {
+      previews++;
+      return new Promise(resolve => { finishPreview = resolve; });
+    },
+    ImportVPNBackup: async () => assert.fail('A canceled preview must not restore the backup'),
+  } } } };
+  t.after(() => { delete globalThis.window; });
+  const state = vpnState();
+  state.askConfirm = async () => false;
+  state.showError = message => assert.fail(message);
+
+  const restore = state.previewAndImportVPNBackup('/tmp/hatch-test.zip');
+  assert.equal(state.vpnRestoreBusy, true);
+  await state.previewAndImportVPNBackup('/tmp/another-test.zip');
+  assert.equal(previews, 1);
+  finishPreview({ valid: true, numFiles: 1 });
+  await restore;
+  assert.equal(state.vpnRestoreBusy, false);
+});
+
+test('late VPN config successes and errors cannot change the current file editor', async t => {
+  const previous = globalThis.window;
+  t.after(() => { globalThis.window = previous; });
+  for (const fail of [false, true]) {
+    let finishOld, finishNew;
+    globalThis.window = { go: { app: { App: {
+      GetVPNConfigFile: () => new Promise((resolve, reject) => {
+        finishOld = () => fail ? reject(new Error('old read failed')) : resolve({ content: 'old' });
+      }),
+      GetVPNProfileContent: () => new Promise(resolve => { finishNew = resolve; }),
+    } } } };
+    const state = vpnState();
+    const oldRead = state.loadVPNConfig();
+    state.vpnConfigFile = 'profile:new.yaml';
+    const newRead = state.loadVPNConfig();
+    if (fail) {
+      finishOld();
+      await oldRead;
+      assert.equal(state.vpnConfigLoading, true);
+    }
+    finishNew('new');
+    await newRead;
+    state.vpnConfigContent = 'new draft';
+    if (!fail) finishOld();
+    await oldRead;
+    assert.equal(state.vpnConfigContent, 'new draft');
+    assert.equal(state.vpnConfigSnapshot, 'new');
+    assert.equal(state.vpnConfigError, '');
+    assert.equal(state.vpnConfigLoading, false);
+  }
+});
+
+test('rule filters reveal matches in a collapsed Append section', () => {
+  const state = vpnState();
+  state.vpnRulesDraft = state.vpnDraftShape({
+    prepend: [{ raw: 'DOMAIN,before.test,DIRECT' }],
+    append: [{ raw: 'DOMAIN,after.test,REJECT' }],
+  });
+  state.vpnAppendOpen = false;
+  state.vpnRuleSearch = 'after';
+  assert.equal(state.vpnRulesNoMatches, false);
+  assert.equal(state.vpnAppendVisible, true);
+  state.vpnRuleRoute = 'direct';
+  assert.equal(state.vpnRulesNoMatches, true);
+  assert.equal(state.vpnAppendVisible, false);
+  state.vpnRuleSearch = '';
+  state.vpnRuleRoute = 'reject';
+  assert.equal(state.vpnRulesNoMatches, false);
+  assert.equal(state.vpnAppendVisible, true);
+  state.vpnRuleRoute = '';
+  assert.equal(state.vpnAppendVisible, false);
+});

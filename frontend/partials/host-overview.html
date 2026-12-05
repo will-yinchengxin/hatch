@@ -4,10 +4,10 @@
             <div class="host-disclosure-body">
               <button type="button" class="btn-sm" x-show="!aiReady" @click="openTab('ai', 'connect')">去配置 AI Provider →</button>
               <form class="host-tools" x-show="aiReady" @submit.prevent="hostRunDiagnosis()">
-                <input type="text" class="host-search" aria-label="补充症状（可选）"
+                <input type="text" class="host-search field-input" aria-label="补充症状（可选）"
                   placeholder="可补充症状，如「风扇一直转」「最近很卡」" maxlength="300"
                   x-model="hostDiagnosisFocus" :disabled="hostDiagnosisBusy">
-                <button type="submit" class="btn-sm" :disabled="hostDiagnosisBusy"
+                <button type="submit" class="btn-sm active" :disabled="hostDiagnosisBusy"
                   x-text="hostDiagnosisBusy ? '正在诊断…' : '开始诊断'"></button>
               </form>
               <p class="host-muted" x-show="aiReady">诊断会向当前 AI Provider 发送脱敏采样及你填写的症状。</p>
@@ -76,7 +76,11 @@
               <button class="btn-sm" @click="hostLoadProcesses()" :disabled="hostProcessBusy">刷新进程</button>
             </div>
             <div class="host-tools">
-              <input class="host-search" type="search" aria-label="搜索进程" placeholder="进程名、命令或 PID" x-model="hostProcessSearch">
+              <div class="clearable-search">
+                <input data-clear-search class="host-search field-input" type="search" aria-label="搜索进程" placeholder="进程名、命令或 PID" x-model="hostProcessSearch">
+                <button type="button" class="search-clear icon-btn" x-show="hostProcessSearch"
+                  @click="clearSearchInput($el.previousElementSibling, true)" aria-label="清除搜索" title="清除搜索">✕</button>
+              </div>
               <select class="host-compact-select" aria-label="进程排序" x-model="hostProcessSort">
                 <option value="cpu">按 CPU 排序</option>
                 <option value="memory">按内存排序</option>
@@ -99,7 +103,7 @@
                       </td>
                       <td x-text="row.cpu.toFixed(1) + '%'"></td>
                       <td x-text="hostBytes(row.memory)"></td>
-                      <td><button class="btn-sm" x-show="row.startToken" :disabled="hostEndingProcess" @click="hostTerminate(row)">结束</button></td>
+                      <td><button class="btn-sm danger-text" x-show="row.startToken" :disabled="hostEndingProcess" @click="hostTerminate(row)">结束</button></td>
                     </tr>
                   </template>
                 </tbody>
@@ -110,6 +114,7 @@
           <details class="settings-section host-panel host-disclosure">
             <summary>
               <strong>异常通知</strong>
+              <span class="badge badge-warn" x-show="hostAlertsDirty">未保存</span>
               <span class="host-tag" :class="{ 'host-tag-active': hostAlertSettings?.enabled }"
                 x-text="hostAlertLoading ? '正在读取…' : hostAlertSettings ? (hostAlertSettings.enabled ? '已开启' : '未开启') : '暂不可用'"></span>
             </summary>
@@ -124,13 +129,14 @@
                   <template x-for="field in hostAlertRanges" :key="field.key">
                     <label>
                       <span x-text="field.label"></span>
-                      <input type="number" required step="1" :min="field.min" :max="field.max" x-model.number="hostAlertDraft[field.key]">
+                      <input class="field-input" type="number" required step="1" :min="field.min" :max="field.max" x-model.number="hostAlertDraft[field.key]">
                     </label>
                   </template>
                 </div>
                 <p class="host-warning" role="status" x-show="hostAlertError" x-text="hostAlertError"></p>
                 <div class="host-row-actions">
-                  <button type="submit" class="btn-sm" x-text="hostAlertSaving ? '正在保存…' : '保存设置'"></button>
+                  <button type="submit" class="btn-sm active" :disabled="hostAlertSaving || !hostAlertsDirty" x-text="hostAlertSaving ? '正在保存…' : '保存设置'"></button>
+                  <button type="button" class="btn-sm" @click="hostRestoreAlerts()" :disabled="!hostAlertsDirty">还原</button>
                   <button type="button" class="btn-sm" @click="hostTestAlert()" :disabled="hostAlertTesting"
                     x-text="hostAlertTesting ? '正在发送…' : '测试通知'"></button>
                 </div>

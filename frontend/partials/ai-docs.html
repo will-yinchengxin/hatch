@@ -8,9 +8,12 @@
             </div>
 
             <div class="doc-links-toolbar">
-              <input type="search" class="field-input doc-links-search" x-model="docLinkSearch"
-                aria-label="搜索文档名称或路径" placeholder="搜索文档名称或路径…" @keydown.escape="docLinkSearch = ''" />
-              <button class="btn-sm" x-show="docLinkSearch" @click="docLinkSearch = ''">清除</button>
+              <div class="clearable-search">
+                <input data-clear-search type="search" class="field-input doc-links-search" x-model="docLinkSearch"
+                  aria-label="搜索文档名称或路径" placeholder="搜索文档名称或路径…" />
+                <button type="button" class="search-clear icon-btn" x-show="docLinkSearch"
+                  @click="clearSearchInput($el.previousElementSibling, true)" aria-label="清除搜索" title="清除搜索">✕</button>
+              </div>
               <span class="muted text-sm" role="status" x-text="filteredDocLinks.length + ' / ' + docLinks.length + ' 篇'"></span>
             </div>
             <p class="muted text-xs doc-links-hint">拖动左侧 ⠿ 调整顺序，松开后自动保存；也可聚焦手柄，按 ↑ / ↓ 移动。搜索时仍可排序。</p>
@@ -39,8 +42,8 @@
                     <button class="btn-sm btn-primary doc-link-open" @click="openDocFile(link.path)" title="用默认程序打开">
                       ↗ 打开
                     </button>
-                    <button class="icon-btn" @click="startEditDocLink(idx)" :disabled="!!(docLinksSaving || editingDocLinkIdx !== -1)" title="编辑名称或路径">✎</button>
-                    <button class="icon-btn danger" @click="removeDocLink(idx)" :disabled="!!(docLinksSaving || editingDocLinkIdx !== -1)" title="移除">✕</button>
+                    <button class="icon-btn" @click="startEditDocLink(idx)" :disabled="!!(docLinksSaving || editingDocLinkIdx !== -1)" title="编辑名称或路径" aria-label="编辑名称或路径">✎</button>
+                    <button class="icon-btn danger" @click="removeDocLink(idx)" :disabled="!!(docLinksSaving || editingDocLinkIdx !== -1)" title="移除" aria-label="移除">✕</button>
                   </div>
 
                   <!-- ── 编辑模式（内联） ── -->

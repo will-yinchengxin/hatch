@@ -2,17 +2,17 @@
         <div x-show="aiSubTab==='tools'">
           <div class="ai-usage-row">
             <!-- Claude Code -->
-            <section class="settings-section ai-usage-card">
+            <section class="settings-section ai-usage-card" id="claude-assistant" tabindex="-1" aria-labelledby="claude-assistant-heading">
               <div class="section-header-row">
-                <h3>⚡ Claude Code</h3>
+                <h3 id="claude-assistant-heading">⚡ Claude Code</h3>
                 <button class="btn-sm" @click="refreshClaudeUsage()" :aria-busy="claudeStatusLoading"
                         :disabled="claudeStatusLoading || assistantCLIInstalling === 'claude'"
                         :title="claudeStatus?.claudeInstalled ? '用 Haiku 刷新 5h/7d 用量' : '重新检测 Claude CLI'"
                         :aria-label="claudeStatus?.claudeInstalled ? '刷新 Claude 用量' : '重新检测 Claude CLI'">↻</button>
               </div>
-              <template x-if="!claudeStatus && !claudeStatusLoading">
-                <p class="muted text-sm">点击 ↻ 检测</p>
-              </template>
+              <p class="muted text-sm" role="status" x-show="!claudeStatus"
+                 x-text="claudeStatusLoading ? '检测状态中…' : '点击 ↻ 检测'"></p>
+              <p class="muted text-sm" role="status" x-show="claudeUsageRefreshing">正在刷新用量…（约数秒）</p>
               <template x-if="claudeStatus">
                 <div class="claude-status-card">
                   <div class="claude-status-row">
@@ -100,7 +100,7 @@
                 <div class="cc-config-row agent-config-row">
                   <div class="cc-config-field agent-config-field">
                     <label class="cc-config-label agent-config-label">模型</label>
-                    <select class="cc-config-select agent-config-select" x-model="claudeCodeConfig.model" @change="normalizeClaudeEffort(claudeCodeConfig)">
+                    <select class="cc-config-select agent-config-select" :disabled="!claudeModelSnapshot" x-model="claudeCodeConfig.model" @change="normalizeClaudeEffort(claudeCodeConfig)">
                       <option value="">系统默认</option>
                       <template x-if="claudeCodeConfig.model && !isKnownClaudeModel(claudeCodeConfig.model)">
                         <option :value="claudeCodeConfig.model" x-text="claudeCodeConfig.model + ' · 当前/自定义'" selected></option>
@@ -119,7 +119,7 @@
                   </div>
                   <div class="cc-config-field agent-config-field">
                     <label class="cc-config-label agent-config-label">努力程度</label>
-                    <select class="cc-config-select agent-config-select" x-model="claudeCodeConfig.effortLevel">
+                    <select class="cc-config-select agent-config-select" :disabled="!claudeModelSnapshot" x-model="claudeCodeConfig.effortLevel">
                       <option value="">系统默认</option>
                       <option value="low" :disabled="!claudeEffortOptions(claudeCodeConfig.model).includes('low')">low · 快速响应</option>
                       <option value="medium" :disabled="!claudeEffortOptions(claudeCodeConfig.model).includes('medium')">medium · 均衡</option>
@@ -130,7 +130,7 @@
                 </div>
                 <div class="cc-model-actions-row agent-config-actions">
                   <span class="agent-config-action-spacer" aria-hidden="true"></span>
-                  <button class="btn-sm active cc-config-save agent-config-save" @click="saveClaudeCodeConfig()" :aria-busy="claudeCodeConfigSaving">保存</button>
+                  <button class="btn-sm active cc-config-save agent-config-save" @click="saveClaudeCodeConfig()" :aria-busy="claudeCodeConfigSaving" :disabled="!claudeModelSnapshot || claudeCodeConfigSaving || claudeSettingsSaving">保存</button>
                 </div>
 
                 <!-- 快捷预设 -->
@@ -143,22 +143,22 @@
                 <div class="cc-rec-presets">
                   <span class="cc-rec-presets-label">推荐组合</span>
                   <div class="cc-rec-list">
-                    <button class="cc-rec-chip" @click="claudeCodeConfig.model='haiku'; claudeCodeConfig.effortLevel='low'; saveClaudeCodeConfig()" title="haiku（Haiku 5.5）+ low · 最快响应，适合简单任务">
+                    <button class="cc-rec-chip" @click="claudeCodeConfig.model='haiku'; claudeCodeConfig.effortLevel='low'; saveClaudeCodeConfig()" title="haiku（Haiku 5.5）+ low · 最快响应，适合简单任务" :disabled="!claudeModelSnapshot || claudeCodeConfigSaving || claudeSettingsSaving">
                       <span class="cc-rec-name">极速</span>
                       <span class="badge cc-model-badge">Haiku</span>
                       <span class="badge cc-effort-badge cc-effort-low">low</span>
                     </button>
-                    <button class="cc-rec-chip" @click="claudeCodeConfig.model='sonnet'; claudeCodeConfig.effortLevel='medium'; saveClaudeCodeConfig()" title="sonnet（Sonnet 5.5）+ medium · 速度与质量均衡">
+                    <button class="cc-rec-chip" @click="claudeCodeConfig.model='sonnet'; claudeCodeConfig.effortLevel='medium'; saveClaudeCodeConfig()" title="sonnet（Sonnet 5.5）+ medium · 速度与质量均衡" :disabled="!claudeModelSnapshot || claudeCodeConfigSaving || claudeSettingsSaving">
                       <span class="cc-rec-name">均衡</span>
                       <span class="badge cc-model-badge">Sonnet</span>
                       <span class="badge cc-effort-badge cc-effort-medium">medium</span>
                     </button>
-                    <button class="cc-rec-chip" @click="claudeCodeConfig.model='opus'; claudeCodeConfig.effortLevel='high'; saveClaudeCodeConfig()" title="opus（Opus 5.5）+ high · 复杂任务深度思考">
+                    <button class="cc-rec-chip" @click="claudeCodeConfig.model='opus'; claudeCodeConfig.effortLevel='high'; saveClaudeCodeConfig()" title="opus（Opus 5.5）+ high · 复杂任务深度思考" :disabled="!claudeModelSnapshot || claudeCodeConfigSaving || claudeSettingsSaving">
                       <span class="cc-rec-name">精深</span>
                       <span class="badge cc-model-badge">Opus</span>
                       <span class="badge cc-effort-badge cc-effort-high">high</span>
                     </button>
-                    <button class="cc-rec-chip cc-rec-chip-fable" @click="claudeCodeConfig.model='fable'; claudeCodeConfig.effortLevel='xhigh'; saveClaudeCodeConfig()" title="fable（Fable 5.2）+ xhigh · 最强能力，挑战性工程任务">
+                    <button class="cc-rec-chip cc-rec-chip-fable" @click="claudeCodeConfig.model='fable'; claudeCodeConfig.effortLevel='xhigh'; saveClaudeCodeConfig()" title="fable（Fable 5.2）+ xhigh · 最强能力，挑战性工程任务" :disabled="!claudeModelSnapshot || claudeCodeConfigSaving || claudeSettingsSaving">
                       <span class="cc-rec-name">极限</span>
                       <span class="badge cc-model-badge">Fable</span>
                       <span class="badge cc-effort-badge cc-effort-xhigh">xhigh</span>
@@ -177,9 +177,9 @@
                         </div>
                       </div>
                       <div class="cc-preset-actions">
-                        <button class="btn-sm active" @click="applyClaudeCodePreset(preset)">应用</button>
+                        <button class="btn-sm active" @click="applyClaudeCodePreset(preset)" :disabled="!claudeModelSnapshot || claudeCodeConfigSaving || claudeSettingsSaving">应用</button>
                         <button class="btn-sm" @click="openEditPreset(preset)">编辑</button>
-                        <button class="icon-btn danger" @click="deleteClaudeCodePreset(preset.id)" title="删除">✕</button>
+                        <button class="icon-btn danger" @click="deleteClaudeCodePreset(preset.id)" title="删除" aria-label="删除">✕</button>
                       </div>
                     </div>
                   </template>
@@ -216,38 +216,37 @@
                     </select>
                   </div>
                   <div class="cc-preset-form-footer">
-                    <button class="btn-sm" @click="claudeCodePresetOpen=false">取消</button>
-                    <button class="btn-sm active" @click="saveClaudeCodePreset()">保存</button>
+                    <button class="btn-sm" @click="claudeCodePresetOpen=false" :disabled="claudeCodePresetSaving">取消</button>
+                    <button class="btn-sm active" @click="saveClaudeCodePreset()" :aria-busy="claudeCodePresetSaving" :disabled="claudeCodePresetSaving">保存</button>
                   </div>
                 </div>
               </div>
 
               <!-- Config editor -->
               <div class="cfg-editor-block">
-                <button class="cfg-editor-toggle" @click="claudeSettingsOpen ? (claudeSettingsOpen=false) : openClaudeSettings()">
+                <button class="cfg-editor-toggle" @click="toggleClaudeSettings()">
                   <span class="cfg-file-path">~/.claude/settings.json</span>
                   <span class="cfg-chevron" :class="claudeSettingsOpen ? 'open' : ''">›</span>
                 </button>
                 <div x-show="claudeSettingsOpen" x-transition class="cfg-editor-body">
-                  <textarea class="cfg-textarea" x-model="claudeSettingsContent" spellcheck="false" rows="16"></textarea>
+                  <textarea class="cfg-textarea" x-model="claudeSettingsContent" :disabled="claudeSettingsLoading || claudeSettingsSaving || claudeCodeConfigSaving" spellcheck="false" rows="16"></textarea>
                   <div class="cfg-editor-footer">
                     <span class="text-sm muted">JSON · 保存前自动校验格式</span>
-                    <button class="btn-sm active" @click="saveClaudeSettings()" :aria-busy="claudeSettingsSaving">💾 保存</button>
+                    <button class="btn-sm active" @click="saveClaudeSettings()" :aria-busy="claudeSettingsSaving" :disabled="claudeSettingsSaving || claudeCodeConfigSaving || claudeSettingsLoading">💾 保存</button>
                   </div>
                 </div>
               </div>
             </section>
 
             <!-- Codex -->
-            <section class="settings-section ai-usage-card">
+            <section class="settings-section ai-usage-card" id="codex-assistant" tabindex="-1" aria-labelledby="codex-assistant-heading">
               <div class="section-header-row">
-                <h3>⚡ Codex</h3>
+                <h3 id="codex-assistant-heading">🧠 Codex</h3>
                 <button class="btn-sm" @click="loadCodexStatus()" :aria-busy="codexStatusLoading"
                         :disabled="codexStatusLoading || assistantCLIInstalling === 'codex'" aria-label="重新检测 Codex CLI" title="重新检测 Codex CLI">↻</button>
               </div>
-              <template x-if="!codexStatus && !codexStatusLoading">
-                <p class="muted text-sm">点击 ↻ 检测</p>
-              </template>
+              <p class="muted text-sm" role="status" x-show="!codexStatus"
+                 x-text="codexStatusLoading ? '检测状态中…' : '点击 ↻ 检测'"></p>
               <template x-if="codexStatus">
                 <div class="codex-status-card">
                   <div class="codex-status-row">
@@ -326,7 +325,7 @@
                 <div class="codex-model-config-row agent-config-row">
                   <div class="codex-model-config-field agent-config-field">
                     <label class="codex-model-config-label agent-config-label">模型</label>
-                    <select class="codex-model-config-select agent-config-select" x-model="codexModelConfig.model" @change="normalizeCodexEffort(codexModelConfig)">
+                    <select class="codex-model-config-select agent-config-select" :disabled="!codexModelSnapshot" x-model="codexModelConfig.model" @change="normalizeCodexEffort(codexModelConfig)">
                       <option value="">系统默认</option>
                       <template x-if="codexModelConfig.model && !isKnownCodexModel(codexModelConfig.model)">
                         <option :value="codexModelConfig.model" x-text="codexModelConfig.model + ' · 当前/自定义'" selected></option>
@@ -345,7 +344,7 @@
                   </div>
                   <div class="codex-model-config-field agent-config-field">
                     <label class="codex-model-config-label agent-config-label">努力程度</label>
-                    <select class="codex-model-config-select agent-config-select" x-model="codexModelConfig.effortLevel">
+                    <select class="codex-model-config-select agent-config-select" :disabled="!codexModelSnapshot" x-model="codexModelConfig.effortLevel">
                       <option value="">系统默认</option>
                       <option value="low">low · 快速响应</option>
                       <option value="medium">medium · 均衡</option>
@@ -358,14 +357,14 @@
                 </div>
                 <div class="codex-model-actions-row agent-config-actions">
                   <label class="codex-goals-toggle" :class="{active: codexModelConfig.goalsEnabled}">
-                    <input type="checkbox" x-model="codexModelConfig.goalsEnabled" />
+                    <input type="checkbox" :disabled="!codexModelSnapshot" x-model="codexModelConfig.goalsEnabled" />
                     <span class="codex-goals-toggle-track"></span>
                     <span class="codex-goals-toggle-text">
                       <strong>Goals 模式</strong>
                       <small x-text="codexModelConfig.goalsEnabled ? '已开启' : '已关闭'"></small>
                     </span>
                   </label>
-                  <button class="btn-sm active codex-model-config-save agent-config-save" @click="saveCodexModelConfig()" :aria-busy="codexModelConfigSaving">保存</button>
+                  <button class="btn-sm active codex-model-config-save agent-config-save" @click="saveCodexModelConfig()" :aria-busy="codexModelConfigSaving" :disabled="!codexModelSnapshot || codexModelConfigSaving || codexConfigSaving">保存</button>
                 </div>
 
                 <div class="codex-presets-header">
@@ -377,22 +376,22 @@
                 <div class="cc-rec-presets codex-rec-presets">
                   <span class="cc-rec-presets-label">推荐组合</span>
                   <div class="cc-rec-list">
-                    <button class="cc-rec-chip" @click="codexModelConfig.model='gpt-6-luna'; codexModelConfig.effortLevel='low'; saveCodexModelConfig()" title="GPT-6 Luna + low · 快速轻量，适合简单、可重复的改动">
+                    <button class="cc-rec-chip" @click="codexModelConfig.model='gpt-6-luna'; codexModelConfig.effortLevel='low'; saveCodexModelConfig()" title="GPT-6 Luna + low · 快速轻量，适合简单、可重复的改动" :disabled="!codexModelSnapshot || codexModelConfigSaving || codexConfigSaving">
                       <span class="cc-rec-name">极速</span>
                       <span class="badge codex-model-badge">6 Luna</span>
                       <span class="badge codex-effort-badge codex-effort-low">low</span>
                     </button>
-                    <button class="cc-rec-chip" @click="codexModelConfig.model='gpt-6.2-sol'; codexModelConfig.effortLevel='medium'; saveCodexModelConfig()" title="GPT-6.2 Sol + medium · 日常编码与质量平衡">
+                    <button class="cc-rec-chip" @click="codexModelConfig.model='gpt-6.2-sol'; codexModelConfig.effortLevel='medium'; saveCodexModelConfig()" title="GPT-6.2 Sol + medium · 日常编码与质量平衡" :disabled="!codexModelSnapshot || codexModelConfigSaving || codexConfigSaving">
                       <span class="cc-rec-name">均衡</span>
                       <span class="badge codex-model-badge">6.2 Sol</span>
                       <span class="badge codex-effort-badge codex-effort-medium">medium</span>
                     </button>
-                    <button class="cc-rec-chip" @click="codexModelConfig.model='gpt-6.2-sol'; codexModelConfig.effortLevel='high'; saveCodexModelConfig()" title="GPT-6.2 Sol + high · 复杂编码、代理任务与审查">
+                    <button class="cc-rec-chip" @click="codexModelConfig.model='gpt-6.2-sol'; codexModelConfig.effortLevel='high'; saveCodexModelConfig()" title="GPT-6.2 Sol + high · 复杂编码、代理任务与审查" :disabled="!codexModelSnapshot || codexModelConfigSaving || codexConfigSaving">
                       <span class="cc-rec-name">精深</span>
                       <span class="badge codex-model-badge">6.2 Sol</span>
                       <span class="badge codex-effort-badge codex-effort-high">high</span>
                     </button>
-                    <button class="cc-rec-chip codex-rec-chip-ultra" @click="codexModelConfig.model='gpt-6.2-astra'; codexModelConfig.effortLevel='xhigh'; saveCodexModelConfig()" title="GPT-6.2 Astra + xhigh · 最难的端到端任务">
+                    <button class="cc-rec-chip codex-rec-chip-ultra" @click="codexModelConfig.model='gpt-6.2-astra'; codexModelConfig.effortLevel='xhigh'; saveCodexModelConfig()" title="GPT-6.2 Astra + xhigh · 最难的端到端任务" :disabled="!codexModelSnapshot || codexModelConfigSaving || codexConfigSaving">
                       <span class="cc-rec-name">攻坚</span>
                       <span class="badge codex-model-badge">6.2 Astra</span>
                       <span class="badge codex-effort-badge codex-effort-xhigh">xhigh</span>
@@ -411,9 +410,9 @@
                         </div>
                       </div>
                       <div class="codex-preset-actions">
-                        <button class="btn-sm active" @click="applyCodexPreset(preset)">应用</button>
+                        <button class="btn-sm active" @click="applyCodexPreset(preset)" :disabled="!codexModelSnapshot || codexModelConfigSaving || codexConfigSaving">应用</button>
                         <button class="btn-sm" @click="openEditCodexPreset(preset)">编辑</button>
-                        <button class="icon-btn danger" @click="deleteCodexPreset(preset.id)" title="删除">✕</button>
+                        <button class="icon-btn danger" @click="deleteCodexPreset(preset.id)" title="删除" aria-label="删除">✕</button>
                       </div>
                     </div>
                   </template>
@@ -451,23 +450,23 @@
                     </select>
                   </div>
                   <div class="codex-preset-form-footer">
-                    <button class="btn-sm" @click="codexPresetOpen=false">取消</button>
-                    <button class="btn-sm active" @click="saveCodexPreset()">保存</button>
+                    <button class="btn-sm" @click="codexPresetOpen=false" :disabled="codexPresetSaving">取消</button>
+                    <button class="btn-sm active" @click="saveCodexPreset()" :aria-busy="codexPresetSaving" :disabled="codexPresetSaving">保存</button>
                   </div>
                 </div>
               </div>
 
               <!-- Config editor -->
               <div class="cfg-editor-block">
-                <button class="cfg-editor-toggle" @click="codexConfigOpen ? (codexConfigOpen=false) : openCodexConfig()">
+                <button class="cfg-editor-toggle" @click="toggleCodexConfig()">
                   <span class="cfg-file-path">~/.codex/config.toml</span>
                   <span class="cfg-chevron" :class="codexConfigOpen ? 'open' : ''">›</span>
                 </button>
                 <div x-show="codexConfigOpen" x-transition class="cfg-editor-body">
-                  <textarea class="cfg-textarea" x-model="codexConfigContent" spellcheck="false" rows="16"></textarea>
+                  <textarea class="cfg-textarea" x-model="codexConfigContent" :disabled="codexConfigLoading || codexConfigSaving || codexModelConfigSaving" spellcheck="false" rows="16"></textarea>
                   <div class="cfg-editor-footer">
                     <span class="text-sm muted">TOML · 保存前自动备份</span>
-                    <button class="btn-sm active" @click="saveCodexConfig()" :aria-busy="codexConfigSaving">💾 保存</button>
+                    <button class="btn-sm active" @click="saveCodexConfig()" :aria-busy="codexConfigSaving" :disabled="codexConfigSaving || codexModelConfigSaving || codexConfigLoading">💾 保存</button>
                   </div>
                 </div>
               </div>
@@ -512,7 +511,7 @@
                               <span class="cup-metric" x-show="quota.available"><span class="cup-label">已用</span><strong class="cup-pct" x-text="Math.round(quota.usedPercent) + '%'"></strong></span>
                               <span class="cup-metric cup-left" x-show="quota.available"><span class="cup-label">剩余</span><strong x-text="(100 - Math.round(quota.usedPercent)) + '%'"></strong></span>
                               <!-- Alpine skips assigning zero when the native value already reads as zero. -->
-                              <progress class="antigravity-quota-meter" x-show="quota.available" value="0" :value="quota.usedPercent" max="100" :aria-label="group.name + ' ' + quota.label + ' 已用额度'"></progress>
+                              <progress class="cup-bar" x-show="quota.available" value="0" :value="quota.usedPercent" max="100" :aria-label="group.name + ' ' + quota.label + ' 已用额度'"></progress>
                               <div class="cup-reset-line" x-show="quota.resetIn">
                                 <span class="cup-reset-in">↻ <span x-text="quota.resetIn === '已重置' ? quota.resetIn : quota.resetIn + ' 后重置'"></span></span>
                                 <span class="cup-reset-at" title="重置时间（北京时间）" x-text="quota.resetAt"></span>
@@ -550,7 +549,7 @@
                              :disabled="antigravityConfigBusy" aria-label="自定义模型名称" placeholder="输入 /model 中的模型名称">
                     </div>
                     <div class="assistant-cli-status">
-                      <button class="btn-sm active" @click="saveAntigravityConfig(true)" :aria-busy="antigravityConfigBusy"
+                      <button class="btn-sm active agent-config-save" @click="saveAntigravityConfig(true)" :aria-busy="antigravityConfigBusy"
                               :disabled="antigravityConfigBusy || !antigravityConfig.valid || antigravitySettingsDirty ||
                                 antigravityModelDraft === antigravityConfig.model ||
                                 (antigravityModelChoice === '__custom__' && !antigravityModelDraft)">保存模型</button>
@@ -577,7 +576,7 @@
                     </div>
                   </div>
                   <div class="cfg-editor-block antigravity-editor">
-                    <button class="cfg-editor-toggle" @click="antigravityEditorOpen = !antigravityEditorOpen"
+                    <button class="cfg-editor-toggle" @click="toggleAntigravityEditor()"
                             :aria-expanded="antigravityEditorOpen" aria-controls="antigravity-json-editor">
                       <span class="cfg-file-path">~/.gemini/antigravity-cli/settings.json</span>
                       <span class="cfg-chevron" :class="antigravityEditorOpen ? 'open' : ''">›</span>

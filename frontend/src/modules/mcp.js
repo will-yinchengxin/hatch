@@ -21,19 +21,33 @@ export function mcpState() {
     mcpCatalog: [],
     mcpLoading: false,
     mcpCLILoading: false,
+    mcpLoadRequest: null,
     mcpProbingAll: false,
+    mcpProbeProgress: { done: 0, total: 0 },
     mcpSearch: '',
     mcpFilter: 'all',        // all | claude | codex | antigravity | drift | off | readonly
     mcpExpanded: {},         // { name: true }
     mcpBusy: {},             // { "name|locationKey|op": true }
+    mcpAddSnapshot: '',
     mcpAdd: null,            // add / edit / copy drawer state
 
     // ── MCP ───────────────────────────────────────────────────────────
     // Claude Code / Codex config files are the source of truth; the page shows
     // GetMCPInventory rows (one per server name, one entry per location) and
     // every write goes through preview → apply.
-    async loadMCP(includeCLI = false) {
-      if (!includeCLI && this.mcpLoading) return;   // hero stats + page loader may race
+    async loadMCP(includeCLI = false, { afterWrite = false } = {}) {
+      if (this.mcpLoadRequest && !afterWrite) return;
+      // A scan started before a write may still return the old inventory.
+      while (this.mcpLoadRequest) await this.mcpLoadRequest;
+      this.mcpLoadRequest = this.scanMCP(includeCLI);
+      try {
+        return await this.mcpLoadRequest;
+      } finally {
+        this.mcpLoadRequest = null;
+      }
+    },
+
+    async scanMCP(includeCLI) {
       if (includeCLI) this.mcpCLILoading = true; else this.mcpLoading = true;
       try {
         const [inv, catalog] = await Promise.all([
@@ -42,8 +56,10 @@ export function mcpState() {
         ]);
         this.mcpInventory = inv || { rows: [], projects: [], sources: [] };
         this.mcpCatalog = catalog || [];
+        return true;
       } catch (e) {
         this.showError(`读取 MCP 配置失败: ${e}`);
+        return false;
       } finally {
         this.mcpLoading = false;
         this.mcpCLILoading = false;
@@ -95,7 +111,7 @@ export function mcpState() {
         } catch (err) {
           this.showError(`切换失败: ${err}`);
         }
-        await this.loadMCP();
+        await this.loadMCP(false, { afterWrite: true });
       });
     },
 
@@ -125,6 +141,7 @@ export function mcpState() {
     },
 
     async probeAllMCP() {
+      if (this.mcpProbingAll || this.mcpLoading || this.mcpCLILoading) return;
       const targets = [];
       for (const r of this.filteredMCPRows) {
         for (const e of r.entries) {
@@ -133,12 +150,14 @@ export function mcpState() {
         }
       }
       if (!targets.length) { this.showError('没有可测试的已启用 MCP'); return; }
+      this.mcpProbeProgress = { done: 0, total: targets.length };
       this.mcpProbingAll = true;
       let ok = 0;
       try {
         for (const [r, e] of targets) {
           const res = await this.probeMCPEntry(r, e, true);
           if (res && res.status === 'ok') ok++;
+          this.mcpProbeProgress.done++;
         }
       } finally { this.mcpProbingAll = false; }
       const bad = targets.length - ok;
@@ -155,7 +174,7 @@ export function mcpState() {
         } catch (err) {
           this.showError(`删除失败: ${err}`);
         }
-        await this.loadMCP();
+        await this.loadMCP(false, { afterWrite: true });
       });
     },
 
@@ -172,7 +191,7 @@ export function mcpState() {
         } catch (err) {
           this.showError(`同步失败: ${err}`);
         }
-        await this.loadMCP();
+        await this.loadMCP(false, { afterWrite: true });
       });
     },
 
@@ -190,7 +209,7 @@ export function mcpState() {
         } catch (err) {
           this.showError(`保存失败: ${err}`);
         }
-        await this.loadMCP();
+        await this.loadMCP(false, { afterWrite: true });
       });
     },
 
@@ -198,7 +217,7 @@ export function mcpState() {
       if (!(await this.askConfirm(`丢弃旧版 Hatch 注册表中的「${d.name}」？它从未写入 Claude / Codex，丢弃后不可恢复。`, { title: '丢弃旧条目', confirmText: '丢弃' }))) return;
       try {
         await DiscardLegacyMCP(d.name);
-        await this.loadMCP();
+        await this.loadMCP(false, { afterWrite: true });
       } catch (err) { this.showError(`丢弃失败: ${err}`); }
     },
 
@@ -219,6 +238,7 @@ export function mcpState() {
         project: '', projectLocal: false, projectShared: false, projectCodex: false, projectAntigravity: false,
         plan: null, previewing: false, applying: false, reveal: {},
       };
+      this.mcpAddSnapshot = this.mcpDraftSnapshot();
     },
 
     openMCPEdit(row, e) {
@@ -227,6 +247,7 @@ export function mcpState() {
       this.mcpAdd.editKey = e.locationKey;
       this.mcpAdd.editLabel = e.label;
       this.mcpAdd.form = this.mcpFormFromDraft({ name: row.name, spec: e.spec, sourceClient: e.location.client === 'desktop' ? 'claude' : e.location.client, origin: 'edit' });
+      this.mcpAddSnapshot = this.mcpDraftSnapshot();
     },
 
     openMCPCopy(row, e) {
@@ -234,6 +255,7 @@ export function mcpState() {
       this.mcpAdd.form = this.mcpFormFromDraft({ name: row.name, spec: e.spec, sourceClient: e.location.client === 'desktop' ? 'claude' : e.location.client, origin: 'copy:' + e.locationKey });
       this.mcpAdd.targets = { 'claude:user': false, 'codex:user': false, 'antigravity:user': false };
       this.mcpAdd.copyFrom = e.label;
+      this.mcpAddSnapshot = this.mcpDraftSnapshot();
     },
 
     openMCPLegacy(d) {
@@ -242,7 +264,22 @@ export function mcpState() {
       this.mcpAdd.form.origin = 'legacy';
     },
 
-    closeMCPAdd() { this.mcpAdd = null; },
+    mcpDraftSnapshot() {
+      const a = this.mcpAdd;
+      return JSON.stringify([a.form, a.targets, a.project, a.projectLocal, a.projectShared,
+        a.projectCodex, a.projectAntigravity, a.pasteText, a.drafts]);
+    },
+
+    get mcpAddDirty() {
+      return !!this.mcpAdd && (!!this.mcpAdd.plan || this.mcpDraftSnapshot() !== this.mcpAddSnapshot);
+    },
+
+    async closeMCPAdd() {
+      if (this.mcpAdd?.applying || this.mcpAdd?.previewing) return false;
+      if (this.mcpAddDirty && !(await this.confirmDiscard('MCP 草稿'))) return false;
+      this.mcpAdd = null;
+      return true;
+    },
 
     mcpFormFromDraft(d) {
       const spec = d.spec || {};
@@ -427,6 +464,7 @@ export function mcpState() {
 
     async previewMCPApply() {
       const a = this.mcpAdd;
+      if (!a || a.applying || a.previewing) return;
       const req = this.mcpApplyRequest();
       if (!req.targets.length) { this.showError('请至少选择一个写入位置'); return; }
       a.previewing = true;
@@ -439,14 +477,14 @@ export function mcpState() {
 
     async applyMCPForm() {
       const a = this.mcpAdd;
-      if (!a?.plan?.canApply) return;
+      if (!a?.plan?.canApply || a.applying || a.previewing) return;
       const req = this.mcpApplyRequest();
       a.applying = true;
       try {
         await ApplyMCP(req);
         this.showSuccess(`「${req.name}」已写入 ${a.plan.items.map(i => i.label).join('、')}`);
-        this.closeMCPAdd();
-        await this.loadMCP();
+        this.mcpAdd = null;
+        if (!(await this.loadMCP(false, { afterWrite: true }))) return;
         // Probe right away so the user sees whether it actually starts.
         const row = (this.mcpInventory?.rows || []).find(r => r.name === req.name);
         if (row) {

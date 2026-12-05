@@ -30,6 +30,14 @@
   --pico-form-element-focus-color:      rgba(193,95,60,0.18);
   --pico-border-radius:                 6px;
 
+  /* Overlay order, from app chrome to blocking confirmation. */
+  --z-header: 100;
+  --z-popover: 300;
+  --z-toast: 500;
+  --z-search: 800;
+  --z-modal: 1000;
+  --z-confirm: 1100;
+
   --surface-0: #f6f0e8;
   --surface:   #fbf7f0;
   --surface-2: #fffdf8;
@@ -38,6 +46,7 @@
 
   --border:       #ded0c0;
   --border-light: #c9b5a1;
+  --border-hover: var(--border-light);
 
   --text:       #2b211b;
   --text-muted: #6f6258;

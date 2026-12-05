@@ -3,7 +3,7 @@
   position: fixed;
   top: 54px;
   right: 16px;
-  z-index: 9999;
+  z-index: var(--z-search);
 }
 
 .search-bar-panel {
@@ -112,3 +112,43 @@
   font-size: 12px;
   margin-top: 6px;
 }
+
+/* Shared by toolbar filters, the command palette, and Find. */
+.clearable-search {
+  position: relative;
+  flex: 1 1 12rem;
+  min-width: 0;
+  max-width: 100%;
+}
+.clearable-search > input[data-clear-search] {
+  width: 100%;
+  min-width: 0;
+  margin: 0;
+  padding-inline-end: 2rem !important;
+}
+.clearable-search > input::-webkit-search-cancel-button { display: none; }
+.clearable-search > .search-clear {
+  position: absolute;
+  inset-inline-end: 4px;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 24px;
+  height: 24px;
+  min-height: 0;
+  padding: 0;
+  border-color: transparent;
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 12px;
+}
+.clearable-search > .search-clear:hover { background: var(--surface-3); color: var(--text); }
+.wb-list-head .clearable-search { flex-basis: 0; }
+.wb-head-actions .clearable-search { flex: 0 1 180px; min-width: 120px; }
+.memo-toolbar-row .clearable-search { flex: 0 1 240px; }
+.doc-links-toolbar .clearable-search { flex: 1 1 160px; }
+.doc-links-toolbar .doc-links-search { min-width: 0; }
+.clearable-search:has(.skill-search-input) { max-width: 220px; }
+.clearable-search:has(.lb-search) { flex: 0 1 220px; }
+.clearable-search:has(.lb-search) .lb-search,
+.vpn-live-tools .clearable-search > input { width: 100%; }
+.search-bar-row .clearable-search { flex: 1 1 0; }

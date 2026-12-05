@@ -40,18 +40,6 @@
   margin: 0;
 }
 
-.antigravity-quota-meter {
-  flex: 1;
-  min-width: 24px;
-  height: 5px;
-  margin: 0;
-  --pico-progress-background-color: var(--surface-3);
-  --pico-progress-color: var(--green);
-}
-
-.usage-mid .antigravity-quota-meter { --pico-progress-color: var(--yellow); }
-.usage-high .antigravity-quota-meter { --pico-progress-color: var(--red); }
-
 .claude-status-card,
 .codex-status-card {
   background: var(--surface);
@@ -142,7 +130,8 @@
   border: 1px solid var(--border);
   border-radius: 8px;
   padding: 8px 14px;
-  min-width: 280px;
+  flex: 1 1 280px;
+  min-width: 0;
 }
 
 .codex-usage-pill.usage-unavailable {
@@ -213,6 +202,16 @@
   border-radius: 99px;
   overflow: hidden;
 }
+
+progress.cup-bar {
+  appearance: none;
+  min-width: 24px;
+  margin: 0;
+}
+progress.cup-bar::-webkit-progress-bar { background: var(--surface-3); }
+progress.cup-bar::-webkit-progress-value { background: var(--green); border-radius: inherit; }
+.usage-mid progress.cup-bar::-webkit-progress-value { background: var(--yellow); }
+.usage-high progress.cup-bar::-webkit-progress-value { background: var(--red); }
 
 .cup-fill {
   display: block;
@@ -374,7 +373,7 @@
   color: #f09090;
 }
 
-.btn-sm {
+button.btn-sm {
   font-size: 12px;
   padding: 3px 10px;
   border-radius: var(--radius);
@@ -479,21 +478,21 @@
 
 .ai-usage-row {
   display: grid;
-  grid-template-columns: 1fr 1fr;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 0 20px;
   align-items: stretch; /* equal height cards */
 }
 .ai-usage-card {
-  /* inherits settings-section */
+  min-width: 0;
   display: flex;
   flex-direction: column;
 }
 
+@media (max-width: 1060px) {
+  .ai-usage-row { grid-template-columns: minmax(0, 1fr); }
+}
 @media (max-width: 820px) {
-  .ai-top-row,
-  .ai-usage-row {
-    grid-template-columns: 1fr;
-  }
+  .ai-top-row { grid-template-columns: minmax(0, 1fr); }
 }
 
 /* Trace header clickable */

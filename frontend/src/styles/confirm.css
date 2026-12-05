@@ -1,24 +1,32 @@
 /* ── Confirm dialog (askConfirm) ── */
 .confirm-backdrop {
-  z-index: 1100;
+  z-index: var(--z-confirm);
 }
 .confirm-modal {
   max-width: 420px;
   overflow: hidden;
 }
+.confirm-modal .modal-head {
+  flex-shrink: 0;
+}
 .confirm-modal-body {
   display: flex;
   flex-direction: column;
+  min-height: 0;
   gap: 16px;
   padding: 18px;
 }
 .confirm-modal-message {
   margin: 0;
   line-height: 1.6;
+  overflow-y: auto;
+  min-height: 0;
+  max-height: 55vh;
   white-space: pre-line;
   word-break: break-word;
 }
 .confirm-modal-actions {
+  flex-shrink: 0;
   display: flex;
   justify-content: flex-end;
   gap: 10px;

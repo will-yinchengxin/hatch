@@ -3,12 +3,15 @@
   ══════════════════════════════════════════════════════════════════ -->
   <main x-show="tab==='host'" class="host-page"
     @visibilitychange.document="hostSamplingChanged()">
-    <section class="page-hero ai-hero host-hero">
+    <section class="page-hero ai-hero host-hero" :class="{ 'host-hero-compact': hostSubTab !== 'overview' }">
       <div class="host-hero-header">
         <div>
-          <p class="eyebrow">Your Mac · 实时监控</p>
-          <h1>主机状况</h1>
-          <p class="page-subtitle">处理器、内存、磁盘、温度与网络的实时采样，以及磁盘 / 网络测速。</p>
+          <p class="eyebrow" x-show="hostSubTab === 'overview'">Your Mac · 实时监控</p>
+          <h1>
+            <span x-show="hostSubTab !== 'overview'">主机</span>
+            <span x-text="hostSubTab === 'overview' ? '主机状况' : hostTabs.find(item => item.id === hostSubTab)?.label"></span>
+          </h1>
+          <p class="page-subtitle" x-show="hostSubTab === 'overview'">处理器、内存、磁盘、温度与网络的实时采样，以及磁盘 / 网络测速。</p>
         </div>
         <div class="host-hero-controls">
           <div class="host-control-group">
@@ -27,6 +30,8 @@
             </select>
             <button type="button" class="btn-sm" @click="hostPaused = !hostPaused; hostSamplingChanged()"
               x-text="hostPaused ? '继续采样' : '暂停采样'"></button>
+            <button type="button" class="btn-sm" @click="refreshHostPage()" :disabled="hostLoading"
+              aria-label="刷新主机状态" title="刷新主机状态">↻</button>
           </div>
           <div class="host-control-group">
             <select class="host-compact-select" aria-label="防休眠时长" x-model.number="hostCaffeinateDuration"
@@ -48,11 +53,11 @@
           </div>
         </div>
       </div>
-      <div class="host-stat-grid">
+      <div class="host-stat-grid" x-show="hostSubTab === 'overview'">
         <div class="host-card" :class="{ 'is-warn': hostSnapshot?.cpuPercent != null && hostSnapshot.cpuPercent >= 80 }">
           <span class="host-label">处理器使用率</span>
           <strong x-text="hostSnapshot?.cpuPercent == null ? '—' : hostSnapshot.cpuPercent.toFixed(1) + '%'"></strong>
-          <svg class="host-sparkline" viewBox="0 0 120 28" preserveAspectRatio="none" role="img" aria-label="CPU 使用率趋势" x-show="hostTrend('cpu')">
+          <svg class="host-sparkline" viewBox="0 0 120 28" preserveAspectRatio="none" role="img" aria-label="CPU 使用率趋势" :aria-hidden="!hostTrend('cpu')">
             <path :d="hostTrend('cpu')"></path>
           </svg>
           <small>系统采样 · CPU</small>
@@ -61,7 +66,7 @@
         <div class="host-card" :class="{ 'is-warn': hostSnapshot?.memoryTotal > 0 && hostSnapshot.memoryUsed / hostSnapshot.memoryTotal >= 0.85 }">
           <span class="host-label">活跃 / 固定 / 压缩内存</span>
           <strong x-text="hostBytes(hostSnapshot?.memoryUsed)"></strong>
-          <svg class="host-sparkline" viewBox="0 0 120 28" preserveAspectRatio="none" role="img" aria-label="内存使用量趋势" x-show="hostTrend('memory')">
+          <svg class="host-sparkline" viewBox="0 0 120 28" preserveAspectRatio="none" role="img" aria-label="内存使用量趋势" :aria-hidden="!hostTrend('memory')">
             <path :d="hostTrend('memory')"></path>
           </svg>
           <small x-text="'物理内存 ' + hostBytes(hostSnapshot?.memoryTotal)"></small>
@@ -70,7 +75,7 @@
         <div class="host-card" :class="{ 'is-warn': hostSnapshot?.diskTotal > 0 && hostSnapshot.diskAvailable / hostSnapshot.diskTotal <= 0.1 }">
           <span class="host-label">磁盘可用空间</span>
           <strong x-text="hostBytes(hostSnapshot?.diskAvailable)"></strong>
-          <svg class="host-sparkline" viewBox="0 0 120 28" preserveAspectRatio="none" role="img" aria-label="磁盘可用比例趋势" x-show="hostTrend('disk')">
+          <svg class="host-sparkline" viewBox="0 0 120 28" preserveAspectRatio="none" role="img" aria-label="磁盘可用比例趋势" :aria-hidden="!hostTrend('disk')">
             <path :d="hostTrend('disk')"></path>
           </svg>
           <small x-text="'APFS 容器总量 ' + hostBytes(hostSnapshot?.diskTotal)"></small>
@@ -79,10 +84,10 @@
         <div class="host-card" :class="{ 'is-warn': hostSnapshot?.cpuTemperature != null && hostSnapshot.cpuTemperature >= 85 }">
           <span class="host-label">CPU 温度</span>
           <strong x-text="hostSnapshot?.cpuTemperature == null ? '—' : hostSnapshot.cpuTemperature.toFixed(1) + ' °C'"></strong>
-          <svg class="host-sparkline" viewBox="0 0 120 28" preserveAspectRatio="none" role="img" aria-label="CPU 温度趋势" x-show="hostTrend('temperature')">
+          <svg class="host-sparkline" viewBox="0 0 120 28" preserveAspectRatio="none" role="img" aria-label="CPU 温度趋势" :aria-hidden="!hostTrend('temperature')">
             <path :d="hostTrend('temperature')"></path>
           </svg>
-          <small x-text="hostSnapshot?.fanSpeeds?.length ? '风扇 ' + hostSnapshot.fanSpeeds.map(speed => speed + ' RPM').join(' / ') : '风扇读数不可用或设备无风扇'"></small>
+          <small role="status" x-text="!hostSnapshot ? (hostError ? '暂无法读取传感器' : '正在读取传感器…') : hostSnapshot.fanSpeeds?.length ? '风扇 ' + hostSnapshot.fanSpeeds.map(speed => speed + ' RPM').join(' / ') : '风扇读数不可用或设备无风扇'"></small>
           <small class="host-card-warning" x-show="hostSnapshot?.cpuTemperature != null && hostSnapshot.cpuTemperature >= 85">温度较高（≥ 85 °C）</small>
         </div>
       </div>
@@ -91,7 +96,7 @@
     <p class="host-warning" x-show="hostError" x-text="hostError"></p>
 
     <div class="ai-layout host-layout">
-      <aside class="ai-sidenav" aria-label="主机页面">
+      <nav class="ai-sidenav" aria-label="主机页面">
         <template x-for="item in hostTabs" :key="item.id">
           <button class="ai-sidenav-item" :class="{ active: hostSubTab === item.id }"
             :aria-current="hostSubTab === item.id ? 'page' : null" @click="hostGo(item.id)">
@@ -99,7 +104,7 @@
             <span x-text="item.label"></span>
           </button>
         </template>
-      </aside>
+      </nav>
 
       <div class="ai-content">
         <!-- @include host-overview.html -->
@@ -113,7 +118,7 @@
             <progress :value="hostSnapshot?.diskTotal ? hostSnapshot.diskTotal - hostSnapshot.diskAvailable : 0" :max="hostSnapshot?.diskTotal || 1"></progress>
             <p class="host-muted">可用 <b x-text="hostBytes(hostSnapshot?.diskAvailable)"></b> / 总计 <b x-text="hostBytes(hostSnapshot?.diskTotal)"></b>。空间可能包含可清除数据及系统保留空间。</p>
             <div class="host-actions">
-              <button class="btn-sm" @click="hostDiskTest()" :disabled="hostDiskBusy" x-text="hostDiskBusy ? '正在测速…' : (hostDiskResult ? '重新测磁盘速度' : '测磁盘速度')"></button>
+              <button class="btn-sm active" @click="hostDiskTest()" :disabled="hostDiskBusy" x-text="hostDiskBusy ? '正在测速…' : (hostDiskResult ? '重新测磁盘速度' : '测磁盘速度')"></button>
               <span>手动写入并同步 64 MiB 临时文件，测速结束后自动删除。顺序读取可能命中系统缓存。</span>
             </div>
             <div class="host-result" x-show="hostDiskResult">
@@ -122,7 +127,7 @@
             </div>
             <p class="host-muted" x-show="hostDiskAt" x-text="'上次测速 ' + new Date(hostDiskAt).toLocaleString()"></p>
             <div class="host-actions">
-              <button class="btn-sm" @click="hostAnalyzeStorage()" :disabled="hostStorageBusy || hostCleanupBusy"
+              <button class="btn-sm active" @click="hostAnalyzeStorage()" :disabled="hostStorageBusy || hostCleanupBusy"
                       :aria-busy="hostStorageBusy" x-text="hostStorageBusy ? '正在分析…' : (hostStorage ? '重新分析' : '分析 Mac 目录')"></button>
               <button class="btn-sm" x-show="hostStorageBusy" :disabled="hostStorageCanceling"
                 @click="hostCancelStorage()" x-text="hostStorageCanceling ? '正在取消…' : '取消扫描'"></button>
@@ -162,7 +167,7 @@
                           <div class="host-row-actions">
                             <button class="btn-sm" @click="hostRevealPath(entry.path)">Finder</button>
                             <button class="btn-sm" @click="copyToClipboard(entry.path, '路径')">复制路径</button>
-                            <button class="btn-sm host-storage-trash" x-show="entry.cleanupId" :disabled="hostStorageBusy || hostCleanupBusy"
+                            <button class="btn-sm danger-text" x-show="entry.cleanupId" :disabled="hostStorageBusy || hostCleanupBusy"
                                     :aria-label="'移到废纸篓：' + entry.path" @click="hostCleanStorage([entry.cleanupId])">移到废纸篓</button>
                           </div>
                         </div>
@@ -198,14 +203,14 @@
                       </div>
                       <div class="host-cleanup-footer">
                         <small aria-live="polite" x-text="'已选 ' + hostStorageSelection.length + ' 项 · 约 ' + hostBytes(hostSelectedStorageBytes)"></small>
-                        <button class="btn-sm active" :disabled="hostStorageBusy || hostCleanupBusy || !hostStorageSelection.length"
+                        <button class="btn-sm danger-text" :disabled="hostStorageBusy || hostCleanupBusy || !hostStorageSelection.length"
                                 @click="hostCleanStorage()">清理所选</button>
                       </div>
                     </div>
                   </template>
                   <p class="host-muted" role="status" x-show="hostCleanupApplying">正在复核并移动所选项目…</p>
                   <template x-if="hostCleanupResults.length">
-                    <details class="host-cleanup-results">
+                    <details class="host-cleanup-results" :open="hostCleanupResults.some(item => item.status === 'skipped' || item.status === 'review')">
                       <summary>上次清理结果 <small role="status"
                         x-text="'已移动 ' + hostCleanupResults.filter(item => item.status === 'moved').length + ' 项 · 已跳过 ' + hostCleanupResults.filter(item => item.status === 'skipped').length + ' 项 · 待检查 ' + hostCleanupResults.filter(item => item.status === 'review').length + ' 项'"></small></summary>
                       <template x-for="item in hostCleanupResults" :key="item.id">
@@ -256,7 +261,7 @@
             <div class="host-display-list" x-show="hostHardware?.displays?.length">
               <h4>显示器</h4>
               <template x-for="(display, index) in hostHardware?.displays || []" :key="index">
-                <div class="host-network-row">
+                <div class="host-display-row">
                   <strong x-text="display.name || '显示器 ' + (index + 1)"></strong>
                   <span x-text="display.resolution || '—'"></span>
                 </div>

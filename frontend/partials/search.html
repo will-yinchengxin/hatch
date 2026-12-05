@@ -1,42 +1,46 @@
   <!-- ══════════════════════════════════════════════════════════════════
        GLOBAL SEARCH / REPLACE OVERLAY  (Cmd+F / Cmd+R)
   ══════════════════════════════════════════════════════════════════ -->
-  <div class="search-bar-overlay" x-show="searchOpen" x-transition.opacity.duration.100ms
-    @keydown.escape.window="if(searchOpen) closeSearchBar()">
+  <div class="search-bar-overlay" x-show="searchOpen" x-transition.opacity.duration.100ms>
     <div class="search-bar-panel">
       <div class="search-bar-row">
-        <input
-          id="search-bar-input"
-          type="text"
-          class="search-bar-input"
-          x-model="searchQuery"
-          @input="updateSearchMatches()"
-          @keydown.enter="searchNext()"
-          @keydown.shift.enter.prevent="searchPrev()"
-          placeholder="搜索…"
-        />
+        <div class="clearable-search">
+          <input data-clear-search="overlay"
+            id="search-bar-input"
+            type="text"
+            class="search-bar-input"
+            aria-label="搜索文本"
+            :value="searchQuery"
+            @input="searchQuery = $event.target.value; updateSearchMatches()"
+            @keydown.enter="if (!$event.isComposing) { $event.preventDefault(); $event.stopPropagation(); if ($event.shiftKey) searchPrev(); else searchNext() }"
+            placeholder="搜索…"
+          />
+          <button type="button" class="search-clear icon-btn" x-show="searchQuery"
+            @click="clearSearchInput($el.previousElementSibling, true)" aria-label="清除搜索" title="清除搜索">✕</button>
+        </div>
         <span class="search-bar-count" x-show="searchQuery"
-          x-text="searchMatches.length ? (searchCurrentIdx+1)+'/'+searchMatches.length : '无匹配'"
+          x-text="searchMatches.length ? (searchCurrentIdx < 0 ? searchMatches.length + ' 处' : (searchCurrentIdx + 1) + '/' + searchMatches.length) : '无匹配'"
           :class="!searchMatches.length && searchQuery ? 'search-no-match' : ''"></span>
-        <button class="search-bar-btn" @click="searchPrev()" title="上一个 (Shift+Enter)" :disabled="!searchMatches.length">↑</button>
-        <button class="search-bar-btn" @click="searchNext()" title="下一个 (Enter)" :disabled="!searchMatches.length">↓</button>
-        <button class="search-bar-btn search-bar-mode" @click="searchReplaceMode=!searchReplaceMode"
-          :class="searchReplaceMode ? 'active' : ''" title="切换替换模式 (Cmd+R)">↔</button>
-        <button class="search-bar-close" @click="closeSearchBar()">✕</button>
+        <button class="search-bar-btn" @click="searchPrev()" title="上一个 (Shift+Enter)" :disabled="!searchMatches.length" aria-label="上一个 (Shift+Enter)">↑</button>
+        <button class="search-bar-btn" @click="searchNext()" title="下一个 (Enter)" :disabled="!searchMatches.length" aria-label="下一个 (Enter)">↓</button>
+        <button class="search-bar-btn search-bar-mode" @click="searchReplaceMode=!searchReplaceMode" :disabled="!searchCanReplace"
+          :class="searchReplaceMode ? 'active' : ''" title="切换替换模式 (Cmd+R)" aria-label="切换替换模式 (Cmd+R)">↔</button>
+        <button class="search-bar-close" @click="closeSearchBar()" aria-label="关闭搜索" title="关闭搜索">✕</button>
       </div>
-      <div class="search-bar-replace-row" x-show="searchReplaceMode" x-transition>
+      <div class="search-bar-replace-row" x-show="searchReplaceMode && searchCanReplace" x-transition>
         <input
           type="text"
           class="search-bar-input"
           x-model="searchReplaceText"
+          aria-label="替换为"
           placeholder="替换为…"
-          @keydown.enter="searchReplaceOne()"
+          @keydown.enter.stop="if (!$event.isComposing) searchReplaceOne()"
         />
-        <button class="search-bar-btn" @click="searchReplaceOne()" :disabled="!searchMatches.length">替换</button>
-        <button class="search-bar-btn" @click="searchReplaceAll()" :disabled="!searchMatches.length">全部</button>
+        <button class="search-bar-btn" @click="searchReplaceOne()" :disabled="!searchCanReplace || searchCurrentIdx < 0">替换</button>
+        <button class="search-bar-btn" @click="searchReplaceAll()" :disabled="!searchCanReplace || !searchMatches.length">全部</button>
       </div>
       <div class="search-bar-hint muted" x-show="!searchActiveEl && searchOpen">
-        <span>请先点击一个文本编辑区域，再使用 Cmd+F</span>
+        <span>点击要查找的文本框，再按 ⌘F 搜索。</span>
       </div>
     </div>
   </div>

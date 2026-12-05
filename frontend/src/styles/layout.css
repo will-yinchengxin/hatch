@@ -15,7 +15,7 @@
   box-shadow: 0 1px 0 rgba(193,95,60,0.12), var(--shadow-sm);
   position: sticky;
   top: 0;
-  z-index: 100;
+  z-index: var(--z-header);
 }
 
 .header-brand {
@@ -94,7 +94,11 @@
 }
 
 /* ── Buttons ──────────────────────────────────────────────────────────── */
-button {
+/* Match Pico's type selectors so explicit button types get the same reset. */
+button,
+button[type="button"],
+button[type="submit"],
+button[type="reset"] {
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -113,15 +117,24 @@ button {
   line-height: 1.2;
   vertical-align: middle;
 }
-button:hover:not(:disabled) {
+button:hover:not(:disabled),
+button[type="button"]:hover:not(:disabled),
+button[type="submit"]:hover:not(:disabled),
+button[type="reset"]:hover:not(:disabled) {
   background: var(--surface-3);
   border-color: var(--border-light);
   color: var(--text);
 }
-button:active:not(:disabled) {
+button:active:not(:disabled),
+button[type="button"]:active:not(:disabled),
+button[type="submit"]:active:not(:disabled),
+button[type="reset"]:active:not(:disabled) {
   transform: translateY(1px);
 }
-button:disabled { opacity: 0.4; cursor: not-allowed; }
+button:disabled,
+button[type="button"]:disabled,
+button[type="submit"]:disabled,
+button[type="reset"]:disabled { opacity: 0.4; cursor: not-allowed; }
 button.secondary { color: var(--text-muted); }
 button.active { background: var(--primary); border-color: var(--primary); color: #fffaf4; }
 
@@ -181,80 +194,56 @@ button.active { background: var(--primary); border-color: var(--primary); color:
   border-color: rgba(251,191,36,0.4);
 }
 
-/* ── Error banner ─────────────────────────────────────────────────────── */
-/* ── Error toast ──────────────────────────────────────────────────────── */
-.error-toast {
+/* ── Toast notifications ───────────────────────────────────────────── */
+.toast-stack {
   position: fixed;
-  bottom: 24px;
-  right: 24px;
-  z-index: 500;
+  top: 64px;
+  right: 20px;
+  z-index: var(--z-toast);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-width: min(420px, calc(100vw - 40px));
+  max-height: calc(65vh - 64px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.app-toast {
+  flex-shrink: 0;
   display: flex;
   align-items: flex-start;
   gap: 10px;
-  padding: 12px 14px 12px 16px;
-  background: #fdf0ed;
-  border: 1px solid #e8b4ad;
-  border-left: 4px solid var(--red);
+  padding: 10px 12px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-inline-start: 4px solid var(--toast-accent);
   border-radius: var(--radius);
-  box-shadow: 0 4px 24px rgba(43,33,27,0.18);
-  color: var(--red);
+  box-shadow: var(--shadow-card);
   font-size: 13px;
-  max-width: min(420px, calc(100vw - 40px));
-  word-break: break-word;
-}
-.error-toast-msg {
-  flex: 1;
-  line-height: 1.45;
-}
-.error-toast .icon-btn {
-  flex-shrink: 0;
-  margin-top: -1px;
 }
 
-.success-toast {
-  position: fixed;
-  bottom: 24px;
-  right: 24px;
-  z-index: 501;
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 11px 14px 11px 14px;
-  background: #eef6f0;
-  border: 1px solid #a8d4b5;
-  border-left: 4px solid var(--green);
-  border-radius: var(--radius);
-  box-shadow: 0 4px 24px rgba(43,33,27,0.14);
-  color: #2d5c3a;
-  font-size: 13px;
-  max-width: min(380px, calc(100vw - 40px));
-  word-break: break-word;
-  /* stack above error toast if both appear */
-  transform: translateY(0);
-}
-/* when both toasts are visible, success stacks above error */
-.error-toast { bottom: 24px; }
-.success-toast { bottom: 24px; transition: bottom 0.15s; }
+.app-toast-error { --toast-accent: var(--red); }
+.app-toast-success { --toast-accent: var(--green); }
 
-.success-toast-icon {
-  flex-shrink: 0;
-  font-size: 14px;
+.app-toast-icon {
   font-weight: 700;
-  color: var(--green);
+  color: var(--toast-accent);
 }
 
-.success-toast-msg {
+.app-toast-message {
   flex: 1;
+  min-width: 0;
+  max-height: 35vh;
+  overflow-y: auto;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
   line-height: 1.45;
+  -webkit-user-select: text;
+  user-select: text;
 }
 
-.success-toast .icon-btn {
-  flex-shrink: 0;
-  margin-top: -1px;
-  color: #2d5c3a;
-  opacity: 0.6;
-}
-.success-toast .icon-btn:hover { opacity: 1; }
+.app-toast .icon-btn { flex-shrink: 0; }
 
 /* ── Main content ─────────────────────────────────────────────────────── */
 main {
@@ -364,3 +353,21 @@ progress {
 }
 .empty-state p { font-size: 15px; margin-bottom: 16px; }
 .empty-state button { margin-top: 4px; }
+
+:is(.app-header, .ai-sidenav, .wb-tabs, .wb-seg, button, .hero-stat-card, .vpn-dash-card,
+    .host-card, .ai-dash-card, .hook-template-card, .wb-item, .wb-history-row, .memo-row,
+    .vocab-row, .provider-row, .ai-trace-row, .wb-palette-item) {
+  -webkit-user-select: none;
+  user-select: none;
+}
+:is(input, textarea, pre, code, .app-toast-text, .app-toast-message, .wb-console, .data-dir-path,
+    .doc-link-path, .host-storage-path, .cfg-file-path, .wb-item-sub, .memo-row-title, .memo-row-body,
+    .vocab-row-word, .vocab-row-meaning, .memo-quick-title, .wb-path) {
+  -webkit-user-select: text;
+  user-select: text;
+}
+:is(.ai-dash-card, .hook-template-card, .wb-history-row, .memo-row, .vocab-row,
+    .provider-info, .ai-trace-row):focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: -2px;
+}

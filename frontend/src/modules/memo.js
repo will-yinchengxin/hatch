@@ -26,13 +26,16 @@ export function memoState() {
     memoSubTab: 'today',      // today | upcoming | done | words | review | storage
     memoDashboard: { today: 0, overdue: 0, reminders: 0, reviewDue: 0, totalMemos: 0, totalVocab: 0 },
     memos: [],
+    memoLoadCount: 0,
     memoSearch: '',
     memoQuick: '',            // quick-add text, parsed by parseQuickTodo
     memoDraft: null,          // editable copy of the selected todo; fields auto-save
     memoDraftSaving: false,
+    memoDraftError: '',
     memoAttachmentForm: { path: '' },
     memoSettings: { filesDir: '', retainDays: 90, autoCleanup: true },
     memoSettingsSaving: false,
+    memoSettingsSnapshot: '',
     memoPreviewCache: {},
     vocabEntries: [],
     vocabSearch: '',
@@ -44,6 +47,7 @@ export function memoState() {
     vocabLookupBusy: false,
     vocabAIBusy: false,
     vocabSaving: false,
+    reviewBusy: false,
     review: { queue: [], index: 0, revealed: false, tally: { hard: 0, known: 0, mastered: 0 } },
 
     // ── Memo: todos ────────────────────────────────────────────────────
@@ -156,22 +160,30 @@ export function memoState() {
     },
 
     // ── Memo module ────────────────────────────────────────────────────────
-    async loadMemoModule() {
+    get memoSettingsDirty() {
+      return !!this.memoSettingsSnapshot && JSON.stringify(this.memoSettings) !== this.memoSettingsSnapshot;
+    },
+
+    async loadMemoModule({ includeSettings = true } = {}) {
+      this.memoLoadCount++;
       try {
         const [dash, memos, vocab, settings] = await Promise.all([
           GetMemoDashboard(),
           ListMemos(),
           ListVocabEntries(),
-          GetMemoSettings(),
+          includeSettings ? GetMemoSettings() : null,
         ]);
         this.memoDashboard = dash || this.memoDashboard;
         this.memos = memos || [];
         this.vocabEntries = vocab || [];
-        this.memoSettings = settings || this.memoSettings;
+        if (settings && !this.memoSettingsDirty) {
+          this.memoSettings = settings;
+          this.memoSettingsSnapshot = JSON.stringify(settings);
+        }
         this.loadMemoImagePreviews();
       } catch (e) {
         this.showError(`加载备忘录失败: ${e}`);
-      }
+      } finally { this.memoLoadCount--; }
     },
 
     todayDate() {
@@ -203,13 +215,27 @@ export function memoState() {
     },
 
     // ── Memo: navigation + labels ─────────────────────────────────────
-    memoGo(sub) {
+    async memoCanLeave() {
+      if (this.vocabSaving || this.memoSettingsSaving) return false;
+      const settingsDirty = this.memoSettingsDirty;
+      const vocabDirty = this.vocabDraftDirty;
+      if ((settingsDirty || vocabDirty) &&
+          !(await this.confirmDiscard(settingsDirty ? '备忘录存储设置' : '单词草稿'))) return false;
+      if (vocabDirty) this.vocabDraft = null;
+      if (settingsDirty) this.memoSettings = JSON.parse(this.memoSettingsSnapshot);
+      return true;
+    },
+
+    async memoGo(sub, { checked = false } = {}) {
+      if (!checked && !(await this.canLeaveCurrentView({ targetTab: 'memo', targetSub: sub }))) return false;
+      if (sub !== this.memoSubTab) this.scrollPageTop();
       this.memoSubTab = sub;
       this.memoSearch = '';
       if (!['today', 'upcoming', 'done'].includes(sub)) this.memoDraft = null;
       if (sub !== 'words') this.vocabDraft = null;
       this.loadMemoModule();
-      if (sub === 'today' || sub === 'upcoming') this.$nextTick(() => this.$refs.memoQuickInput?.focus());
+      if (sub === 'today' || sub === 'upcoming') this.$nextTick(() => this.$refs.memoQuickInput?.focus({ preventScroll: true }));
+      return true;
     },
 
     // Undone first by priority (high → low), then reminder time, then newest.
@@ -264,7 +290,7 @@ export function memoState() {
     // HH:MM, (上午|下午|晚上)H点(半|M分), #tag, !高/!低/!!.
     parseQuickTodo(text, now = new Date()) {
       let rest = ` ${String(text || '')} `;
-      const out = { title: '', date: this.ymd(now), time: '', tags: [], priority: 'normal' };
+      const out = { title: '', date: '', time: '', tags: [], priority: 'normal' };
       const take = (re, fn) => { rest = rest.replace(re, (...m) => { fn(...m); return ' '; }); };
       const base = new Date(now); base.setHours(0, 0, 0, 0);
       const setDays = n => { const d = new Date(base); d.setDate(d.getDate() + n); out.date = this.ymd(d); };
@@ -300,6 +326,7 @@ export function memoState() {
         hadPart = !!(part || impliedPart);
         out.time = this.quickTime(part || impliedPart, +h, half === '半' ? 30 : (+m || 0));
       });
+      if (!out.date) setDays(this.memoSubTab === 'upcoming' ? 1 : 0);
       // A bare "8点" typed for today after 8:00 means the evening, not a time already past.
       if (out.time && !hadPart && out.date === this.ymd(now)) {
         const [h, m] = out.time.split(':').map(Number);
@@ -336,6 +363,7 @@ export function memoState() {
 
     // ── Memo: detail panel (auto-save) ────────────────────────────────
     selectMemo(item) {
+      this.memoDraftError = '';
       this.memoDraft = {
         ...item,
         tagsRaw: this.tagsRaw(item.tags),
@@ -346,6 +374,7 @@ export function memoState() {
       };
       this.memoAttachmentForm = { path: '' };
       if ((item.attachments || []).some(a => a.kind === 'image')) this.loadMemoImagePreviews();
+      this.scrollStackedDetail?.('.memo-todo-detail');
     },
 
     closeMemoDetail() {
@@ -361,7 +390,12 @@ export function memoState() {
     async saveMemoDraft() {
       const d = this.memoDraft;
       if (!d) return;
-      if (!d.title.trim()) { this.showError('标题不能为空'); return; }
+      this.memoDraftError = '';
+      if (!d.title.trim()) {
+        d.title = this.memos.find(item => item.id === d.id)?.title || '';
+        this.memoDraftError = '标题不能为空，已恢复保存的标题。';
+        return;
+      }
       this.memoDraftSaving = true;
       try {
         const { tagsRaw, reminderLocal, ...rest } = d;
@@ -473,20 +507,29 @@ export function memoState() {
     },
 
     async selectVocab(v) {
-      if (this.vocabDraftDirty && this.vocabDraft?.id !== v.id &&
-          !(await this.askConfirm('当前单词有未保存的修改，切换后会丢失。', { title: '放弃修改？', confirmText: '放弃修改' }))) return;
+      if (this.vocabDraft?.id === v.id) {
+        this.scrollStackedDetail?.('.vocab-detail');
+        return true;
+      }
+      if (!(await this.closeVocabDetail())) return false;
       this.vocabDraft = this.vocabToDraft(v);
       this.vocabDraftSnapshot = JSON.stringify(this.vocabDraft);
+      this.scrollStackedDetail?.('.vocab-detail');
+      return true;
     },
 
-    closeVocabDetail() {
+    async closeVocabDetail() {
+      if (this.vocabSaving) return false;
+      if (this.vocabDraftDirty && !(await this.confirmDiscard('单词草稿'))) return false;
       this.vocabDraft = null;
+      return true;
     },
 
     // Quick capture: existing word → open it; new word → draft + dictionary + AI.
     async startVocabCapture() {
       const word = this.vocabQuick.trim();
-      if (!word) return;
+      if (!word || this.vocabLookupBusy || this.vocabAIBusy) return;
+      if (!(await this.closeVocabDetail()) || this.vocabLookupBusy || this.vocabAIBusy) return;
       const existing = this.vocabEntries.find(v => (v.word || '').toLowerCase() === word.toLowerCase());
       if (existing) {
         this.vocabQuick = '';
@@ -497,16 +540,18 @@ export function memoState() {
         return;
       }
       this.vocabDraft = this.vocabToDraft({ id: '', word });
+      const draft = this.vocabDraft;
       this.vocabDraftSnapshot = '';
       this.vocabQuick = '';
+      this.scrollStackedDetail?.('.vocab-detail');
       await this.lookupVocab(true);
-      if (this.aiReady && !this.vocabDraft.chinese) await this.suggestVocab(true);
+      if (this.aiReady && this.vocabDraft === draft && !draft.chinese) await this.suggestVocab(true);
     },
 
     async lookupVocab(quiet = false) {
       const d = this.vocabDraft;
       const word = (d?.word || '').trim();
-      if (!word) return;
+      if (!word || this.vocabLookupBusy || this.vocabAIBusy) return;
       this.vocabLookupBusy = true;
       try {
         const r = await LookupVocabWord(word);
@@ -526,7 +571,7 @@ export function memoState() {
 
     async suggestVocab(quiet = false) {
       const d = this.vocabDraft;
-      if (!d?.word.trim() || !this.aiReady) return;
+      if (!d?.word.trim() || !this.aiReady || this.vocabLookupBusy || this.vocabAIBusy) return;
       this.vocabAIBusy = true;
       try {
         const r = await SuggestVocabEntry(this.vocabDraftPayload(d));
@@ -555,6 +600,7 @@ export function memoState() {
     },
 
     async saveVocabDraft() {
+      if (this.vocabSaving || this.vocabLookupBusy || this.vocabAIBusy) return;
       const d = this.vocabDraft;
       if (!d?.word.trim()) return;
       this.vocabSaving = true;
@@ -613,12 +659,23 @@ export function memoState() {
 
     // ── Memo: flashcard review (mirrors memo.ApplyReview intervals) ───
     startReview(n) {
+      if (this.reviewBusy) return;
       const queue = [...this.reviewDueEntries]
         .sort((a, b) => (a.nextReviewAt || 0) - (b.nextReviewAt || 0) || (a.createdAt || 0) - (b.createdAt || 0))
         .slice(0, n)
         .map(v => v.id);
       this.review = { queue, index: 0, revealed: false, tally: { hard: 0, known: 0, mastered: 0 } };
-      if (queue.length) this.$nextTick(() => this.playVocabAudio(this.reviewCard));
+      this.playReviewCard();
+    },
+
+    exitReview() {
+      this.review = { queue: [], index: 0, revealed: false, tally: { hard: 0, known: 0, mastered: 0 } };
+    },
+
+    playReviewCard() {
+      this.$nextTick(() => {
+        if (this.tab === 'memo' && this.memoSubTab === 'review' && this.reviewCard) this.playVocabAudio(this.reviewCard);
+      });
     },
 
     reviewIntervalLabel(v, result) {
@@ -629,24 +686,32 @@ export function memoState() {
 
     async gradeReview(result) {
       const card = this.reviewCard;
-      if (!card || !this.review.revealed) return;
+      const review = this.review;
+      if (!card || !review.revealed || this.reviewBusy) return;
+      this.reviewBusy = true;
       try {
         const saved = await ReviewVocabEntry(card.id, result);
         const i = this.vocabEntries.findIndex(v => v.id === saved.id);
         if (i >= 0) this.vocabEntries.splice(i, 1, saved);
-        this.review.tally[result]++;
-        this.review.index++;
-        this.review.revealed = false;
-        if (this.reviewCard) this.$nextTick(() => this.playVocabAudio(this.reviewCard));
+        if (this.review !== review) return;
+        review.tally[result]++;
+        review.index++;
+        review.revealed = false;
+        this.playReviewCard();
       } catch (e) {
         this.showError(`保存复习结果失败: ${e}`);
+      } finally {
+        this.reviewBusy = false;
       }
     },
 
     reviewKey(e) {
-      if (this.tab !== 'memo' || this.memoSubTab !== 'review' || !this.reviewCard || this.palette.open) return;
+      if (e.metaKey || e.ctrlKey || e.altKey || e.isComposing || e.repeat) return;
+      if (this.tab !== 'memo' || this.memoSubTab !== 'review' || !this.reviewCard || this.reviewBusy) return;
+      if (this.confirmDialog.open || this.palette.open || this.newScript.open || this.topModal || this.searchOpen || this.quickAIOpen) return;
       if (/^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement?.tagName)) return;
       if (e.key === ' ' || e.key === 'Enter') {
+        if (document.activeElement?.closest('button, a, [role="button"]')) return;
         e.preventDefault();
         if (!this.review.revealed) this.review.revealed = true;
       } else if (this.review.revealed && ['1', '2', '3'].includes(e.key)) {
@@ -656,9 +721,12 @@ export function memoState() {
     },
 
     async saveMemoSettingsForm() {
+      if (this.memoSettingsSaving || !this.memoSettingsDirty) return;
       this.memoSettingsSaving = true;
       try {
-        await SaveMemoSettings(this.memoSettings.filesDir, this.memoSettings.retainDays | 0, !!this.memoSettings.autoCleanup);
+        const settings = { ...this.memoSettings };
+        await SaveMemoSettings(settings.filesDir, settings.retainDays | 0, !!settings.autoCleanup);
+        this.memoSettingsSnapshot = JSON.stringify(settings);
         await this.loadMemoModule();
         this.showSuccess('备忘录存储设置已保存');
       } catch (e) {
@@ -669,6 +737,7 @@ export function memoState() {
     },
 
     async cleanupMemoFilesNow() {
+      if (!(await this.askConfirm('要删除已超过保留期限的备忘录附件吗？', { title: '清理过期附件', confirmText: '立即清理' }))) return;
       try {
         const n = await CleanupMemoFiles();
         await this.loadMemoModule();

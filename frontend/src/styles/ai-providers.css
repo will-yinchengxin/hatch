@@ -138,3 +138,11 @@
 .provider-field-model { flex: 1; }
 .provider-field-url { flex: 2; }
 .provider-cancel { margin-left: auto; }
+
+.provider-empty { margin: 10px 0 0; }
+
+@media (max-width: 1080px) {
+  .provider-row { flex-wrap: wrap; }
+  .provider-info { flex-basis: 220px; }
+  .provider-actions { flex-wrap: wrap; max-width: 100%; }
+}

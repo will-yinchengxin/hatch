@@ -22,9 +22,10 @@ test('opening host keeps previous rates and leaves benchmarks manual', async t =
   host.tab = 'host';
   host.hostPrevious = { timestamp: snapshot.timestamp - 4 * host.hostInterval, networks: [] };
   host.hostRates = [{ name: 'en0', receive: 23, send: 12 }];
-  host.openHost('hardware');
-  await new Promise(resolve => setImmediate(resolve));
-  host.openHost('hardware');
+  host.canLeaveCurrentView = async () => true;
+  host.scrollPageTop = () => {};
+  await host.openHost('hardware');
+  await host.openHost('hardware');
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(requestCounts.GetHostHardware, 1);
   assert.equal(requestCounts.GetHostSnapshot, 2);
@@ -181,4 +182,10 @@ test('alerts validate settings and diagnoses report provider failures', async t 
   host.hostDiagnosisFocus = '失败';
   await host.hostRunDiagnosis();
   assert.match(host.hostDiagnosisError, /连接失败/);
+});
+
+test('temperature trend distinguishes readings above 100 °C', () => {
+  const host = hostState();
+  host.hostHistory = [{ temperature: 101 }, { temperature: 110 }];
+  assert.equal(host.hostTrend('temperature'), 'M0.0 4.0 L120.0 2.0');
 });

@@ -44,7 +44,8 @@
 }
 .btn-back:hover:not(:disabled) { color: var(--text); border-color: var(--border-light); }
 
-.btn-refresh {
+.btn-refresh,
+button:where([type]).btn-refresh {
   height: var(--control-height);
   font-size: 13px;
   padding: 0 12px;
@@ -53,9 +54,10 @@
   background: var(--surface-3);
   border-color: var(--border);
 }
-.btn-refresh:hover:not(:disabled) { color: var(--text); border-color: var(--border-light); }
+.btn-refresh:hover:not(:disabled),
+button:where([type]).btn-refresh:hover:not(:disabled) { color: var(--text); border-color: var(--border-light); }
 
-.btn-edit {
+button.btn-edit {
   font-size: 11px;
   padding: 3px 9px;
   color: var(--text-muted);
@@ -63,7 +65,7 @@
   border-color: var(--border);
   border-radius: 999px;
 }
-.btn-edit:hover:not(:disabled) { color: var(--text); border-color: var(--border-light); }
+button.btn-edit:hover:not(:disabled) { color: var(--text); border-color: var(--border-light); }
 
 .btn-sm {
   font-size: 12px;
@@ -136,4 +138,39 @@
 }
 .autolaunch-toggle:hover { background: var(--surface-4); color: var(--text); }
 .autolaunch-toggle.active { background: #eaf3ec; border-color: #89bb95; color: var(--green); }
-.autolaunch-toggle input { display: none; }
+/* Keep both desktop checkboxes in the keyboard tab order. */
+.autolaunch-toggle input,
+.codex-goals-toggle input {
+  position: absolute;
+  opacity: 0;
+  width: 1px;
+  height: 1px;
+  pointer-events: none;
+}
+:is(.autolaunch-toggle, .codex-goals-toggle):has(input:focus-visible) {
+  outline: 2px solid var(--primary);
+  outline-offset: 3px;
+}
+button.header-palette {
+  gap: 6px;
+  padding: 0 10px 0 12px;
+}
+.header-palette kbd {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 20px;
+  padding: 0 6px;
+  margin: 0;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--surface-2);
+  color: var(--text-muted);
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1;
+}
+
+@media (max-width: 1080px) {
+  button.header-palette { padding: 0 10px; }
+}

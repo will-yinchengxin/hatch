@@ -7,20 +7,21 @@
       </span>
     </div>
 
-    <nav class="tab-nav">
+    <nav class="tab-nav" aria-label="Hatch 模块">
       <!-- Visibility comes from config.json "modules" (see loadModules) -->
-      <button class="tab" x-show="moduleOn('scripts')" :class="tab==='scripts' ? 'active' : ''" @click="openTab('scripts')">▦ 工作台</button>
-      <button class="tab" x-show="moduleOn('ai')"      :class="tab==='ai'      ? 'active' : ''" @click="openTab('ai')">✦ AI</button>
-      <button class="tab" x-show="moduleOn('vpn')"     :class="tab==='vpn'     ? 'active' : ''" @click="openTab('vpn')">◈ VPN</button>
-      <button class="tab" x-show="moduleOn('host')"    :class="tab==='host'    ? 'active' : ''" @click="openTab('host')">◉ 主机</button>
-      <button class="tab" x-show="moduleOn('memo')"    :class="tab==='memo'    ? 'active' : ''" @click="openTab('memo')">✓ 备忘录</button>
+      <button class="tab" x-show="moduleOn('scripts')" :class="tab==='scripts' ? 'active' : ''" :aria-current="tab === 'scripts' ? 'page' : null" @click="openTab('scripts')">▦ 工作台</button>
+      <button class="tab" x-show="moduleOn('ai')"      :class="tab==='ai'      ? 'active' : ''" :aria-current="tab === 'ai' ? 'page' : null" @click="openTab('ai')">✦ AI</button>
+      <button class="tab" x-show="moduleOn('vpn')"     :class="tab==='vpn'     ? 'active' : ''" :aria-current="tab === 'vpn' ? 'page' : null" @click="openTab('vpn')">◈ VPN</button>
+      <button class="tab" x-show="moduleOn('host')"    :class="tab==='host'    ? 'active' : ''" :aria-current="tab === 'host' ? 'page' : null" @click="openTab('host')">◉ 主机</button>
+      <button class="tab" x-show="moduleOn('memo')"    :class="tab==='memo'    ? 'active' : ''" :aria-current="tab === 'memo' ? 'page' : null" @click="openTab('memo')">✓ 备忘录</button>
     </nav>
 
     <div class="header-right">
       <button
         class="btn-refresh"
         @click="headerRefresh()"
-        :aria-busy="loading || vpnStatusRefreshing"
+        :aria-busy="headerRefreshBusy"
+        :disabled="headerRefreshing"
         :title="tab==='host' ? '刷新主机快照与硬件' : tab==='vpn' ? '刷新代理状态' : (tab==='memo' ? '刷新备忘录' : (tab==='ai' ? '刷新 AI 状态与日志' : '重新扫描'))"
       >↻<span class="hdr-label"> 刷新</span></button>
       <!-- v1.3+: quick AI panel (model switch + trace log) -->
@@ -42,20 +43,20 @@
         >
           <div class="quick-ai-header">
             <strong>✦ AI 快捷</strong>
-            <button class="icon-btn" @click="quickAIOpen=false">✕</button>
+            <button class="icon-btn" @click="quickAIOpen=false" title="关闭快速 AI" aria-label="关闭快速 AI">✕</button>
           </div>
 
           <!-- 模型切换 -->
           <div class="quick-ai-section">
             <div class="quick-ai-section-label">当前模型</div>
-            <select x-model="quickAIActiveID" @change="switchQuickAIProvider()" class="field-input">
+            <select x-model="quickAIActiveID" :disabled="providerSaving" @change="switchQuickAIProvider()" class="field-input">
               <template x-for="p in (aiProviders||[])" :key="p.id">
                 <option :value="p.id" :selected="p.id === quickAIActiveID" x-text="(p.name || '未命名') + (p.model ? ' · ' + p.model : '')"></option>
               </template>
               <option x-show="!aiProviders.length" disabled selected>未配置 provider — 请去 ✦ AI → 🔌 连接 添加</option>
             </select>
             <div class="quick-ai-manage-row">
-              <button class="btn-edit" @click="openTab('ai', 'connect'); quickAIOpen=false">⚙ 管理 provider</button>
+              <button class="btn-edit" @click="if (await openTab('ai', 'connect')) quickAIOpen = false">⚙ 管理 provider</button>
             </div>
           </div>
 
@@ -64,8 +65,8 @@
             <div class="quick-ai-traces-header">
               <strong class="quick-ai-section-title">最近 AI 调用</strong>
               <span class="quick-ai-actions">
-                <button class="icon-btn" @click="loadAITraces(); loadTraceStorage()" title="刷新">↻</button>
-                <button class="icon-btn" @click="openTab('ai', 'connect'); quickAIOpen=false; setTimeout(()=>{aiTraceCollapsed=false}, 50)" title="去完整日志页">↗</button>
+                <button class="icon-btn" @click="loadAITraces(); loadTraceStorage()" title="刷新" aria-label="刷新">↻</button>
+                <button class="icon-btn" @click="if (await openTab('ai', 'connect')) { quickAIOpen = false; openAITraceLog() }" title="去完整日志页" aria-label="去完整日志页">↗</button>
               </span>
             </div>
             <template x-if="!(aiTraces || []).length">
@@ -111,38 +112,35 @@
               x-text="vpnHealthPillText()"></span>
       </button>
 
-      <label class="autolaunch-toggle" :class="{active: autoLaunchEnabled}" title="开机自启动 (点击切换)">
-        <input type="checkbox" x-model="autoLaunchEnabled" @change="toggleAutoLaunch()" :disabled="autoLaunchSaving" />
-        <span>⏻<span class="hdr-label" x-text="autoLaunchEnabled ? ' 自启 ✓' : ' 自启'"></span></span>
-      </label>
+      <button type="button" class="btn-refresh header-palette" x-show="moduleOn('scripts')" @click="openPalette()"
+        aria-label="打开命令面板" aria-keyshortcuts="Meta+K" title="打开命令面板">
+        <span class="hdr-label">命令</span><kbd>⌘K</kbd>
+      </button>
     </div>
   </header>
 
-  <!-- ── Success toast ──────────────────────────────────────────────── -->
-  <div class="success-toast" x-show="success" x-transition.opacity.duration.200ms>
-    <span class="success-toast-icon">✓</span>
-    <span class="success-toast-msg" x-text="success"></span>
-    <button class="icon-btn" @click="success=''; clearTimeout(successTimer)">✕</button>
+  <div class="toast-stack" x-show="toasts.length">
+    <template x-for="toast in toasts" :key="toast.id">
+      <div class="app-toast" :class="'app-toast-' + toast.type"
+        @mouseenter="pauseToast(toast)" @mouseleave="resumeToast(toast)">
+        <span class="app-toast-icon" aria-hidden="true" x-text="toast.type === 'success' ? '✓' : '!'"></span>
+        <span class="app-toast-message" :role="toast.type === 'error' ? 'alert' : 'status'" x-text="toast.message"></span>
+        <button class="icon-btn" @click="dismissToast(toast.id)" aria-label="关闭通知" title="关闭通知">✕</button>
+      </div>
+    </template>
   </div>
 
-  <!-- ── Error toast ────────────────────────────────────────────────── -->
-  <div class="error-toast" x-show="error" x-transition.opacity.duration.200ms>
-    <span class="error-toast-msg" x-text="error"></span>
-    <button class="icon-btn" @click="error=''; clearTimeout(errorTimer)">✕</button>
-  </div>
-
-  <!-- ── Confirm dialog (replaces window.confirm, which WKWebView no-ops) ── -->
   <template x-if="confirmDialog.open">
-    <div class="modal-backdrop confirm-backdrop" @click.self="settleConfirm(false)" @keydown.escape.window="settleConfirm(false)">
-      <div class="modal-panel confirm-modal" role="alertdialog" aria-modal="true" aria-labelledby="confirmDialogTitle">
+    <div class="modal-backdrop confirm-backdrop" @click.self="settleConfirm(false)">
+      <div class="modal-panel confirm-modal" x-ref="confirmPanel" role="alertdialog" aria-modal="true" aria-labelledby="confirmDialogTitle" aria-describedby="confirmDialogMessage">
         <div class="modal-head">
           <h3 id="confirmDialogTitle" x-text="confirmDialog.title"></h3>
-          <button class="icon-btn" @click="settleConfirm(false)" title="关闭">✕</button>
+          <button class="icon-btn" @click="settleConfirm(false)" title="关闭" aria-label="关闭">✕</button>
         </div>
         <div class="confirm-modal-body">
-          <p class="confirm-modal-message" x-text="confirmDialog.message"></p>
+          <p id="confirmDialogMessage" class="confirm-modal-message" tabindex="0" x-text="confirmDialog.message"></p>
           <div class="confirm-modal-actions">
-            <button class="btn-sm" x-init="$nextTick(() => $el.focus())" @click="settleConfirm(false)">取消</button>
+            <button class="btn-sm" x-ref="confirmCancel" @click="settleConfirm(false)">取消</button>
             <button :class="confirmDialog.danger ? 'btn-danger-fill' : 'btn-sm active'" @click="settleConfirm(true)" x-text="confirmDialog.confirmText"></button>
           </div>
         </div>

@@ -20,7 +20,7 @@
   gap: 4px;
   padding: 8px;
   border-radius: var(--radius);
-  background: var(--card-bg, #f6f3ee);
+  background: var(--surface-2);
   margin-bottom: 8px;
 }
 .history-record-row {
@@ -38,8 +38,8 @@
 }
 .history-record-log {
   white-space: pre-wrap;
-  background: #1a1a1a;
-  color: #e6e6e6;
+  background: #2b211b;
+  color: #f3e7dc;
   padding: 8px;
   border-radius: 6px;
   max-height: 40vh;
@@ -61,4 +61,4 @@
   max-width: 900px;
 }
 .ok-mark  { color: #3aa55a; }
-.err-mark { color: #c04444; }
+.err-mark { color: var(--red); }

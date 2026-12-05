@@ -1,0 +1,300 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { readFile } from 'node:fs/promises';
+import { aiState } from './src/modules/ai.js';
+import { assistantsState } from './src/modules/assistants.js';
+import { mcpState } from './src/modules/mcp.js';
+import { settingsState } from './src/modules/settings.js';
+import { memoState } from './src/modules/memo.js';
+import { workbenchState } from './src/modules/workbench.js';
+
+test('opening a script from another pane waits for selection before changing subpage', async () => {
+  const wb = workbenchState();
+  wb.wbSubTab = 'runs';
+  wb.wbSelected = '/scripts/old.sh';
+  wb.wbCode = { path: wb.wbSelected, original: 'old', content: 'draft' };
+  wb.canLeaveCurrentView = async () => true;
+  wb.confirmDiscard = async () => false;
+  const entered = await wb.wbOpenScript({ path: '/scripts/new.sh' }, 'history');
+  assert.equal(entered, false);
+  assert.equal(wb.wbSubTab, 'runs');
+  assert.equal(wb.wbSelected, '/scripts/old.sh');
+  assert.equal(wb.wbCode.content, 'draft');
+});
+
+test('provider presets keep endpoint, name and model together and clear the old endpoint key', async () => {
+  const ai = aiState();
+  ai.confirmDiscard = async () => true;
+  await ai.openProviderEditor({ id: 'p', name: 'Custom', baseUrl: 'https://fixture.invalid', model: 'custom', apiKey: 'fixture' });
+  ai.askConfirm = async () => false;
+  await ai.fillProviderPreset('openai');
+  assert.equal(ai.providerForm.name, 'Custom');
+  ai.askConfirm = async () => true;
+  await ai.fillProviderPreset('openai');
+  assert.equal(ai.providerForm.id, 'p');
+  assert.equal(ai.providerForm.name, 'OpenAI');
+  assert.equal(ai.providerForm.model, 'gpt-4o-mini');
+  assert.equal(ai.providerForm.apiKey, '');
+  assert.equal(ai.providerDirty, true);
+});
+
+test('MCP preview keeps the draft open until discard is confirmed', async () => {
+  const mcp = mcpState();
+  mcp.mcpInventory = { rows: [] };
+  mcp.openMCPAdd();
+  mcp.mcpAdd.plan = { canApply: true };
+  mcp.confirmDiscard = async () => false;
+  assert.equal(await mcp.closeMCPAdd(), false);
+  assert.equal(mcp.mcpAdd.plan.canApply, true);
+  mcp.confirmDiscard = async () => true;
+  mcp.mcpAdd.previewing = true;
+  assert.equal(await mcp.closeMCPAdd(), false);
+  mcp.mcpAdd.previewing = false;
+  assert.equal(await mcp.closeMCPAdd(), true);
+  assert.equal(mcp.mcpAdd, null);
+});
+
+test('Codex model save keeps a manual TOML draft intact', async t => {
+  let writes = 0;
+  globalThis.window = { go: { app: { App: { SetCodexModelConfig: async () => { writes++; } } } } };
+  t.after(() => { delete globalThis.window; });
+  const assistants = assistantsState();
+  assistants.codexModelSnapshot = JSON.stringify(assistants.codexModelConfig);
+  assistants.codexConfigOpen = true;
+  assistants.codexConfigOriginal = 'model = "old"';
+  assistants.codexConfigContent = 'model = "hand-edited"';
+  assistants.showError = () => {};
+  await assistants.saveCodexModelConfig();
+  assert.equal(writes, 0);
+  assert.equal(assistants.codexConfigContent, 'model = "hand-edited"');
+});
+
+test('undated quick todos in Plan default to tomorrow while explicit dates still win', () => {
+  const memo = memoState();
+  memo.memoSubTab = 'upcoming';
+  const now = new Date(2026, 11, 31, 12);
+  assert.equal(memo.parseQuickTodo('交周报 #工作', now).date, '2027-01-01');
+  assert.equal(memo.parseQuickTodo('今天交周报', now).date, '2026-12-31');
+  assert.equal(memo.parseQuickTodo('交周报 #工作', now).title, '交周报');
+});
+
+function bindings(t, App) {
+  const previous = globalThis.window;
+  globalThis.window = { go: { app: { App } }, scrollTo() {} };
+  t.after(() => { globalThis.window = previous; });
+}
+
+function pending() {
+  let resolve, reject;
+  const promise = new Promise((done, fail) => { resolve = done; reject = fail; });
+  return { promise, resolve, reject };
+}
+
+async function rootState() {
+  const url = new URL('./src/main.js', import.meta.url);
+  const source = (await readFile(url, 'utf8'))
+    .replace(/^import .*\.css';\n/gm, '')
+    .replace("import Alpine from 'alpinejs';", '')
+    .replace('Alpine.start();', '')
+    .replace('window.hatchApp = function () {', 'export default function hatchApp() {')
+    .replace(/from '(\.\/[^']+)'/g, (_, path) => `from '${new URL(path, url)}'`);
+  const { default: hatchApp } = await import(`data:text/javascript,${encodeURIComponent(source)}`);
+  return hatchApp();
+}
+
+test('retention cannot save until the persisted policy has loaded, even after a failed read', async t => {
+  const first = pending();
+  const saved = { traceRetainDays: 20, runsRetainDays: 40, runsKeepPerName: 100 };
+  const writes = [];
+  let reads = 0;
+  bindings(t, {
+    GetAppDataInventory: async () => [],
+    GetRetentionPolicy: () => ++reads === 1 ? first.promise : Promise.resolve(saved),
+    SaveRetentionPolicy: async (...values) => writes.push(values),
+  });
+  const state = Object.assign(settingsState(), { showError() {}, showSuccess() {} });
+  const load = state.loadDataInventory();
+  await state.saveRetention();
+  first.reject(new Error('read failed'));
+  await load;
+  await state.saveRetention();
+  assert.deepEqual(writes, []);
+
+  await state.loadDataInventory();
+  state.retention.traceRetainDays = 21;
+  await state.saveRetention();
+  assert.deepEqual(writes, [[21, 40, 100]]);
+});
+
+test('memo cannot enable placeholder cleanup while attachment settings are loading', async t => {
+  const read = pending();
+  const writes = [];
+  bindings(t, {
+    GetMemoDashboard: async () => ({}),
+    ListMemos: async () => [],
+    ListVocabEntries: async () => [],
+    GetMemoSettings: () => read.promise,
+    SaveMemoSettings: async (...values) => writes.push(values),
+  });
+  const state = Object.assign(memoState(), { showError: assert.fail, showSuccess() {} });
+  const load = state.loadMemoModule();
+  state.memoSettings.retainDays = 8;
+  const earlySave = state.saveMemoSettingsForm();
+  read.resolve({ filesDir: '/fixture', retainDays: 60, autoCleanup: false });
+  await Promise.all([load, earlySave]);
+  assert.deepEqual(writes, []);
+
+  state.memoSettings.retainDays = 61;
+  await state.saveMemoSettingsForm();
+  assert.deepEqual(writes, [['/fixture', 61, false]]);
+});
+
+test('prompt shortcuts cannot save placeholder overrides before the first read', async t => {
+  const read = pending();
+  const writes = [];
+  const state = Object.assign(aiState(), { showError: assert.fail, showSuccess() {} });
+  const [first, second] = state.promptOps.map(op => op.key);
+  bindings(t, {
+    GetDefaultPrompts: async () => ({ [first]: 'default' }),
+    GetPromptTemplates: () => read.promise,
+    SavePromptTemplates: async payload => writes.push(payload),
+  });
+  const load = state.loadPromptTemplates();
+  await Promise.resolve();
+  state.useDefaultAsTemplate(first);
+  assert.equal(state.promptTemplates[first] || '', '');
+  read.resolve({ [first]: 'old', [second]: 'keep' });
+  await load;
+
+  state.useDefaultAsTemplate(first);
+  await state.savePromptTemplates();
+  assert.deepEqual(writes, [{ [first]: 'default', [second]: 'keep' }]);
+});
+
+test('Claude and Codex model writes wait for their own saved settings', async t => {
+  const claude = pending();
+  const codex = pending();
+  const claudeWrites = [];
+  const codexWrites = [];
+  bindings(t, {
+    GetClaudeCodeConfig: () => claude.promise,
+    GetCodexModelConfig: () => codex.promise,
+    SetClaudeCodeConfig: async (...values) => claudeWrites.push(values),
+    SetCodexModelConfig: async (...values) => codexWrites.push(values),
+  });
+  const state = Object.assign(assistantsState(), { showError: assert.fail, showSuccess() {} });
+  const claudeLoad = state.loadClaudeCodeConfig();
+  const codexLoad = state.loadCodexModelConfig();
+  const earlyClaude = state.applyClaudeCodePreset({ model: 'sonnet', effortLevel: 'low' });
+  const earlyCodex = state.saveCodexModelConfig();
+  assert.deepEqual(claudeWrites, []);
+  assert.deepEqual(codexWrites, []);
+  claude.resolve({ model: 'opus', effortLevel: 'high' });
+  await claudeLoad;
+  await earlyClaude;
+  await earlyCodex;
+  assert.equal(state.claudeCodeConfig.model, 'opus');
+  codex.resolve({ model: 'gpt-6.2-sol', effortLevel: 'high', goalsEnabled: false });
+  await codexLoad;
+  state.codexModelConfig.goalsEnabled = true;
+  await state.saveCodexModelConfig();
+  assert.deepEqual(codexWrites, [['gpt-6.2-sol', 'high', true]]);
+});
+
+test('palette Enter runs the highlight only from the search input', () => {
+  const state = workbenchState();
+  const items = [{ key: 'focused' }, { key: 'hovered' }];
+  Object.defineProperty(state, 'paletteItems', { value: items });
+  state.palette.index = 1;
+  state.confirmDialog = { open: false };
+  const executed = [];
+  state.paletteExec = (...args) => executed.push(args);
+  for (const className of ['search-clear', 'wb-palette-item', 'wb-palette-input']) {
+    let prevented = false;
+    state.paletteKey({
+      key: 'Enter', metaKey: true,
+      target: { matches: selector => selector === `.${className}` },
+      preventDefault() { prevented = true; },
+    });
+    assert.equal(prevented, className === 'wb-palette-input');
+  }
+  assert.deepEqual(executed, [[items[1], true]]);
+});
+
+test('MCP apply rescans and probes the new entry after an in-flight CLI scan', async t => {
+  const cli = pending();
+  const applied = pending();
+  const reads = [];
+  const probes = [];
+  let written = false;
+  const entry = { locationKey: 'codex:user', enabled: true };
+  const row = { name: 'fixture', entries: [entry] };
+  bindings(t, {
+    GetMCPInventory: async includeCLI => {
+      reads.push(includeCLI);
+      return includeCLI ? cli.promise : { rows: written ? [row] : [] };
+    },
+    ApplyMCP: async () => { written = true; applied.resolve(); },
+  });
+  const state = Object.assign(mcpState(), {
+    mcpInventory: { rows: [] }, mcpCatalog: [{}],
+    showError: assert.fail, showSuccess() {},
+    probeMCPEntry: (...args) => probes.push(args),
+  });
+  state.openMCPAdd('form');
+  state.mcpAdd.form.name = 'fixture';
+  state.mcpAdd.targets['codex:user'] = true;
+  state.mcpAdd.plan = { canApply: true, items: [{ label: 'Codex' }] };
+  const scan = state.loadMCP(true);
+  const apply = state.applyMCPForm();
+  await applied.promise;
+  cli.resolve({ rows: [] });
+  await Promise.all([scan, apply]);
+  assert.deepEqual(reads, [true, false]);
+  assert.deepEqual(probes, [[row, entry, true]]);
+});
+
+test('disabled module switches without asking to discard its draft', async t => {
+  let vpnEnabled = false;
+  bindings(t, { GetModuleSettings: async () => ({ vpn: vpnEnabled }) });
+  const state = await rootState();
+  state.tab = 'vpn';
+  state.vpnSubTab = 'config';
+  state.vpnConfigContent = 'draft';
+  state.vpnConfigSnapshot = 'saved';
+  state.confirmDiscard = async () => assert.fail('A configuration-driven switch must preserve drafts without prompting');
+  state.loadAITraces = state.loadAIHeroStats = state.aiGo = () => {};
+  await state.headerRefresh();
+  assert.equal(state.tab, 'ai');
+  vpnEnabled = true;
+  await state.loadModules();
+  state.loadVPNOverview = state.loadVPNSubscriptions = () => {};
+  state.loadVPNConfig = () => assert.fail('Returning to the editor must keep the draft');
+  assert.equal(await state.openTab('vpn'), true);
+  assert.equal(state.vpnConfigContent, 'draft');
+  assert.equal(state.vpnConfigSnapshot, 'saved');
+});
+
+test('vocab shortcut and direct save both wait for lookup and AI completion', async t => {
+  const writes = [];
+  bindings(t, { SaveVocabEntry: async payload => {
+    writes.push(payload.word);
+    return { ...payload, id: 'new' };
+  } });
+  const state = await rootState();
+  state.tab = 'memo';
+  state.vocabDraft = state.vocabToDraft({ word: 'fixture' });
+  state.showSuccess = () => {};
+  state.showError = assert.fail;
+  Object.defineProperty(state, 'topModal', { value: null });
+  const shortcut = { metaKey: true, key: 's', preventDefault() {} };
+  for (const flag of ['vocabLookupBusy', 'vocabAIBusy']) {
+    state[flag] = true;
+    state.handleViewShortcut(shortcut);
+    await state.saveVocabDraft();
+    state[flag] = false;
+    assert.deepEqual(writes, []);
+  }
+  await state.currentDraftSave()();
+  assert.deepEqual(writes, ['fixture']);
+});

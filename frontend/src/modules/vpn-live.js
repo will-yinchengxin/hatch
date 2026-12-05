@@ -6,6 +6,7 @@ import {
 export function vpnLiveState() {
   return {
     vpnModeChanging: false,
+    vpnGroupTesting: false,
     vpnNodes: { groups: [], group: '', search: '', sort: false, hideTimeout: false, busy: false, error: '' },
     vpnConnections: { rows: [], search: '', route: '', polling: true, loading: false, acting: false, error: '' },
     vpnConnectionsTimer: null,
@@ -73,6 +74,7 @@ export function vpnLiveState() {
         } else {
           if (group.type !== 'Selector' && !(await this.askConfirm(
             '整组测速可能清除当前自动策略组的手动固定节点。', { title: '测速策略组', confirmText: '开始测速' }))) return;
+          this.vpnGroupTesting = true;
           delays = (await TestVPNGroupDelay(group.name)) || {};
         }
         state.groups = (await GetVPNLiveGroups()) || [];
@@ -88,6 +90,7 @@ export function vpnLiveState() {
       } catch (e) {
         state.error = String(e);
       } finally {
+        this.vpnGroupTesting = false;
         state.busy = false;
       }
     },

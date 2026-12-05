@@ -8,7 +8,7 @@
                   <button class="btn-sm" @click="importSkills(client.id)" :aria-busy="skillImporting === client.id"
                           :disabled="!!skillImporting || skillBatchBusy" x-text="'↓ 从 ' + client.label + ' 导入'"></button>
                 </template>
-                <button class="btn-sm" @click="loadSkills()" :aria-busy="skillsLoading">↻</button>
+                <button class="btn-sm" @click="loadSkills()" :aria-busy="skillsLoading" title="刷新 Skills" aria-label="刷新 Skills">↻</button>
               </div>
             </div>
 
@@ -23,7 +23,7 @@
                 <template x-if="skillImportResult.conflicts && skillImportResult.conflicts.length">
                   <span class="badge badge-warn">冲突 <span x-text="skillImportResult.conflicts.length"></span> 个</span>
                 </template>
-                <button class="btn-sm skill-import-close" @click="skillImportResult=null">×</button>
+                <button class="btn-sm skill-import-close" @click="skillImportResult=null" title="关闭导入结果" aria-label="关闭导入结果">✕</button>
               </div>
             </template>
 
@@ -62,11 +62,15 @@
                           @click="skillFilter=client.id" x-text="client.label"></button>
                 </template>
               </div>
-              <input type="search" x-model="skillSearch" placeholder="按名称搜索…" class="skill-search-input" />
+              <div class="clearable-search">
+                <input aria-label="按名称搜索" data-clear-search type="search" x-model="skillSearch" placeholder="按名称搜索…" class="skill-search-input" />
+                <button type="button" class="search-clear icon-btn" x-show="skillSearch"
+                  @click="clearSearchInput($el.previousElementSibling, true)" aria-label="清除搜索" title="清除搜索">✕</button>
+              </div>
             </div>
 
-            <div class="bulk-action-bar" x-show="!skillsLoading && filteredSkills.length > 0">
-              <span class="muted text-xs" x-text="skillBatchBusy ? '正在更新同步…' : '批量（按当前筛选）'"></span>
+            <div class="bulk-action-bar" x-show="skillBatchBusy || (!skillsLoading && filteredSkills.length > 0)">
+              <span class="muted text-xs" role="status" x-text="skillBatchBusy ? '同步中 (' + skillBatchProgress.done + '/' + skillBatchProgress.total + ')' : '批量（按当前筛选）'"></span>
               <template x-for="client in skillClients" :key="client.id">
                 <button class="btn-sm" @click="bulkSkillSync(client)" :disabled="skillBatchBusy || !!skillImporting"
                         x-text="'全部 → ' + client.label"></button>
@@ -82,7 +86,7 @@
               无匹配的 Skill。
             </div>
 
-            <div class="skill-list" x-show="!skillsLoading && filteredSkills.length > 0">
+            <div class="skill-list" x-show="skillBatchBusy || (!skillsLoading && filteredSkills.length > 0)">
               <template x-for="s in filteredSkills" :key="s.name">
                 <div class="skill-item" :class="skillEditTarget === s.name ? 'skill-item-editing' : ''">
                   <div class="skill-row">
@@ -120,44 +124,44 @@
                         class="se-ai-input se-ai-textarea"
                         rows="2"
                       ></textarea>
-                      <button class="se-ai-btn" @click="optimizeSkillWithAI()" :aria-busy="skillAIBusy" :disabled="!skillAIInstruction.trim()">✦ AI 优化</button>
+                      <button class="se-ai-btn" @click="optimizeSkillWithAI()" :aria-busy="skillAIBusy" :disabled="skillAIBusy || skillEditSaving || skillEditLoading || !skillAIInstruction.trim()">✦ AI 优化</button>
                     </div>
                     <textarea class="skill-editor-textarea" x-model="skillEditContent" rows="16" spellcheck="false"></textarea>
                     <div class="skill-editor-footer">
-                      <button @click="saveSkillContent()" :aria-busy="skillEditSaving">💾 保存</button>
-                      <button class="secondary" @click="closeSkillEditor()">取消</button>
-                    </div>
-                  </div>
-                </div>
-              </template>
-
-              <template x-if="skillEditIsNew && skillEditTarget && !skills.find(s=>s.name===skillEditTarget)">
-                <div class="skill-item skill-item-editing">
-                  <div class="skill-row">
-                    <div class="skill-info">
-                      <span class="skill-name" x-text="skillEditTarget"></span>
-                      <span class="muted text-sm">新建中…</span>
-                    </div>
-                  </div>
-                  <div class="skill-editor-panel">
-                    <div class="se-ai-bar skill-ai-bar">
-                      <span class="se-ai-label">✦ AI</span>
-                      <textarea
-                        x-model="skillAIInstruction"
-                        placeholder="优化指令：如「补全 frontmatter 触发词」「加 ## 工作流程 / ## 注意事项 章节」「重写为更精简的描述」"
-                        class="se-ai-input se-ai-textarea"
-                        rows="2"
-                      ></textarea>
-                      <button class="se-ai-btn" @click="optimizeSkillWithAI()" :aria-busy="skillAIBusy" :disabled="!skillAIInstruction.trim()">✦ AI 优化</button>
-                    </div>
-                    <textarea class="skill-editor-textarea" x-model="skillEditContent" rows="16" spellcheck="false"></textarea>
-                    <div class="skill-editor-footer">
-                      <button @click="saveSkillContent()" :aria-busy="skillEditSaving">💾 保存</button>
-                      <button class="secondary" @click="closeSkillEditor()">取消</button>
+                      <button class="btn-sm active" @click="saveSkillContent()" :aria-busy="skillEditSaving" :disabled="skillEditSaving || skillAIBusy || skillEditLoading">💾 保存</button>
+                      <button class="btn-sm" @click="closeSkillEditor()" :disabled="skillEditSaving || skillAIBusy || skillEditLoading">取消</button>
                     </div>
                   </div>
                 </div>
               </template>
             </div>
+
+            <template x-if="skillEditIsNew && skillEditTarget && !skills.find(s=>s.name===skillEditTarget)">
+              <div class="skill-item skill-item-editing">
+                <div class="skill-row">
+                  <div class="skill-info">
+                    <span class="skill-name" x-text="skillEditTarget"></span>
+                    <span class="muted text-sm">新建中…</span>
+                  </div>
+                </div>
+                <div class="skill-editor-panel">
+                  <div class="se-ai-bar skill-ai-bar">
+                    <span class="se-ai-label">✦ AI</span>
+                    <textarea
+                      x-model="skillAIInstruction"
+                      placeholder="优化指令：如「补全 frontmatter 触发词」「加 ## 工作流程 / ## 注意事项 章节」「重写为更精简的描述」"
+                      class="se-ai-input se-ai-textarea"
+                      rows="2"
+                    ></textarea>
+                    <button class="se-ai-btn" @click="optimizeSkillWithAI()" :aria-busy="skillAIBusy" :disabled="skillAIBusy || skillEditSaving || skillEditLoading || !skillAIInstruction.trim()">✦ AI 优化</button>
+                  </div>
+                  <textarea class="skill-editor-textarea" x-model="skillEditContent" rows="16" spellcheck="false"></textarea>
+                  <div class="skill-editor-footer">
+                    <button class="btn-sm active" @click="saveSkillContent()" :aria-busy="skillEditSaving" :disabled="skillEditSaving || skillAIBusy || skillEditLoading">💾 保存</button>
+                    <button class="btn-sm" @click="closeSkillEditor()" :disabled="skillEditSaving || skillAIBusy || skillEditLoading">取消</button>
+                  </div>
+                </div>
+              </div>
+            </template>
           </section>
         </div>

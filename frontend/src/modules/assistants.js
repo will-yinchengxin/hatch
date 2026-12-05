@@ -30,6 +30,7 @@ export function assistantsState() {
     // Claude Code status
     claudeStatus: null,
     claudeStatusLoading: false,
+    claudeUsageRefreshing: false,
 
     // Codex usage status
     codexStatus: null,
@@ -90,6 +91,7 @@ export function assistantsState() {
     claudeCodeConfigSaving: false,
     claudeCodePresets: [],
     claudeCodePresetForm: { id: '', name: '', model: '', effortLevel: '' },
+    claudeCodePresetSaving: false,
     claudeCodePresetOpen: false,  // inline add/edit form visible
 
     // Codex model + reasoning effort + goal-mode config
@@ -112,15 +114,79 @@ export function assistantsState() {
     codexModelConfigSaving: false,
     codexPresets: [],
     codexPresetForm: { id: '', name: '', model: '', effortLevel: '' },
+    codexPresetSaving: false,
     codexPresetOpen: false,
 
     // Config file editors
     claudeSettingsOpen: false,
     claudeSettingsContent: '',
     claudeSettingsSaving: false,
+    claudeSettingsLoading: false,
+    claudeSettingsOriginal: null,
+    claudeModelSnapshot: '',
     codexConfigOpen: false,
     codexConfigContent: '',
     codexConfigSaving: false,
+    codexConfigLoading: false,
+    codexConfigOriginal: null,
+    codexModelSnapshot: '',
+
+    get assistantSaving() {
+      return this.claudeSettingsSaving || this.codexConfigSaving || this.claudeCodeConfigSaving ||
+        this.codexModelConfigSaving || this.antigravityConfigBusy;
+    },
+
+    get assistantDrafts() {
+      const drafts = [
+        { scope: '#claude-assistant .cfg-editor-block', label: 'Claude JSON',
+          dirty: this.claudeSettingsDirty, save: () => this.saveClaudeSettings(),
+          discard: () => { this.claudeSettingsContent = this.claudeSettingsOriginal; } },
+        { scope: '#claude-assistant .agent-model-config', label: 'Claude 模型档位',
+          dirty: this.claudeModelDirty, save: () => this.saveClaudeCodeConfig(),
+          discard: () => { this.claudeCodeConfig = JSON.parse(this.claudeModelSnapshot); } },
+        { scope: '#codex-assistant .cfg-editor-block', label: 'Codex TOML',
+          dirty: this.codexConfigDirty, save: () => this.saveCodexConfig(),
+          discard: () => { this.codexConfigContent = this.codexConfigOriginal; } },
+        { scope: '#codex-assistant .agent-model-config', label: 'Codex 模型档位',
+          dirty: this.codexModelDirty, save: () => this.saveCodexModelConfig(),
+          discard: () => { this.codexModelConfig = JSON.parse(this.codexModelSnapshot); } },
+        { scope: '#antigravity-assistant .cfg-editor-block', label: 'Antigravity JSON',
+          dirty: this.antigravitySettingsDirty, save: () => this.saveAntigravityConfig(false),
+          discard: () => { this.antigravitySettingsText = this.antigravityConfig.content; } },
+        { scope: '#antigravity-assistant .agent-model-config', label: 'Antigravity 模型',
+          dirty: this.antigravityModelDirty, save: () => this.saveAntigravityConfig(true),
+          discard: () => this.setAntigravityModelDraft(this.antigravityConfig.model) },
+      ];
+      return drafts.filter(draft => draft.dirty);
+    },
+
+    saveAssistantDraft() {
+      const drafts = this.assistantDrafts;
+      const focused = drafts.find(draft => document.activeElement?.closest(draft.scope));
+      if (focused) focused.save();
+      else if (drafts.length === 1) drafts[0].save();
+      else this.showError('请聚焦要保存的助手编辑器，再按 ⌘S');
+    },
+
+    get claudeModelDirty() {
+      return !!this.claudeModelSnapshot && JSON.stringify(this.claudeCodeConfig) !== this.claudeModelSnapshot;
+    },
+
+    get codexModelDirty() {
+      return !!this.codexModelSnapshot && JSON.stringify(this.codexModelConfig) !== this.codexModelSnapshot;
+    },
+
+    get claudeSettingsDirty() {
+      return this.claudeSettingsOriginal != null && this.claudeSettingsContent !== this.claudeSettingsOriginal;
+    },
+
+    get codexConfigDirty() {
+      return this.codexConfigOriginal != null && this.codexConfigContent !== this.codexConfigOriginal;
+    },
+
+    get antigravityModelDirty() {
+      return !!this.antigravityConfig && this.antigravityModelDraft !== this.antigravityConfig.model;
+    },
 
     // ── Claude Code / Codex usage status ──────────────────────────────
     // ── AI tool status ─────────────────────────────────────────────────
@@ -130,7 +196,9 @@ export function assistantsState() {
       if (onTools || !this.codexStatus) this.loadCodexStatus();
       if (onTools || this.aiSubTab === 'overview') this.loadAntigravityStatus();
       if (onTools) {
-        if (!this.antigravityConfig) this.loadAntigravityConfig();
+        if (!this.antigravitySettingsDirty && !this.antigravityModelDirty) this.loadAntigravityConfig();
+        if (this.claudeSettingsOpen && !this.claudeSettingsDirty) this.openClaudeSettings();
+        if (this.codexConfigOpen && !this.codexConfigDirty) this.openCodexConfig();
       }
       if (!this.skills.length) this.loadSkills();
       this.loadClaudeCodeConfig();
@@ -141,18 +209,26 @@ export function assistantsState() {
 
     async loadClaudeCodeConfig() {
       try {
-        this.claudeCodeConfig = await GetClaudeCodeConfig();
+        const config = await GetClaudeCodeConfig();
+        if (!config || this.claudeModelDirty) return;
+        this.claudeCodeConfig = config;
+        this.claudeModelSnapshot = JSON.stringify(config);
       } catch (e) { /* silent */ }
     },
 
     async saveClaudeCodeConfig() {
+      if (!this.claudeModelSnapshot || this.claudeSettingsSaving || this.claudeCodeConfigSaving) return;
+      if (this.claudeSettingsDirty) { this.showError('请先保存或还原 Claude JSON 草稿'); return; }
+      const config = { ...this.claudeCodeConfig };
       this.claudeCodeConfigSaving = true;
       try {
         await SetClaudeCodeConfig(
-          this.claudeCodeConfig.model || '',
-          this.claudeCodeConfig.effortLevel || ''
+          config.model || '',
+          config.effortLevel || ''
         );
+        this.claudeModelSnapshot = JSON.stringify(config);
         await this.loadClaudeCodeConfig();   // refresh effectiveModel (alias resolution)
+        if (this.claudeSettingsOpen && !this.claudeSettingsDirty) await this.openClaudeSettings();
         this.showSuccess('Claude Code 配置已保存');
       } catch (e) {
         this.showError(`保存失败: ${e}`);
@@ -183,10 +259,12 @@ export function assistantsState() {
     },
 
     async saveClaudeCodePreset() {
+      if (this.claudeCodePresetSaving) return;
       if (!this.claudeCodePresetForm.name.trim()) {
         this.showError('预设名称不能为空');
         return;
       }
+      this.claudeCodePresetSaving = true;
       try {
         await SaveClaudeCodePreset(this.claudeCodePresetForm);
         this.claudeCodePresetOpen = false;
@@ -194,7 +272,7 @@ export function assistantsState() {
         this.showSuccess('预设已保存');
       } catch (e) {
         this.showError(`保存预设失败: ${e}`);
-      }
+      } finally { this.claudeCodePresetSaving = false; }
     },
 
     async deleteClaudeCodePreset(id) {
@@ -210,6 +288,7 @@ export function assistantsState() {
     },
 
     async applyClaudeCodePreset(preset) {
+      if (!this.claudeModelSnapshot) return;
       this.claudeCodeConfig = {
         ...this.claudeCodeConfig,
         model: preset.model,
@@ -236,20 +315,27 @@ export function assistantsState() {
 
     async loadCodexModelConfig() {
       try {
-        this.codexModelConfig = await GetCodexModelConfig();
+        const config = await GetCodexModelConfig();
+        if (!config || this.codexModelDirty) return;
+        this.codexModelConfig = config;
+        this.codexModelSnapshot = JSON.stringify(config);
       } catch (e) { /* silent */ }
     },
 
     async saveCodexModelConfig() {
+      if (!this.codexModelSnapshot || this.codexConfigSaving || this.codexModelConfigSaving) return;
+      if (this.codexConfigDirty) { this.showError('请先保存或还原 Codex TOML 草稿'); return; }
+      const config = { ...this.codexModelConfig };
       this.codexModelConfigSaving = true;
       try {
         await SetCodexModelConfig(
-          this.codexModelConfig.model || '',
-          this.codexModelConfig.effortLevel || '',
-          !!this.codexModelConfig.goalsEnabled
+          config.model || '',
+          config.effortLevel || '',
+          !!config.goalsEnabled
         );
+        this.codexModelSnapshot = JSON.stringify(config);
         this.showSuccess('Codex 配置已保存');
-        if (this.codexConfigOpen) await this.openCodexConfig();
+        if (this.codexConfigOpen && !this.codexConfigDirty) await this.openCodexConfig();
       } catch (e) {
         this.showError(`保存失败: ${e}`);
       } finally {
@@ -279,10 +365,12 @@ export function assistantsState() {
     },
 
     async saveCodexPreset() {
+      if (this.codexPresetSaving) return;
       if (!this.codexPresetForm.name.trim()) {
         this.showError('预设名称不能为空');
         return;
       }
+      this.codexPresetSaving = true;
       try {
         await SaveCodexPreset(this.codexPresetForm);
         this.codexPresetOpen = false;
@@ -290,7 +378,7 @@ export function assistantsState() {
         this.showSuccess('预设已保存');
       } catch (e) {
         this.showError(`保存预设失败: ${e}`);
-      }
+      } finally { this.codexPresetSaving = false; }
     },
 
     async deleteCodexPreset(id) {
@@ -306,6 +394,7 @@ export function assistantsState() {
     },
 
     async applyCodexPreset(preset) {
+      if (!this.codexModelSnapshot) return;
       this.codexModelConfig = {
         ...this.codexModelConfig,
         model: preset.model,
@@ -360,6 +449,7 @@ export function assistantsState() {
       if (this.claudeStatusLoading || this.assistantCLIInstalling === 'claude') return;
       if (!this.claudeStatus?.claudeInstalled) return this.loadClaudeStatus();
       this.claudeStatusLoading = true;
+      this.claudeUsageRefreshing = true;
       try {
         this.claudeStatus = await RefreshClaudeUsage();
         this.showSuccess('已通过 Haiku 刷新 Claude 用量');
@@ -367,6 +457,7 @@ export function assistantsState() {
         this.showError(`刷新 Claude 用量失败: ${e}`);
         try { this.claudeStatus = await GetClaudeCodeStatus(); } catch {}
       } finally {
+        this.claudeUsageRefreshing = false;
         this.claudeStatusLoading = false;
       }
     },
@@ -422,11 +513,16 @@ export function assistantsState() {
     },
 
     openAntigravityAssistant() {
-      this.aiGo('tools');
+      return this.openAssistant('antigravity');
+    },
+
+    async openAssistant(name) {
+      if (!(await this.aiGo('tools'))) return;
       this.$nextTick(() => {
-        const section = document.getElementById('antigravity-assistant');
+        if (this.tab !== 'ai' || this.aiSubTab !== 'tools') return;
+        const section = document.getElementById(name + '-assistant');
         section?.focus({ preventScroll: true });
-        section?.scrollIntoView({ block: 'nearest' });
+        section?.scrollIntoView({ block: 'start', behavior: 'smooth' });
       });
     },
 
@@ -475,8 +571,8 @@ export function assistantsState() {
 
     async loadAntigravityConfig() {
       if (this.antigravityConfigBusy) return;
-      if (this.antigravitySettingsDirty &&
-          !(await this.askConfirm('放弃未保存的 JSON 修改并重新读取文件？', { title: '重新读取 Antigravity 配置', confirmText: '重新读取' }))) return;
+      if ((this.antigravitySettingsDirty || this.antigravityModelDirty) &&
+          !(await this.confirmDiscard('Antigravity 配置'))) return;
       this.antigravityConfigBusy = true;
       this.antigravityConfigError = '';
       try {
@@ -523,6 +619,15 @@ export function assistantsState() {
       }
     },
 
+    async toggleAntigravityEditor() {
+      if (this.antigravityConfigBusy) return;
+      if (this.antigravityEditorOpen && this.antigravitySettingsDirty) {
+        if (!(await this.confirmDiscard('Antigravity JSON'))) return;
+        this.antigravitySettingsText = this.antigravityConfig.content;
+      }
+      this.antigravityEditorOpen = !this.antigravityEditorOpen;
+    },
+
     usagePill(pct) {
       if (pct >= 80) return 'usage-high';
       if (pct >= 50) return 'usage-mid';
@@ -530,19 +635,34 @@ export function assistantsState() {
     },
 
     // ── Config file editors ────────────────────────────────────────────
+    async toggleClaudeSettings() {
+      if (this.claudeSettingsSaving || this.claudeSettingsLoading) return;
+      if (!this.claudeSettingsOpen) return this.openClaudeSettings();
+      if (this.claudeSettingsDirty && !(await this.confirmDiscard('Claude JSON'))) return;
+      this.claudeSettingsContent = this.claudeSettingsOriginal || '';
+      this.claudeSettingsOpen = false;
+    },
+
     async openClaudeSettings() {
+      if (this.claudeSettingsLoading) return;
       this.claudeSettingsOpen = true;
+      this.claudeSettingsLoading = true;
       try {
-        this.claudeSettingsContent = await GetClaudeSettings();
+        const content = await GetClaudeSettings();
+        if (!this.claudeSettingsDirty) this.claudeSettingsContent = this.claudeSettingsOriginal = content;
       } catch (e) {
         this.showError(`读取 Claude settings 失败: ${e}`);
-      }
+      } finally { this.claudeSettingsLoading = false; }
     },
 
     async saveClaudeSettings() {
+      if (this.claudeSettingsSaving || this.claudeCodeConfigSaving || this.claudeSettingsLoading) return;
       this.claudeSettingsSaving = true;
+      const content = this.claudeSettingsContent;
       try {
-        await SaveClaudeSettings(this.claudeSettingsContent);
+        await SaveClaudeSettings(content);
+        this.claudeSettingsOriginal = content;
+        await this.loadClaudeCodeConfig();
         this.showSuccess('Claude Code 配置已保存');
       } catch (e) {
         this.showError(`保存失败: ${e}`);
@@ -551,19 +671,34 @@ export function assistantsState() {
       }
     },
 
+    async toggleCodexConfig() {
+      if (this.codexConfigSaving || this.codexConfigLoading) return;
+      if (!this.codexConfigOpen) return this.openCodexConfig();
+      if (this.codexConfigDirty && !(await this.confirmDiscard('Codex TOML'))) return;
+      this.codexConfigContent = this.codexConfigOriginal || '';
+      this.codexConfigOpen = false;
+    },
+
     async openCodexConfig() {
+      if (this.codexConfigLoading) return;
       this.codexConfigOpen = true;
+      this.codexConfigLoading = true;
       try {
-        this.codexConfigContent = await GetCodexConfig();
+        const content = await GetCodexConfig();
+        if (!this.codexConfigDirty) this.codexConfigContent = this.codexConfigOriginal = content;
       } catch (e) {
         this.showError(`读取 Codex 配置失败: ${e}`);
-      }
+      } finally { this.codexConfigLoading = false; }
     },
 
     async saveCodexConfig() {
+      if (this.codexConfigSaving || this.codexModelConfigSaving || this.codexConfigLoading) return;
       this.codexConfigSaving = true;
+      const content = this.codexConfigContent;
       try {
-        await SaveCodexConfig(this.codexConfigContent);
+        await SaveCodexConfig(content);
+        this.codexConfigOriginal = content;
+        await this.loadCodexModelConfig();
         this.showSuccess('Codex 配置已保存');
       } catch (e) {
         this.showError(`保存失败: ${e}`);

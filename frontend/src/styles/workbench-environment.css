@@ -101,7 +101,7 @@
   display: flex;
   align-items: stretch;
   justify-content: flex-end;
-  z-index: 300;
+  z-index: var(--z-popover);
   overflow: hidden;
 }
 

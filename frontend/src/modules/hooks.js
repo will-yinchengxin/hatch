@@ -23,6 +23,7 @@ export function hooksState() {
     hookTemplateGalleryOpen: false,
     hookEditOpen: false,
     hookEditIsNew: false,
+    hookSnapshot: '',
     hookForm: null,              // editing draft
     hookSaving: false,
     hookSyncBusy: {},            // { "id:target": true }
@@ -105,27 +106,43 @@ export function hooksState() {
       };
     },
 
-    openNewHook() {
-      this.hookForm = this.blankHookForm();
-      this.hookEditIsNew = true;
-      this.hookEditOpen = true;
+    get hookEditDirty() {
+      return !!this.hookForm && JSON.stringify(this.hookForm) !== this.hookSnapshot;
     },
 
-    openHookEditor(hook) {
-      this.hookForm = this.hookFormFrom(hook);
-      this.hookEditIsNew = false;
-      this.hookEditOpen = true;
+    async canReplaceHook() {
+      if (this.hookSaving || this.hookAIBusy || this.hookSuggestBusy) return false;
+      return !this.hookEditDirty || await this.confirmDiscard('Hook 草稿');
     },
 
-    openHookTemplate(template) {
+    setHookEditor(form, isNew, original = form) {
+      this.hookForm = form;
+      this.hookSnapshot = JSON.stringify(original);
+      this.hookEditIsNew = isNew;
+      this.hookEditOpen = true;
+      this.hookAIInstruction = '';
+    },
+
+    async openNewHook() {
+      if (await this.canReplaceHook()) this.setHookEditor(this.blankHookForm(), true);
+    },
+
+    async openHookEditor(hook) {
+      if (await this.canReplaceHook()) this.setHookEditor(this.hookFormFrom(hook), false);
+    },
+
+    async openHookTemplate(template) {
+      if (!(await this.canReplaceHook())) return;
       const copy = JSON.parse(JSON.stringify(template || {}));
-      this.hookForm = this.hookFormFrom(copy);
-      this.hookEditIsNew = true;
-      this.hookEditOpen = true;
+      this.setHookEditor(this.hookFormFrom(copy), true, this.blankHookForm());
       this.hookTemplateGalleryOpen = false;
     },
 
-    closeHookEditor() {
+    async closeHookEditor() {
+      if (await this.canReplaceHook()) this.resetHookEditor();
+    },
+
+    resetHookEditor() {
       this.hookEditOpen = false;
       this.hookForm = null;
       this.hookEditIsNew = false;
@@ -136,7 +153,7 @@ export function hooksState() {
     closeHookTemplateGallery() { this.hookTemplateGalleryOpen = false; },
 
     async saveHook() {
-      if (!this.hookForm) return;
+      if (!this.hookForm || this.hookSaving || this.hookAIBusy || this.hookSuggestBusy) return;
       this.hookSaving = true;
       try {
         const hook = this.hookFromForm();
@@ -156,7 +173,7 @@ export function hooksState() {
           resynced.push('Codex');
         }
         await this.loadHooks();
-        this.closeHookEditor();
+        this.resetHookEditor();
         const note = resynced.length ? `，已同步到 ${resynced.join(' / ')}` : '';
         this.showSuccess(`Hook「${hook.name || id}」已保存${note}`);
       } catch (e) {
@@ -203,15 +220,14 @@ export function hooksState() {
     },
 
     async suggestHook() {
+      if (this.hookSuggestBusy || this.hookAIBusy || this.hookSaving) return;
       const desc = (this.hookSuggestDesc || '').trim();
       if (!desc) { this.showError('请先填写钩子的自然语言描述'); return; }
       this.hookSuggestBusy = true;
       try {
+        if (this.hookEditDirty && !(await this.confirmDiscard('Hook 草稿'))) return;
         const draft = await SuggestHookFromDescription(desc);
-        if (!this.hookForm) this.hookForm = this.blankHookForm();
-        this.hookForm = this.hookFormFrom(draft);
-        this.hookEditIsNew = true;
-        this.hookEditOpen = true;
+        this.setHookEditor(this.hookFormFrom(draft), true, this.blankHookForm());
         this.showSuccess('AI 已生成钩子草稿，请确认后保存');
       } catch (e) {
         this.showError(`AI 起草失败: ${e}`);
@@ -221,6 +237,7 @@ export function hooksState() {
     },
 
     async optimizeHookWithAI() {
+      if (this.hookAIBusy || this.hookSuggestBusy || this.hookSaving) return;
       const inst = (this.hookAIInstruction || '').trim();
       if (!inst) { this.showError('请先填写优化指令'); return; }
       if (!this.hookForm) return;
