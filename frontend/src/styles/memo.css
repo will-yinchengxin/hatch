@@ -3,22 +3,14 @@
    detail panel. Words: capture → dictionary/AI draft → explicit save.
    Review: one flashcard at a time, keys Space / 1 / 2 / 3. */
 .memo-main .settings-section { margin-bottom: 14px; }
-.ai-sidenav-group {
-  padding: 10px 12px 4px;
-  color: var(--text-dim);
-  font-size: 11px;
-  font-weight: 600;
-  letter-spacing: 0.04em;
-}
-.ai-sidenav-group:first-child { padding-top: 0; }
 .ai-sidenav-count.is-warn { background: rgba(185,76,63,0.12); color: var(--red); }
 .hero-stat-warn { border-color: rgba(185,76,63,0.35); }
 .hero-stat-warn .hero-stat-total { color: var(--red); }
 
-/* compact hero shared by workbench + memo: text grows, stat cards fixed */
+/* Compact hero shared by Workbench and Memo. */
 .hero-compact > div:first-child { flex: 1 1 0; }
-.ai-hero.hero-compact .hero-stats { flex: 0 0 auto; grid-template-columns: repeat(4, 104px); max-width: none; }
-.ai-hero.scripts-hero .hero-stats { grid-template-columns: repeat(3, 108px); }
+.ai-hero.hero-compact .hero-stats { flex: 0 1 480px; grid-template-columns: repeat(4, minmax(100px, 1fr)); max-width: none; }
+.ai-hero.scripts-hero .hero-stats { flex: 0 0 auto; grid-template-columns: repeat(3, 108px); }
 
 .memo-split { display: grid; grid-template-columns: minmax(0, 1fr); gap: 14px; align-items: start; }
 .memo-split.has-detail { grid-template-columns: minmax(0, 1fr) minmax(300px, 360px); }
@@ -244,16 +236,31 @@ input.vocab-word-input.vocab-word-input { font-size: 18px; }
 
 @media (max-width: 1100px) {
   .memo-split.has-detail { grid-template-columns: minmax(0, 1fr) 300px; }
-  .ai-hero.hero-compact .hero-stats { grid-template-columns: repeat(4, 92px); }
   .ai-hero.scripts-hero .hero-stats { grid-template-columns: repeat(3, 92px); }
 }
 @media (max-width: 900px) {
   .memo-split.has-detail { grid-template-columns: 1fr; }
-  .memo-detail { position: static; max-height: none; }
+  .memo-detail { position: static; max-height: none; scroll-margin-top: 60px; }
   .memo-storage-form { grid-template-columns: 1fr; }
 }
 @media (max-width: 820px) {
   .ai-hero.hero-compact .hero-stats,
   .ai-hero.scripts-hero .hero-stats { flex: 1 1 100%; grid-template-columns: repeat(auto-fit, minmax(90px, 1fr)); }
-  .ai-sidenav-group { display: none; }
+}
+
+.memo-quick-title {
+  width: 100%;
+  overflow-wrap: anywhere;
+}
+.memo-field-error {
+  margin: 0;
+  color: var(--red);
+  font-size: 12px;
+}
+
+.vocab-loading {
+  margin: 0;
+  padding: 6px 10px;
+  border-radius: var(--radius-sm);
+  background: var(--surface-3);
 }

@@ -7,11 +7,13 @@
                 <p class="muted text-sm mcp-page-sub">管理 Claude Code、Codex 和 Antigravity 的 MCP 配置。添加和编辑会先显示变更预览。</p>
               </div>
               <div class="mcp-head-actions">
-                <button class="btn-sm" @click="loadMCP(true)" :aria-busy="mcpCLILoading" :disabled="mcpCLILoading" title="额外调用 claude mcp list / codex mcp list，显示插件和 claude.ai 连接器（约 10 秒）">↻ 含插件/连接器</button>
-                <button class="btn-sm" @click="probeAllMCP()" :aria-busy="mcpProbingAll" :disabled="mcpProbingAll">测试全部</button>
+                <button class="btn-sm" @click="loadMCP(true)" :aria-busy="mcpCLILoading" :disabled="mcpLoading || mcpCLILoading || mcpProbingAll" title="额外调用 claude mcp list / codex mcp list，显示插件和 claude.ai 连接器（约 10 秒）">↻ 含插件/连接器</button>
+                <button class="btn-sm" @click="probeAllMCP()" :aria-busy="mcpProbingAll" :disabled="mcpLoading || mcpCLILoading || mcpProbingAll"
+                        x-text="mcpProbingAll ? '测试中 (' + mcpProbeProgress.done + '/' + mcpProbeProgress.total + ')' : '测试全部'"></button>
                 <button class="btn-sm btn-primary" @click="openMCPAdd('paste')">+ 添加 MCP</button>
               </div>
             </div>
+            <p class="muted text-sm" role="status" x-show="mcpCLILoading">正在探测插件与连接器…</p>
 
             <div class="mcp-filter-bar">
               <div class="skill-filter-tabs">
@@ -20,7 +22,11 @@
                           @click="mcpFilter=f[0]" x-text="f[1]"></button>
                 </template>
               </div>
-              <input type="search" x-model="mcpSearch" placeholder="搜索名称 / 命令 / URL…" class="skill-search-input" />
+              <div class="clearable-search">
+                <input aria-label="搜索名称 / 命令 / URL" data-clear-search type="search" x-model="mcpSearch" placeholder="搜索名称 / 命令 / URL…" class="skill-search-input" />
+                <button type="button" class="search-clear icon-btn" x-show="mcpSearch"
+                  @click="clearSearchInput($el.previousElementSibling, true)" aria-label="清除搜索" title="清除搜索">✕</button>
+              </div>
             </div>
 
             <div class="mcp-sources" x-show="mcpInventory">
@@ -140,11 +146,11 @@
 
           <!-- Add / edit / copy -->
           <template x-if="mcpAdd">
-            <div class="modal-backdrop" @click.self="closeMCPAdd()" @keydown.escape.window="closeMCPAdd()">
+            <div class="modal-backdrop" data-escape-modal="closeMCPAdd" @click.self="closeMCPAdd()">
               <div class="modal-panel mcp-add-panel" role="dialog" aria-modal="true" aria-labelledby="mcpAddTitle">
                 <div class="modal-head">
                   <h3 id="mcpAddTitle" x-text="mcpAdd.mode === 'edit' ? ('编辑「' + mcpAdd.form.name + '」· ' + mcpAdd.editLabel) : (mcpAdd.copyFrom ? ('复制「' + mcpAdd.form.name + '」（来自 ' + mcpAdd.copyFrom + '）') : '添加 MCP')"></h3>
-                  <button class="icon-btn" @click="closeMCPAdd()" title="关闭">✕</button>
+                  <button class="icon-btn" @click="closeMCPAdd()" :disabled="mcpAdd.applying || mcpAdd.previewing" title="关闭" aria-label="关闭">✕</button>
                 </div>
                 <div class="mcp-add-body">
                   <div class="skill-filter-tabs mcp-add-tabs" x-show="mcpAdd.mode === 'add' && !mcpAdd.copyFrom">
@@ -181,7 +187,11 @@
                     <div class="mcp-add-step">
                       <p class="muted text-sm">官方 MCP Registry：输入精确名称（如 <code>io.github.github/github-mcp-server</code>）直接获取安装信息；输入关键词则按名称搜索（结果未排序，噪声较多）。</p>
                       <div class="mcp-registry-search">
-                        <input class="field-input" x-model="mcpAdd.registryQuery" @keydown.enter="searchMCPRegistry()" placeholder="名称或关键词" />
+                        <div class="clearable-search">
+                          <input aria-label="名称或关键词" data-clear-search class="field-input" x-model="mcpAdd.registryQuery" @keydown.enter="searchMCPRegistry()" placeholder="名称或关键词" />
+                          <button type="button" class="search-clear icon-btn" x-show="mcpAdd.registryQuery"
+                            @click="clearSearchInput($el.previousElementSibling, true)" aria-label="清除搜索" title="清除搜索">✕</button>
+                        </div>
                         <button class="btn-primary" @click="searchMCPRegistry()" :aria-busy="mcpAdd.registryBusy" :disabled="mcpAdd.registryBusy">查询</button>
                       </div>
                       <p class="muted text-sm" x-show="mcpAdd.registryLooked && mcpAdd.registryHits.length === 0">没有结果。Registry 只按名称子串匹配，可尝试更短的关键词或精确名称。</p>
@@ -211,7 +221,7 @@
                         <div class="mcp-notes">
                           <p x-show="mcpAdd.form.description" x-text="mcpAdd.form.description"></p>
                           <template x-for="n in [...mcpAdd.parseNotes, ...(mcpAdd.form.notes || [])]" :key="n"><p class="muted text-sm" x-text="'· ' + n"></p></template>
-                          <a class="text-sm" x-show="mcpAdd.form.homepage" :href="mcpAdd.form.homepage" target="_blank" x-text="mcpAdd.form.homepage"></a>
+                          <a class="text-sm" x-show="mcpAdd.form.homepage" :href="mcpAdd.form.homepage" @click.prevent="lbOpen(mcpAdd.form.homepage)" x-text="mcpAdd.form.homepage"></a>
                         </div>
                       </template>
 
@@ -264,7 +274,7 @@
                               <input class="field-input" :class="r.required && !String(r.value || '').replace(/^Bearer\s*/, '').trim() ? 'mcp-input-missing' : ''" :type="r.secret && !mcpAdd.reveal[kind + idx] ? 'password' : 'text'" x-model="r.value" @input="mcpAdd.plan=null" :placeholder="r.desc || (r.required ? '必填' : 'VALUE')" autocomplete="off" />
                               <span class="mcp-row-tools">
                                 <button class="icon-btn" x-show="r.secret" @click="mcpAdd.reveal = { ...mcpAdd.reveal, [kind + idx]: !mcpAdd.reveal[kind + idx] }" title="显示 / 隐藏">👁</button>
-                                <button class="icon-btn danger" @click="removeMCPFormRow(kind, idx); mcpAdd.plan=null">✕</button>
+                                <button class="icon-btn danger" @click="removeMCPFormRow(kind, idx); mcpAdd.plan=null" title="删除此行" aria-label="删除此行">✕</button>
                               </span>
                             </div>
                           </template>

@@ -116,7 +116,11 @@
 
                     <div class="lb-list-head">
                       <span>完整排名</span>
-                      <input type="search" class="lb-search" placeholder="筛选模型或厂商" x-model="lbQuery" aria-label="筛选模型或厂商">
+                      <div class="clearable-search">
+                        <input data-clear-search type="search" class="lb-search" placeholder="筛选模型或厂商" x-model="lbQuery" aria-label="筛选模型或厂商">
+                        <button type="button" class="search-clear icon-btn" x-show="lbQuery"
+                          @click="clearSearchInput($el.previousElementSibling, true)" aria-label="清除搜索" title="清除搜索">✕</button>
+                      </div>
                     </div>
                     <ol class="lb-list">
                       <li class="lb-row lb-row-head" aria-hidden="true">

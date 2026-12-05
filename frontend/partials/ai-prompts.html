@@ -19,7 +19,7 @@
                     <span class="prompt-status-off" x-show="!(promptTemplates[op.key]||'').trim()">○ 使用默认</span>
                     <button class="btn-edit" type="button" @click="togglePromptDefault(op.key)" x-text="promptDefaultsOpen[op.key] ? '收起默认' : '查看默认'"></button>
                     <button class="btn-edit" type="button" @click="copyToClipboard(promptDefaults[op.key], '默认 Prompt')" title="复制默认 Prompt 到剪贴板">⧉ 复制默认</button>
-                    <button class="btn-edit" type="button" @click="useDefaultAsTemplate(op.key)" title="把默认 Prompt 复制到下面，方便基于它修改">↓ 以默认为模板</button>
+                    <button class="btn-edit" type="button" @click="useDefaultAsTemplate(op.key)" :disabled="!promptSnapshot" title="把默认 Prompt 复制到下面，方便基于它修改">↓ 以默认为模板</button>
                   </span>
                 </label>
 
@@ -31,6 +31,7 @@
 
                 <textarea
                   x-model="promptTemplates[op.key]"
+                  :disabled="!promptSnapshot"
                   placeholder="留空 = 使用上方默认；填入内容则完全替换。"
                   class="field-textarea"
                   rows="4"
@@ -39,8 +40,8 @@
               </div>
             </template>
             <div class="prompt-actions-row prompt-save-bar">
-              <button @click="savePromptTemplates()" :aria-busy="promptSaving">💾 保存模板</button>
-              <button class="secondary" @click="resetPromptTemplate()">↺ 全部清空（恢复默认）</button>
+              <button class="btn-sm active" @click="savePromptTemplates()" :aria-busy="promptSaving" :disabled="!promptSnapshot || promptSaving || promptLoading">💾 保存模板</button>
+              <button class="btn-sm" @click="resetPromptTemplate()" :disabled="!promptSnapshot || promptSaving || promptLoading">↺ 全部清空（恢复默认）</button>
             </div>
           </section>
         </div>

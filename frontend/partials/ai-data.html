@@ -1,6 +1,16 @@
         <!-- ══ 数据目录 / 清理 ══════════════════════════════════════════ -->
         <div x-show="aiSubTab==='data'">
           <section class="settings-section">
+            <div class="section-header-row">
+              <h3>系统启动</h3>
+              <label class="autolaunch-toggle" :class="{ active: autoLaunchEnabled }" title="登录 macOS 时启动 Hatch">
+                <input type="checkbox" x-model="autoLaunchEnabled" @change="toggleAutoLaunch()" :disabled="autoLaunchSaving" />
+                <span>开机自启</span>
+                <strong x-text="autoLaunchEnabled ? '已开启' : '已关闭'" aria-hidden="true"></strong>
+              </label>
+            </div>
+          </section>
+          <section class="settings-section">
             <h3>存储位置</h3>
             <p class="ai-section-desc">AI 调用日志与 Skills 主目录的位置，留空使用默认路径。</p>
             <div class="data-paths-grid">
@@ -22,8 +32,8 @@
               </div>
             </div>
             <div class="export-actions data-paths-actions">
-              <button class="btn-sm active" @click="saveDataPaths()" :aria-busy="dataPathsSaving">保存</button>
-              <button class="btn-sm" @click="resetDataPaths()">恢复默认</button>
+              <button class="btn-sm active" @click="saveDataPaths()" :aria-busy="dataPathsSaving" :disabled="dataPathsSaving">保存</button>
+              <button class="btn-sm" @click="resetDataPaths()" :disabled="dataPathsSaving">恢复默认</button>
             </div>
           </section>
           <section class="settings-section ai-section">
@@ -36,17 +46,17 @@
             <div class="retention-form">
               <div>
                 <label class="field-label">AI 日志保留天数</label>
-                <input type="number" min="1" max="365" x-model.number="retention.traceRetainDays" class="field-input" />
+                <input type="number" min="1" max="365" :disabled="!retentionSnapshot" x-model.number="retention.traceRetainDays" class="field-input" />
               </div>
               <div>
                 <label class="field-label">运行历史保留天数</label>
-                <input type="number" min="1" max="365" x-model.number="retention.runsRetainDays" class="field-input" />
+                <input type="number" min="1" max="365" :disabled="!retentionSnapshot" x-model.number="retention.runsRetainDays" class="field-input" />
               </div>
               <div>
                 <label class="field-label">每脚本保留次数上限</label>
-                <input type="number" min="1" max="1000" x-model.number="retention.runsKeepPerName" class="field-input" />
+                <input type="number" min="1" max="1000" :disabled="!retentionSnapshot" x-model.number="retention.runsKeepPerName" class="field-input" />
               </div>
-              <button @click="saveRetention()" :aria-busy="retentionSaving">💾 保存策略</button>
+              <button class="btn-sm active" @click="saveRetention()" :disabled="!retentionSnapshot || retentionSaving || dataInventoryLoading" :aria-busy="retentionSaving">💾 保存策略</button>
             </div>
             <div class="retention-note">
               策略保存后立即应用一次；之后每小时自动执行；App 启动时也会自动应用。
@@ -79,11 +89,13 @@
                   </div>
                 </div>
               </template>
-              <div class="data-empty" x-show="!dataInventory.length">加载中…</div>
+              <p class="data-empty" role="status" x-show="dataInventoryLoading">正在读取存储清单…</p>
+              <p class="data-empty text-err" role="status" x-show="dataInventoryError" x-text="dataInventoryError"></p>
+              <p class="data-empty" x-show="!dataInventoryLoading && !dataInventoryError && !dataInventory.length">存储清单为空。</p>
             </div>
 
             <div class="prompt-actions-row">
-              <button class="secondary" @click="loadDataInventory()">↻ 刷新</button>
+              <button class="btn-sm" @click="loadDataInventory()" :disabled="dataInventoryLoading" :aria-busy="dataInventoryLoading">↻ 刷新</button>
             </div>
           </section>
 

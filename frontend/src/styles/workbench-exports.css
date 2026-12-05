@@ -199,3 +199,5 @@ details[open] .export-preview-toggle::before {
   font-size: 11px;
   overflow-x: auto;
 }
+
+.inline-export-input[aria-invalid="true"] { border-color: var(--red); }

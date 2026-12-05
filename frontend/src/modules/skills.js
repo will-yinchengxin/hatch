@@ -23,11 +23,14 @@ export function skillsState() {
       { id: 'antigravity', label: 'Antigravity', field: 'inAntigravity', dir: '~/.gemini/config/skills' },
     ],
     skillBatchBusy: false,
+    skillBatchProgress: { done: 0, total: 0 },
     skillsLoading: false,
     skillSearch: '',
     skillFilter: 'all',   // 'all' | 'claude' | 'codex'
     skillEditTarget: null,   // skill name being edited, or null
     skillEditContent: '',
+    skillEditOriginal: '',
+    skillEditLoading: false,
     skillEditSaving: false,
     skillEditIsNew: false,
     skillNewName: '',
@@ -46,25 +49,51 @@ export function skillsState() {
       finally { this.skillsLoading = false; }
     },
 
+    get skillEditDirty() {
+      return !!this.skillEditTarget && this.skillEditContent !== this.skillEditOriginal;
+    },
+
     async openSkillEditor(name) {
+      if (name === this.skillEditTarget || !(await this.canReplaceSkill())) return;
+      this.skillEditLoading = true;
       try {
-        this.skillEditContent = await GetSkillContent(name);
-        this.skillEditTarget = name;
-        this.skillEditIsNew = false;
+        this.setSkillEditor(name, await GetSkillContent(name), false);
       } catch (e) { this.showError(`读取 Skill 失败: ${e}`); }
+      finally { this.skillEditLoading = false; }
     },
 
     async openNewSkillEditor() {
       const name = (this.skillNewName || '').trim();
       if (!name) { this.showError('请先输入 Skill 名称'); return; }
       if (!/^[\w-]+$/.test(name)) { this.showError('名称只能含字母、数字、连字符'); return; }
-      this.skillEditContent = await CreateSkillTemplate(name);
-      this.skillEditTarget = name;
-      this.skillEditIsNew = true;
-      this.skillNewName = '';
+      if (!(await this.canReplaceSkill())) return;
+      this.skillEditLoading = true;
+      try {
+        this.setSkillEditor(name, await CreateSkillTemplate(name), true);
+        this.skillNewName = '';
+      } catch (e) { this.showError(`创建 Skill 草稿失败: ${e}`); }
+      finally { this.skillEditLoading = false; }
     },
 
-    closeSkillEditor() {
+    setSkillEditor(name, content, isNew) {
+      this.skillEditTarget = name;
+      this.skillEditContent = content;
+      this.skillEditOriginal = content;
+      this.skillEditIsNew = isNew;
+      this.skillAIInstruction = '';
+    },
+
+    async canReplaceSkill() {
+      if (this.skillEditLoading || this.skillEditSaving || this.skillAIBusy) return false;
+      return !this.skillEditDirty || await this.confirmDiscard('Skill 草稿');
+    },
+
+    async closeSkillEditor() {
+      if (await this.canReplaceSkill()) this.resetSkillEditor();
+    },
+
+    resetSkillEditor() {
+      this.skillAIInstruction = '';
       this.skillEditTarget = null;
       this.skillEditContent = '';
       this.skillEditIsNew = false;
@@ -74,7 +103,7 @@ export function skillsState() {
     skillAIInstruction: '',
     skillAIBusy: false,
     async optimizeSkillWithAI() {
-      if (!this.skillEditTarget) return;
+      if (!this.skillEditTarget || this.skillAIBusy || this.skillEditSaving || this.skillEditLoading) return;
       const instruction = (this.skillAIInstruction || '').trim();
       if (!instruction) {
         this.showError('请先填写优化指令，例如"补全 frontmatter / 加触发词 / 重写工作流程"');
@@ -95,7 +124,7 @@ export function skillsState() {
     },
 
     async saveSkillContent() {
-      if (!this.skillEditTarget) return;
+      if (!this.skillEditTarget || this.skillEditSaving || this.skillAIBusy || this.skillEditLoading) return;
       this.skillEditSaving = true;
       try {
         const name = this.skillEditTarget;
@@ -114,7 +143,7 @@ export function skillsState() {
           }
         }
         await this.loadSkills();
-        this.closeSkillEditor();
+        this.resetSkillEditor();
         const syncNote = resynced.length ? `，已同步到 ${resynced.join(' / ')}` : '';
         if (failures.length) this.showError(`Skill「${name}」已保存${syncNote}，同步失败：${failures.join('、')}`);
         else this.showSuccess(`Skill「${name}」已保存${syncNote}`);
@@ -126,7 +155,7 @@ export function skillsState() {
       if (!(await this.askConfirm(`仅从 Hatch 主库删除 Skill「${name}」？`))) return;
       try {
         await DeleteSkill(name);
-        if (this.skillEditTarget === name) this.closeSkillEditor();
+        if (this.skillEditTarget === name) this.resetSkillEditor();
         await this.loadSkills();
         this.showSuccess(`Skill「${name}」已从 Hatch 主库删除`);
       } catch (e) { this.showError(`删除 Skill 失败: ${e}`); }
@@ -137,7 +166,7 @@ export function skillsState() {
       if (!(await this.askConfirm(`从 ${locations} 全部删除 Skill「${name}」？此操作不可撤销。`))) return;
       try {
         await DeleteSkillEverywhere(name);
-        if (this.skillEditTarget === name) this.closeSkillEditor();
+        if (this.skillEditTarget === name) this.resetSkillEditor();
         await this.loadSkills();
         this.showSuccess(`Skill「${name}」已从 ${locations} 删除`);
       } catch (e) { this.showError(`删除 Skill 失败: ${e}`); }
@@ -240,6 +269,7 @@ export function skillsState() {
 
     async applySkillBatch(entries, enabled) {
       if (this.skillBatchBusy) return;
+      this.skillBatchProgress = { done: 0, total: entries.length };
       this.skillBatchBusy = true;
       let succeeded = 0;
       const failures = [];
@@ -250,7 +280,7 @@ export function skillsState() {
             succeeded++;
           } catch (e) {
             failures.push(`${skill.name} · ${client.label}（${e}）`);
-          }
+          } finally { this.skillBatchProgress.done++; }
         }
         await this.loadSkills();
         const summary = enabled ? `已同步 ${succeeded} 项` : `已取消 ${succeeded} 项同步`;

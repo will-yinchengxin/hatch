@@ -20,11 +20,14 @@ export function settingsState() {
 
     // v1.3+: data dir inventory & retention
     dataInventory: [],
+    dataInventoryLoading: false,
+    dataInventoryError: '',
     backupBusy: false,
     backupResult: null,      // ExportBackup result { path, size, numFiles }
     backupImportPath: '',
     retention: { traceRetainDays: 3, runsRetainDays: 14, runsKeepPerName: 50 },
     retentionSaving: false,
+    retentionSnapshot: '',
 
     autoLaunchEnabled: false,
     autoLaunchSaving: false,
@@ -68,21 +71,38 @@ export function settingsState() {
     },
 
     // v1.3+: data dir inventory + retention
+    get retentionDirty() {
+      return !!this.retentionSnapshot && JSON.stringify(this.retention) !== this.retentionSnapshot;
+    },
+
     async loadDataInventory() {
+      if (this.dataInventoryLoading) return;
+      this.dataInventoryLoading = true;
+      this.dataInventoryError = '';
       try {
-        this.dataInventory = (await GetAppDataInventory()) || [];
-        const r = await GetRetentionPolicy();
-        this.retention = {
-          traceRetainDays: r.traceRetainDays || 3,
-          runsRetainDays: r.runsRetainDays || 14,
-          runsKeepPerName: r.runsKeepPerName || 50,
-        };
-      } catch (e) { this.showError(`加载数据目录失败: ${e}`); }
+        const [inventory, policy] = await Promise.allSettled([GetAppDataInventory(), GetRetentionPolicy()]);
+        if (inventory.status === 'fulfilled') this.dataInventory = inventory.value || [];
+        else this.dataInventoryError = `加载存储清单失败：${inventory.reason}`;
+
+        if (policy.status === 'rejected') this.showError(`加载保留策略失败: ${policy.reason}`);
+        else if (policy.value && !this.retentionDirty) {
+          const r = policy.value;
+          this.retention = {
+            traceRetainDays: r.traceRetainDays || 3,
+            runsRetainDays: r.runsRetainDays || 14,
+            runsKeepPerName: r.runsKeepPerName || 50,
+          };
+          this.retentionSnapshot = JSON.stringify(this.retention);
+        }
+      } finally { this.dataInventoryLoading = false; }
     },
     async saveRetention() {
+      if (!this.retentionSnapshot || this.retentionSaving || this.dataInventoryLoading) return;
+      const policy = { ...this.retention };
       this.retentionSaving = true;
       try {
-        await SaveRetentionPolicy(this.retention.traceRetainDays|0, this.retention.runsRetainDays|0, this.retention.runsKeepPerName|0);
+        await SaveRetentionPolicy(policy.traceRetainDays|0, policy.runsRetainDays|0, policy.runsKeepPerName|0);
+        this.retentionSnapshot = JSON.stringify(policy);
         this.showSuccess('保留策略已保存并立即应用。');
         await this.loadDataInventory();
       } catch (e) { this.showError(`保存失败: ${e}`); }
@@ -119,6 +139,7 @@ export function settingsState() {
     },
 
     async saveDataPaths() {
+      if (this.dataPathsSaving) return;
       this.dataPathsSaving = true;
       try {
         await SaveAppDataPaths(
@@ -132,6 +153,8 @@ export function settingsState() {
     },
 
     async resetDataPaths() {
+      if (this.dataPathsSaving) return;
+      if (!(await this.askConfirm('要将 AI 调用日志与 Skills 的存储路径恢复为默认路径吗？', { title: '恢复默认路径', confirmText: '恢复默认' }))) return;
       this.dataPathsForm = { traceLogDir: '', skillsDir: '' };
       await this.saveDataPaths();
     },

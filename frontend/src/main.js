@@ -30,15 +30,16 @@ window.hatchApp = function () {
     modules: { workbench: true, ai: true, vpn: true, memo: true, host: true },
 
     loading: false,
-    error: '',
-    errorTimer: null,
-    success: '',
-    successTimer: null,
+    headerRefreshing: false,
+    toasts: [],
+    nextToastID: 0,
 
     confirmDialog: { open: false, title: '', message: '', confirmText: '', danger: true },
     confirmResolve: null,
+    confirmReturnFocus: null,
 
     async init() {
+      this.setupOverlayKeys();
       this.applyInitialRoute();
       await this.loadModules({ init: true });
       await this.loadConfig();
@@ -46,13 +47,6 @@ window.hatchApp = function () {
       await this.scanAll();
       // Selection can change via list clicks, ⌘K, ↑/↓ or a restored state.
       this.$watch('wbSelected', () => this.wbCheckHealth(this.wbCurrent));
-      // VPN code reports through vpnMsg; show it as a toast like every other
-      // module instead of a banner that pushes the page down.
-      this.$watch('vpnMsg', (v) => {
-        if (!v) return;
-        if (/失败|未保存|请输入|错误/.test(v)) this.showError(v); else this.showSuccess(v);
-        this.vpnMsg = '';
-      });
       this.wbCheckHealth(this.wbCurrent);
       if (this.tab === 'scripts' && this.wbSubTab === 'env') this.envLoad();
       this.loadDataPaths();
@@ -83,22 +77,73 @@ window.hatchApp = function () {
       return this.modules[key] !== false;
     },
 
-    async openTab(tab, sub) {
-      if (!this.moduleOn(tab)) return;
+    get visibleTabs() {
+      return ['scripts', 'ai', 'vpn', 'host', 'memo'].filter(tab => this.moduleOn(tab));
+    },
+
+    get currentSubTab() {
+      return this[{ scripts: 'wbSubTab', ai: 'aiSubTab', vpn: 'vpnSubTab', memo: 'memoSubTab', host: 'hostSubTab' }[this.tab]];
+    },
+
+    confirmDiscard(label) {
+      if (this.confirmDialog.open) return Promise.resolve(false);
+      return this.askConfirm(`放弃未保存的${label}？`, {
+        title: '放弃修改？', confirmText: '放弃修改',
+      });
+    },
+
+    async canLeaveCurrentView({ targetTab = this.tab, targetSub = this.currentSubTab, reason } = {}) {
+      if (this.confirmDialog.open) return false;
+      if (targetTab === this.tab && targetSub === this.currentSubTab && reason !== 'refresh') return true;
+      const pages = {
+        scripts: () => this.wbCanLeave(),
+        ai: () => this.aiCanLeave(),
+        vpn: () => this.vpnCanLeave(reason === 'refresh' || targetTab !== 'vpn' ? null : targetSub),
+        memo: () => this.memoCanLeave(),
+        host: async () => {
+          if (this.hostAlertSaving) { this.showError('正在保存中，请稍候'); return false; }
+          if (!this.hostAlertsDirty) return true;
+          if (!(await this.confirmDiscard('异常通知设置'))) return false;
+          this.hostRestoreAlerts();
+          return true;
+        },
+      };
+      return pages[this.tab]();
+    },
+
+    scrollPageTop() {
+      window.scrollTo(0, 0);
+    },
+
+    async openTab(tab, sub, { force = false } = {}) {
+      if (!this.moduleOn(tab)) return false;
       const previous = this.tab;
-      if (previous === 'vpn' && tab !== 'vpn') {
-        if (this.moduleOn('vpn') && !(await this.vpnCanLeave(null))) return;
-        this.stopVPNConnectionPolling();
+      if (!force) {
+        if (!(await this.canLeaveCurrentView({ targetTab: tab, targetSub: sub }))) return false;
+        if (!this.moduleOn(tab) || this.tab !== previous) return false;
       }
-      if (this.tab === 'host') this.hostStopSampling();
+      if (previous === tab && (!sub || sub === this.currentSubTab)) return true;
+      if (previous === 'vpn' && tab !== 'vpn') this.stopVPNConnectionPolling();
+      if (previous === 'host' && tab !== 'host') this.hostStopSampling();
       this.tab = tab;
-      if (tab === 'ai') { this.loadAITraces(); this.loadAIHeroStats(); this.aiGo(sub || this.aiSubTab); }
-      else if (tab === 'vpn' && previous !== 'vpn') {
-        if (this.vpnSubTab !== 'overview') this.loadVPNOverview();
-        this.vpnGo(this.vpnSubTab, { initial: true });
+      this.scrollPageTop();
+      if (tab === 'ai') {
+        this.loadAITraces();
+        this.loadAIHeroStats();
+        await this.aiGo(sub || this.aiSubTab, { checked: true });
+      } else if (tab === 'vpn') {
+        const destination = sub || this.vpnSubTab;
+        if (previous !== 'vpn' && destination !== 'overview') this.loadVPNOverview();
+        await this.vpnGo(destination, { initial: previous !== 'vpn', checked: true });
+      } else if (tab === 'memo') {
+        await this.memoGo(sub || this.memoSubTab, { checked: true });
+      } else if (tab === 'host') {
+        await this.openHost(sub || this.hostSubTab, { checked: true });
+      } else {
+        await this.wbGo(sub || this.wbSubTab, { checked: true });
+        if (this.wbSubTab === 'scripts' && this.wbCurrent) this.wbOpenPane(this.wbPane);
       }
-      else if (tab === 'memo') this.loadMemoModule();
-      else if (tab === 'host') this.openHost(sub || this.hostSubTab);
+      return true;
     },
 
     // Re-reads module visibility from config.json; if the current tab was
@@ -122,7 +167,7 @@ window.hatchApp = function () {
       if (init) {
         this.tab = next;
       } else {
-        this.openTab(next);
+        await this.openTab(next, undefined, { force: true });
       }
     },
 
@@ -184,7 +229,7 @@ window.hatchApp = function () {
 
       EventsOn('memo:reminder', (item) => {
         this.showSuccess(`备忘提醒：${item.title || '待办事项'}`);
-        this.loadMemoModule();
+        this.loadMemoModule({ includeSettings: false });
       });
 
       EventsOn('executor:log', (ev) => {
@@ -218,37 +263,171 @@ window.hatchApp = function () {
       });
     },
 
-    // Wails' macOS WebView does not implement the JS confirm panel, so
-    // window.confirm() silently returns false. Every destructive action awaits
-    // this in-app dialog instead.
+    get topModal() {
+      // Equal-z-index backdrops paint in DOM order.
+      const modals = Array.from(document.querySelectorAll('[data-escape-modal]'))
+        .filter(el => el.getClientRects().length > 0);
+      return modals[modals.length - 1];
+    },
+
+    setupOverlayKeys() {
+      const previous = window.__hatchOverlayKeys;
+      if (previous) {
+        window.removeEventListener('keydown', previous, true);
+        window.removeEventListener('keyup', previous, true);
+      }
+      let escapeConsumed = false;
+      window.__hatchOverlayKeys = (e) => {
+        if (e.type === 'keyup') {
+          // Inline editors can also handle Esc on keyup.
+          if (e.key === 'Escape' && escapeConsumed) {
+            escapeConsumed = false;
+            e.preventDefault();
+            e.stopImmediatePropagation();
+          }
+          return;
+        }
+        if (e.isComposing || e.keyCode === 229) return;
+        if (e.key === 'Tab' && this.confirmDialog.open) {
+          this.trapConfirmFocus(e);
+          return;
+        }
+        if (e.key !== 'Escape') {
+          this.handleViewShortcut(e);
+          return;
+        }
+        if (e.repeat && escapeConsumed) {
+          e.preventDefault();
+          e.stopImmediatePropagation();
+          return;
+        }
+        const modal = this.topModal;
+        let close;
+        const search = e.target?.closest?.('.clearable-search')?.querySelector('[data-clear-search]');
+        const scopedSearch = search && !this.confirmDialog.open && (!modal || modal.contains(search));
+        if (this.confirmDialog.open) close = () => this.settleConfirm(false);
+        else if (scopedSearch && search.value) close = () => this.clearSearchInput(search, e.target !== search);
+        else if (scopedSearch && search.dataset.clearSearch !== 'overlay') close = () => {};
+        else if (modal) close = () => this[modal.dataset.escapeModal]();
+        else if (this.searchOpen) close = () => this.closeSearchBar();
+        else if (this.quickAIOpen) close = () => { this.quickAIOpen = false; };
+        else if (this.tab === 'memo' && this.vocabDraft) close = () => this.closeVocabDetail();
+        else if (this.tab === 'memo' && this.memoDraft) close = () => this.closeMemoDetail();
+        if (!close) return;
+        escapeConsumed = true;
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        if (!e.repeat) close();
+      };
+      window.addEventListener('keydown', window.__hatchOverlayKeys, true);
+      window.addEventListener('keyup', window.__hatchOverlayKeys, true);
+    },
+
+    clearSearchInput(input, focus = false) {
+      input.value = '';
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+      if (focus) input.focus({ preventScroll: true });
+    },
+
+    handleViewShortcut(e) {
+      if (e.defaultPrevented || !e.metaKey || e.ctrlKey || e.altKey || e.shiftKey || this.confirmDialog.open) return;
+      const modal = this.topModal;
+      if (e.key.toLowerCase() === 's') {
+        if (modal || this.searchOpen) return;
+        const save = this.currentDraftSave();
+        if (!save) return;
+        e.preventDefault();
+        if (!e.repeat) save();
+      } else if (/^[1-5]$/.test(e.key) && !modal && !this.searchOpen) {
+        const tab = this.visibleTabs[Number(e.key) - 1];
+        if (!tab) return;
+        e.preventDefault();
+        if (!e.repeat) this.openTab(tab);
+      }
+    },
+
+    currentDraftSave() {
+      if (this.tab === 'scripts') {
+        if (this.wbSubTab === 'env' && this.envDirty) return () => this.envSave();
+        if (this.wbSubTab !== 'scripts') return;
+        if (this.wbPane === 'code' && this.wbCodeDirty) return () => this.wbSaveCode();
+        if (this.wbPane === 'config' && this.wbFormDirty) return () => this.wbSaveConfig();
+      }
+      if (this.tab === 'ai') {
+        const saves = {
+          prompts: [this.promptsDirty, () => this.savePromptTemplates()],
+          skills: [this.skillEditDirty, () => this.saveSkillContent()],
+          hooks: [this.hookEditDirty, () => this.saveHook()],
+          connect: [this.providerDirty, () => this.saveProviderForm()],
+          tools: [true, () => this.saveAssistantDraft()],
+        };
+        const entry = saves[this.aiSubTab];
+        if (entry?.[0] && (this.aiSubTab !== 'tools' || this.assistantDrafts.length)) return entry[1];
+      }
+      if (this.tab === 'memo' && this.vocabDraftDirty) return () => this.saveVocabDraft();
+      if (this.tab === 'host' && this.hostAlertsDirty) return () => this.hostSaveAlerts();
+    },
+
     askConfirm(message, { title = '确认删除', confirmText = '删除', danger = true } = {}) {
       if (this.confirmResolve) this.confirmResolve(false);
+      else this.confirmReturnFocus = document.activeElement;
       this.confirmDialog = { open: true, title, message, confirmText, danger };
+      this.$nextTick(() => this.$refs.confirmCancel?.focus({ preventScroll: true }));
       return new Promise(resolve => { this.confirmResolve = resolve; });
+    },
+
+    trapConfirmFocus(e) {
+      const panel = this.$refs.confirmPanel;
+      if (!panel) return;
+      const focusable = Array.from(panel.querySelectorAll('button:not(:disabled), [tabindex="0"]'));
+      const index = focusable.indexOf(document.activeElement);
+      const next = index === -1 ? (e.shiftKey ? focusable.length - 1 : 0)
+        : (index + (e.shiftKey ? -1 : 1) + focusable.length) % focusable.length;
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      focusable[next]?.focus();
     },
 
     settleConfirm(ok) {
       const resolve = this.confirmResolve;
+      const opener = this.confirmReturnFocus;
       this.confirmResolve = null;
-      this.confirmDialog = { ...this.confirmDialog, open: false };
-      if (resolve) resolve(ok);
+      this.confirmReturnFocus = null;
+      this.confirmDialog.open = false;
+      this.$nextTick(() => {
+        if (!this.confirmDialog.open && opener?.isConnected) opener.focus({ preventScroll: true });
+      });
+      resolve?.(ok);
     },
 
-    // ── Helpers ────────────────────────────────────────────────────────
-    showError(msg) {
-      this.error = msg;
-      clearTimeout(this.errorTimer);
-      if (msg) {
-        this.errorTimer = setTimeout(() => { this.error = ''; this.errorTimer = null; }, 6000);
-      } else {
-        this.errorTimer = null;
-      }
+    showError(msg) { this.pushToast('error', msg, 6000); },
+    showSuccess(msg) { this.pushToast('success', msg, 3000); },
+
+    pushToast(type, message, duration) {
+      if (!message) return;
+      const id = ++this.nextToastID;
+      this.toasts.push({ id, type, message, remaining: duration, timer: null, deadline: 0 });
+      this.resumeToast(this.toasts[this.toasts.length - 1]);
     },
 
-    showSuccess(msg) {
-      this.success = msg;
-      clearTimeout(this.successTimer);
-      this.successTimer = setTimeout(() => { this.success = ''; this.successTimer = null; }, 3000);
+    pauseToast(toast) {
+      if (toast.timer === null) return;
+      clearTimeout(toast.timer);
+      toast.timer = null;
+      toast.remaining = Math.max(0, toast.deadline - performance.now());
+    },
+
+    resumeToast(toast) {
+      if (toast.timer !== null) return;
+      toast.deadline = performance.now() + toast.remaining;
+      toast.timer = setTimeout(() => this.dismissToast(toast.id), toast.remaining);
+    },
+
+    dismissToast(id) {
+      const index = this.toasts.findIndex(toast => toast.id === id);
+      if (index < 0) return;
+      clearTimeout(this.toasts[index].timer);
+      this.toasts.splice(index, 1);
     },
 
     // ── Shared helpers: clipboard + AI overview + bulk actions ──────────
@@ -266,26 +445,68 @@ window.hatchApp = function () {
       return path.split('/').filter(Boolean).pop() || path;
     },
 
+    scrollStackedDetail(selector) {
+      if (!window.matchMedia('(max-width: 900px)').matches) return;
+      this.$nextTick(() => {
+        this.$root.querySelector(selector)?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+      });
+    },
+
     // ── Header ────────────────────────────────────────────────────────────
-    headerRefresh() {
-      this.loadModules();
-      if (this.tab === 'scripts') {
-        this.scanAll();
-        this.loadRecentRuns();
-      } else if (this.tab === 'vpn') {
-        this.refreshVPNStatus();
-        if (this.vpnSubTab === 'subs') this.loadVPNSubscriptions();
-        else if (this.vpnSubTab === 'rules') this.loadVPNRules();
-        else if (this.vpnSubTab === 'nodes') this.loadVPNNodes();
-        else if (this.vpnSubTab === 'connections') this.pollVPNConnections();
-      } else if (this.tab === 'memo') {
-        this.loadMemoModule();
-      } else if (this.tab === 'host') {
-        this.refreshHostPage();
-      } else if (this.tab === 'ai') {
-        this.loadAITraces();
-        this.loadAIHeroStats();
-        this.aiGo(this.aiSubTab);
+    get headerRefreshBusy() {
+      if (this.headerRefreshing || this.loading) return true;
+      switch (this.tab) {
+        case 'host':
+          return this.hostLoading || this.hostHardwareBusy ||
+            (this.hostSubTab === 'network' && (this.hostNetworkSummaryBusy || this.hostPortsBusy));
+        case 'vpn':
+          return this.vpnStatusRefreshing || this.vpnHealthLoading || this.vpnSubsLoading ||
+            this.vpnRulesLoading || this.vpnConfigLoading || this.vpnNodes.busy;
+        case 'memo': return this.memoLoadCount > 0;
+        case 'ai':
+          return this.aiProvidersLoading || this.claudeStatusLoading || this.codexStatusLoading ||
+            this.antigravityStatusLoading || this.antigravityUsageLoading || this.skillsLoading ||
+            this.mcpLoading || this.mcpCLILoading || this.hooksLoading ||
+            this.promptLoading || this.dataInventoryLoading || this.lbLoading || this.lbRefreshing;
+        default: return false;
+      }
+    },
+
+    async headerRefresh() {
+      if (this.headerRefreshing) return;
+      const tab = this.tab;
+      const sub = this.currentSubTab;
+      this.headerRefreshing = true;
+      try {
+        await this.loadModules();
+        if (tab !== this.tab || sub !== this.currentSubTab) return;
+        if (!(await this.canLeaveCurrentView({ reason: 'refresh' }))) return;
+        if (tab !== this.tab || sub !== this.currentSubTab) return;
+        if (tab === 'scripts') {
+          if (sub === 'env' || sub === 'dirs') {
+            await this.loadConfig();
+            if (tab !== this.tab || sub !== this.currentSubTab) return;
+            if (!this.envDirty) this.envLoad();
+          }
+          await this.scanAll();
+          await this.loadRecentRuns();
+          if (this.tab === tab && sub === 'scripts' && this.wbSubTab === sub && this.wbCurrent) {
+            this.wbOpenPane(this.wbPane);
+          }
+        } else if (tab === 'vpn') {
+          this.refreshVPNStatus();
+          await this.vpnGo(sub, { initial: true, checked: true });
+        } else if (tab === 'memo') {
+          await this.loadMemoModule();
+        } else if (tab === 'host') {
+          this.refreshHostPage();
+        } else if (tab === 'ai') {
+          this.loadAITraces();
+          this.loadAIHeroStats();
+          await this.aiGo(sub, { checked: true });
+        }
+      } finally {
+        this.headerRefreshing = false;
       }
     },
   };

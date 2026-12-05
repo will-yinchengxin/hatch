@@ -50,6 +50,7 @@ export function workbenchState() {
     envImportText: '',
     // New script dialog + ⌘K palette
     newScript: { open: false, dir: '', filename: '', mode: 'template', template: 'zsh', instruction: '', content: '', busy: false, saving: false },
+    newScriptInitialDir: '',
     palette: { open: false, query: '', index: 0 },
 
     statuses: {},
@@ -65,6 +66,7 @@ export function workbenchState() {
 
     inlineExportDir: null,
     inlineExportName: '',
+    inlineExportSaving: false,
 
     // Script config form (workbench 配置 pane)
     editForm: {},
@@ -178,6 +180,9 @@ export function workbenchState() {
         }
       }
       items.push({ key: 'a:new', kind: 'action', action: 'new', icon: '＋', title: '新建脚本', sub: '从模板或 AI 草稿创建', hint: '', text: '新建脚本 new script create', boost: -1 });
+      items.push({ key: 'a:autolaunch', kind: 'action', action: 'autolaunch', icon: '⏻',
+        title: '开机自启', sub: this.autoLaunchEnabled ? '已开启 · 切换为关闭' : '已关闭 · 切换为开启',
+        hint: '切换', text: '开机自启 开机启动 autostart launch login', boost: -1 });
       items.push({ key: 'a:env', kind: 'action', action: 'env', icon: '🔑', title: '环境变量', sub: '编辑 ~/.zshrc 中的 Hatch 变量', hint: '', text: '环境变量 env export path', boost: -1 });
       if (!q) {
         const recent = new Map(this.wbRecentRuns.map((r, i) => [r.script, i]));
@@ -281,10 +286,43 @@ esac
     },
 
     // ── Workbench: navigation + selection ─────────────────────────────
-    wbGo(sub) {
+    async wbGo(sub, { checked = false } = {}) {
+      if (!checked && !(await this.canLeaveCurrentView({ targetTab: 'scripts', targetSub: sub }))) return false;
+      if (this.wbSubTab !== sub) this.scrollPageTop();
       this.wbSubTab = sub;
-      if (sub === 'env') { if (!this.envDirty) this.envLoad(); }
+      if (sub === 'env' && !this.envDirty) this.envLoad();
       else if (sub === 'runs') this.loadRecentRuns();
+      else if (sub === 'scripts' && this.wbCurrent && !checked) this.wbOpenPane(this.wbPane);
+      return true;
+    },
+
+    async wbCanLeave() {
+      if (this.wbCode.saving || this.editSaving || this.savingExports || this.inlineExportSaving || this.newScript.saving || this.wbAI.busy || this.aiBusyScript) {
+        this.showError('正在保存中，请稍候');
+        return false;
+      }
+      if (this.newScript.busy) return false;
+      const dirty = this.wbCodeDirty || this.wbFormDirty || this.envDirty || this.wbAI.result !== null ||
+        (this.newScript.open && this.newScriptDirty);
+      if (dirty && !(await this.confirmDiscard('工作台草稿'))) return false;
+      this.newScript.open = false;
+      this.wbResetDrafts();
+      return true;
+    },
+
+    wbResetDrafts() {
+      this.wbCode = { path: '', content: '', original: '', loading: false, saving: false };
+      this.wbAIDiscard();
+      this.wbAI.instruction = '';
+      this.wbFormSnapshot = '';
+      if (this.envDirty) this.envLoad();
+    },
+
+    async wbOpenScript(script, pane) {
+      if (!script) return false;
+      if (!(await this.canLeaveCurrentView({ targetTab: 'scripts', targetSub: 'scripts' }))) return false;
+      if (!(await this.wbSelect(script, pane))) return false;
+      return this.wbGo('scripts', { checked: true });
     },
 
     wbDirOf(path) {
@@ -315,18 +353,22 @@ esac
     },
 
     async wbSelect(script, pane) {
-      if (!script) return;
+      if (!script) return false;
       if (this.wbSelected !== script.path) {
-        if ((this.wbCodeDirty || this.wbFormDirty) &&
-            !(await this.askConfirm('当前脚本有未保存的修改，切换后会丢失。', { title: '放弃修改？', confirmText: '放弃修改' }))) return;
+        if (this.wbCode.saving || this.editSaving || this.wbAI.busy || this.aiBusyScript) return false;
+        if ((this.wbCodeDirty || this.wbFormDirty || this.wbAI.result !== null) &&
+            !(await this.confirmDiscard('脚本修改'))) return false;
         this.wbSelected = script.path;
         this.wbCode = { path: '', content: '', original: '', loading: false, saving: false };
         this.wbAIDiscard();
         this.wbAI.instruction = '';
         this.wbFormSnapshot = '';
-        this.$nextTick(() => document.querySelector('.wb-item.active')?.scrollIntoView({ block: 'nearest' }));
+        if (!window.matchMedia?.('(max-width: 900px)').matches) {
+          this.$nextTick(() => document.querySelector('.wb-item.active')?.scrollIntoView({ block: 'nearest' }));
+        }
       }
       this.wbOpenPane(pane || this.wbPane);
+      return true;
     },
 
     // Only scripts that declare dependencies or a health URL are checked.
@@ -342,13 +384,14 @@ esac
       }
     },
 
-    wbMoveSelection(delta) {
+    async wbMoveSelection(delta) {
       const flat = this.wbGroups.flatMap(g => g.items);
       if (!flat.length) return;
       const i = flat.findIndex(s => s.path === this.wbSelected);
       const next = flat[Math.max(0, Math.min(flat.length - 1, i + delta))] || flat[0];
-      this.wbSelect(next);
-      this.$nextTick(() => document.querySelector('.wb-item.active')?.scrollIntoView({ block: 'nearest' }));
+      const focusRow = document.activeElement?.matches('.wb-item');
+      if (!(await this.wbSelect(next))) return;
+      if (focusRow) this.$nextTick(() => document.querySelector('.wb-item.active')?.focus({ preventScroll: true }));
     },
 
     wbOpenPane(pane) {
@@ -385,8 +428,7 @@ esac
     wbOpenRun(r) {
       const s = this.allScripts.find(x => x.path === r.script);
       if (!s) { this.showError('脚本已不在扫描目录中'); return; }
-      this.wbGo('scripts');
-      this.wbSelect(s, 'history');
+      return this.wbOpenScript(s, 'history');
     },
 
     async loadRecentRuns() {
@@ -473,6 +515,13 @@ esac
       return { args, missing };
     },
 
+    wbRunOnInputEnter(event) {
+      if (event.metaKey || event.isComposing || event.keyCode === 229 || this.topModal ||
+          this.confirmDialog.open || this.searchOpen || this.wbCurrent?.type !== 'oneshot') return;
+      event.preventDefault();
+      this.wbRun(this.wbCurrent);
+    },
+
     async wbRun(s, argsOverride = null) {
       if (!s || this.runningSet[s.path]) return;
       let args = argsOverride;
@@ -548,9 +597,11 @@ esac
       if (!this.wbCodeDirty || this.wbCode.saving) return;
       this.wbCode.saving = true;
       try {
-        await WriteScriptFile(this.wbCode.path, this.wbCode.content);
-        this.wbCode.original = this.wbCode.content;
+        const content = this.wbCode.content;
+        await WriteScriptFile(this.wbCode.path, content);
+        this.wbCode.original = content;
         await this.scanAll();
+        if (!this.wbFormDirty && this.wbCurrent) this.wbLoadForm(this.wbCurrent);
         this.showSuccess('脚本已保存');
       } catch (e) {
         this.showError(`保存失败: ${e}`);
@@ -671,7 +722,7 @@ esac
 
     async wbSaveConfig() {
       const s = this.wbCurrent;
-      if (!s) return;
+      if (!s || this.editSaving) return;
       const f = this.editForm;
       const list = raw => (raw || '').split(',').map(x => x.trim()).filter(Boolean);
       const defs = f.argDefs.filter(a => a.name.trim()).map(a => ({ ...a, name: a.name.trim(), flag: a.flag.trim() }));
@@ -771,9 +822,12 @@ esac
       });
     },
 
-    async envRemove(i) {
-      const e = this.envRows[i];
-      if (e.name && !(await this.askConfirm(`删除变量 ${e.name}？保存后会从 ~/.zshrc 中移除。`, { title: '删除变量', confirmText: '删除' }))) return;
+    async envDiscard() {
+      if (this.envDirty && !(await this.confirmDiscard('环境变量修改'))) return;
+      this.envLoad();
+    },
+
+    envRemove(i) {
       this.envRows = this.envRows.filter((_, idx) => idx !== i);
       this.envDirty = true;
     },
@@ -783,16 +837,16 @@ esac
       return !q || (e.name + ' ' + e.note + ' ' + (e.secret ? '' : e.value)).toLowerCase().includes(q);
     },
 
-    envIssue(e) {
+    envIssue(e, rows = this.envRows) {
       if (!e.name.trim()) return e.value ? '缺少名称' : '';
       if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(e.name.trim())) return '只能用字母、数字、下划线，且不以数字开头';
       if (['PATH', 'HOME', 'SHELL', 'USER'].includes(e.name.trim())) return '系统变量，不建议在这里覆盖';
-      if (this.envRows.filter(x => x.name.trim() === e.name.trim()).length > 1) return '名称重复';
+      if (rows.filter(x => x.name.trim() === e.name.trim()).length > 1) return '名称重复';
       return '';
     },
 
     async envSave() {
-      if (this.envHasIssues) return;
+      if (this.envHasIssues || this.savingExports) return;
       this.savingExports = true;
       try {
         const exports = this.envRows.filter(e => e.name.trim()).map(e => ({
@@ -856,6 +910,7 @@ esac
       if (!dir) { this.wbGo('dirs'); this.showError('先添加一个脚本目录'); return; }
       this.newScript = { open: true, dir, filename: '', mode: 'template', template: '', instruction: '', content: '', rendered: '', busy: false, saving: false };
       this.applyScriptTemplate(this.scriptTemplates[0]);
+      this.newScriptInitialDir = dir;
     },
 
     scriptTemplateExt() {
@@ -866,14 +921,26 @@ esac
       return t.body.replaceAll('{{name}}', file.replace(/\.[^.]+$/, '')).replaceAll('{{file}}', file);
     },
 
-    closeNewScriptDialog() {
-      this.newScript = { ...this.newScript, open: false };
+    get newScriptDirty() {
+      const ns = this.newScript;
+      return !!(ns.filename || ns.dir !== this.newScriptInitialDir || ns.instruction || ns.content !== ns.rendered);
     },
 
-    // Switching template swaps a known extension on the typed name and
-    // re-renders the body (unless the user already edited it).
-    applyScriptTemplate(t) {
+    async closeNewScriptDialog() {
       const ns = this.newScript;
+      if (ns.busy || ns.saving) return false;
+      if (ns.open && this.newScriptDirty && !(await this.confirmDiscard('新脚本草稿'))) return false;
+      ns.open = false;
+      return true;
+    },
+
+    async applyScriptTemplate(t) {
+      const ns = this.newScript;
+      if (ns.busy || ns.saving) return;
+      if (ns.content && ns.content !== ns.rendered) {
+        const confirmed = await this.askConfirm('要用新模板替换当前脚本草稿吗？', { title: '切换脚本模板', confirmText: '替换草稿' });
+        if (!confirmed || this.newScript !== ns || !ns.open) return;
+      }
       const name = ns.filename.trim();
       if (name && this.scriptTemplates.some(x => name.endsWith(x.ext))) ns.filename = name.replace(/\.[^.]+$/, '') + t.ext;
       ns.template = t.id;
@@ -904,7 +971,7 @@ esac
 
     async createNewScript() {
       const ns = this.newScript;
-      if (!ns.filename.trim() || !ns.dir) return;
+      if (ns.saving || ns.busy || !ns.filename.trim() || !ns.dir) return;
       const name = this.newScriptFileName();
       const t = this.scriptTemplates.find(x => x.id === ns.template);
       if (t && ns.mode === 'template' && ns.content === ns.rendered) ns.content = this.renderScriptTemplate(t, name);
@@ -913,11 +980,10 @@ esac
       try {
         const path = await CreateScriptFile(ns.dir, name, ns.content);
         await this.scanAll();
-        this.closeNewScriptDialog();
-        this.wbGo('scripts');
-        this.wbQuery = '';
+        ns.open = false;
+        ns.saving = false;
         const s = this.allScripts.find(x => x.path === path);
-        if (s) await this.wbSelect(s, 'run');
+        if (s && await this.wbOpenScript(s, 'run')) this.wbQuery = '';
         this.showSuccess(`已创建 ${name}`);
       } catch (e) {
         this.showError(`创建失败: ${e}`);
@@ -937,6 +1003,20 @@ esac
       this.palette = { ...this.palette, open: false };
     },
 
+    paletteKey(e) {
+      if (e.isComposing || e.keyCode === 229 || this.confirmDialog.open) return;
+      if (e.key === 'Enter' && e.target.matches('.wb-palette-input')) {
+        e.preventDefault();
+        if (!e.repeat) this.paletteExec(this.paletteItems[this.palette.index], e.metaKey);
+      } else if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+        e.preventDefault();
+        this.paletteMove(e.key === 'ArrowDown' ? 1 : -1);
+        if (e.target.closest('.wb-palette-item')) {
+          this.$nextTick(() => document.querySelector('.wb-palette-item.active')?.focus({ preventScroll: true }));
+        }
+      }
+    },
+
     paletteMove(delta) {
       const n = this.paletteItems.length;
       if (!n) return;
@@ -948,17 +1028,25 @@ esac
     async paletteExec(it, openOnly = false) {
       if (!it) return;
       this.closePalette();
-      if (this.tab !== 'scripts') this.openTab('scripts');
-      if (it.kind === 'action') {
-        if (it.action === 'new') this.openNewScriptDialog();
-        else this.wbGo(it.action);
+      if (it.action === 'autolaunch') {
+        if (this.autoLaunchSaving) return;
+        this.autoLaunchEnabled = !this.autoLaunchEnabled;
+        await this.toggleAutoLaunch();
         return;
       }
-      this.wbGo('scripts');
+      if (this.tab !== 'scripts' && !(await this.openTab('scripts'))) return;
+      if (it.kind === 'action') {
+        if (it.action === 'new') this.openNewScriptDialog();
+        else await this.wbGo(it.action);
+        return;
+      }
+      if (!(await this.wbOpenScript(it.script, 'run'))) return;
       this.wbQuery = '';
-      await this.wbSelect(it.script, 'run');
       if (openOnly) return;
-      if (it.kind === 'preset') { this.wbRunPreset(it.script, it.preset); return; }
+      if (it.kind === 'preset') {
+        if (it.script.type !== 'service' || this.presetAction(it.preset)) this.wbRunPreset(it.script, it.preset);
+        return;
+      }
       if (it.script.type === 'service') return;
       const { missing } = this.wbArgs(it.script);
       if (missing.length) {
@@ -971,12 +1059,22 @@ esac
     setupWorkbenchKeys() {
       if (window.__hatchWbKeys) window.removeEventListener('keydown', window.__hatchWbKeys);
       window.__hatchWbKeys = (e) => {
+        if (e.defaultPrevented || e.isComposing || e.keyCode === 229 || this.confirmDialog.open) return;
         if (e.metaKey && e.key.toLowerCase() === 'k') {
+          if (this.topModal && !this.palette.open) return;
           e.preventDefault();
           this.palette.open ? this.closePalette() : this.openPalette();
-        } else if (e.metaKey && e.key === 'Enter' && this.tab === 'scripts' && this.wbSubTab === 'scripts' && this.wbPane === 'run' && this.wbCurrent && !this.palette.open) {
+          return;
+        }
+        if (this.topModal || this.searchOpen || this.tab !== 'scripts' || this.wbSubTab !== 'scripts') return;
+        if (e.metaKey && e.key === 'Enter' && this.wbPane === 'run' && this.wbCurrent?.type === 'oneshot') {
           e.preventDefault();
-          this.wbRun(this.wbCurrent);
+          if (!e.repeat) this.wbRun(this.wbCurrent);
+        } else if (!e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey &&
+                   ['ArrowUp', 'ArrowDown'].includes(e.key) &&
+                   (e.target.matches?.('.wb-search') || !e.target.closest?.('input, textarea, select, [contenteditable]'))) {
+          e.preventDefault();
+          if (!e.repeat || (!this.wbCodeDirty && !this.wbFormDirty)) this.wbMoveSelection(e.key === 'ArrowDown' ? 1 : -1);
         }
       };
       window.addEventListener('keydown', window.__hatchWbKeys);
@@ -1080,16 +1178,26 @@ esac
       this.inlineExportName = '';
     },
 
+    get inlineExportIssue() {
+      if (!this.inlineExportDir) return '';
+      const dir = this.scriptDirs.find(d => d.path === this.inlineExportDir);
+      const row = { name: this.inlineExportName, value: this.inlineExportDir };
+      const rows = (this.cfg.exports || []).filter(e => e.name !== dir?.exportName);
+      return this.envIssue(row, [...rows, row]);
+    },
+
     async confirmInlineExport() {
-      if (!this.inlineExportDir || !this.inlineExportName) return;
+      if (!this.inlineExportDir || this.inlineExportIssue || this.inlineExportSaving) return;
+      const name = this.inlineExportName.trim();
+      this.inlineExportSaving = true;
       try {
-        await UpdateDirectoryExport(this.inlineExportDir, this.inlineExportName);
+        await UpdateDirectoryExport(this.inlineExportDir, name);
         await this.loadConfig();
-        const name = this.inlineExportName;
         this.inlineExportDir = null;
         this.inlineExportName = '';
         this.showSuccess(`$${name} 已写入 ~/.zshrc`);
-      } catch (e) { this.showError(`设置导出失败: ${e}`);   }
+      } catch (e) { this.showError(`设置导出失败: ${e}`); }
+      finally { this.inlineExportSaving = false; }
     },
 
     async clearExport(dir) {

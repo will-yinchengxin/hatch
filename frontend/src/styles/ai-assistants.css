@@ -274,9 +274,6 @@
   border-color: rgba(79,123,88,0.28);
   color: var(--green);
 }
-.codex-goals-toggle input {
-  display: none;
-}
 .codex-goals-toggle-track {
   position: relative;
   width: 30px;
@@ -557,9 +554,7 @@
   min-width: 0;
 }
 
-.cc-config-save.agent-config-save,
-.codex-model-config-save.agent-config-save {
-  width: 82px;
+.agent-config-save.btn-sm {
   min-width: 82px;
   height: 38px;
   border-radius: 12px;
@@ -747,7 +742,7 @@
 }
 .ai-dash-clients {
   display: flex;
-  justify-content: center;
+  justify-content: flex-start;
   gap: 2px 12px;
   flex-wrap: wrap;
 }
@@ -952,7 +947,7 @@
   display: flex;
   align-items: center;
   justify-content: center;
-  z-index: 200;
+  z-index: var(--z-modal);
   padding: 24px;
 }
 .hook-modal {

@@ -25,20 +25,20 @@
     </section>
 
     <div class="ai-layout">
-      <nav class="ai-sidenav">
-        <button class="ai-sidenav-item" :class="wbSubTab==='scripts' ? 'active' : ''" @click="wbGo('scripts')">
+      <nav class="ai-sidenav" aria-label="工作台页面">
+        <button class="ai-sidenav-item" :class="wbSubTab==='scripts' ? 'active' : ''" :aria-current="wbSubTab==='scripts' ? 'page' : null" @click="wbGo('scripts')">
           <span class="ai-sidenav-icon">📜</span><span>脚本</span>
           <span class="ai-sidenav-count" x-show="totalScriptCount > 0" x-text="totalScriptCount"></span>
         </button>
-        <button class="ai-sidenav-item" :class="wbSubTab==='env' ? 'active' : ''" @click="wbGo('env')">
+        <button class="ai-sidenav-item" :class="wbSubTab==='env' ? 'active' : ''" :aria-current="wbSubTab==='env' ? 'page' : null" @click="wbGo('env')">
           <span class="ai-sidenav-icon">🔑</span><span>环境变量</span>
           <span class="ai-sidenav-badge badge-warn" x-show="envDirty">●</span>
         </button>
-        <button class="ai-sidenav-item" :class="wbSubTab==='dirs' ? 'active' : ''" @click="wbGo('dirs')">
+        <button class="ai-sidenav-item" :class="wbSubTab==='dirs' ? 'active' : ''" :aria-current="wbSubTab==='dirs' ? 'page' : null" @click="wbGo('dirs')">
           <span class="ai-sidenav-icon">📁</span><span>目录</span>
           <span class="ai-sidenav-count" x-show="scriptDirs.length > 0" x-text="scriptDirs.length"></span>
         </button>
-        <button class="ai-sidenav-item" :class="wbSubTab==='runs' ? 'active' : ''" @click="wbGo('runs')">
+        <button class="ai-sidenav-item" :class="wbSubTab==='runs' ? 'active' : ''" :aria-current="wbSubTab==='runs' ? 'page' : null" @click="wbGo('runs')">
           <span class="ai-sidenav-icon">🕘</span><span>运行记录</span>
         </button>
       </nav>
@@ -60,8 +60,12 @@
             <!-- ── Master list ── -->
             <aside class="wb-list">
               <div class="wb-list-head">
-                <input type="search" class="search-input wb-search" x-model="wbQuery" placeholder="搜索名称、描述、标签…" @keydown.down.prevent="wbMoveSelection(1)" @keydown.up.prevent="wbMoveSelection(-1)" @keydown.enter.prevent="wbCurrent && wbOpenPane('run')" />
-                <button class="btn-sm active wb-new-btn" @click="openNewScriptDialog()" title="新建脚本">＋</button>
+                <div class="clearable-search">
+                  <input aria-label="搜索名称、描述、标签" data-clear-search type="search" class="search-input wb-search" x-model="wbQuery" placeholder="搜索名称、描述、标签…" @keydown.enter="if (!$event.metaKey && !$event.isComposing && wbCurrent) { $event.preventDefault(); wbOpenPane('run') }" />
+                  <button type="button" class="search-clear icon-btn" x-show="wbQuery"
+                    @click="clearSearchInput($el.previousElementSibling, true)" aria-label="清除搜索" title="清除搜索">✕</button>
+                </div>
+                <button class="btn-sm active wb-new-btn" @click="openNewScriptDialog()" title="新建脚本" aria-label="新建脚本">＋</button>
               </div>
               <div class="wb-filters">
                 <template x-for="f in wbFilterOptions" :key="f.id">
@@ -78,7 +82,7 @@
                       <span class="wb-group-count" x-text="g.items.length"></span>
                     </div>
                     <template x-for="s in g.items" :key="g.key + s.path">
-                      <button class="wb-item" :class="{ active: wbSelected===s.path }" @click="wbSelect(s)" :title="s.path">
+                      <button class="wb-item" :class="{ active: wbSelected===s.path }" @click="if (await wbSelect(s)) scrollStackedDetail('.wb-detail')" :title="s.path">
                         <span class="wb-item-dot" :class="wbStatusClass(s)"></span>
                         <span class="wb-item-main">
                           <span class="wb-item-name" x-text="s.name"></span>
@@ -156,7 +160,7 @@
                         <template x-if="wbHealth.result.healthUrl">
                           <span x-text="wbHealth.result.healthOk ? '✓ 健康检查 ' + wbHealth.result.healthStatus + ' · ' + wbHealth.result.healthLatencyMs + 'ms' : '✗ 健康检查失败：' + (wbHealth.result.healthError || ('HTTP ' + wbHealth.result.healthStatus))"></span>
                         </template>
-                        <button class="icon-btn" @click="wbCheckHealth(wbCurrent, true)" :aria-busy="wbHealth.loading" title="重新检查">↻</button>
+                        <button class="icon-btn" @click="wbCheckHealth(wbCurrent, true)" :aria-busy="wbHealth.loading" title="重新检查" aria-label="重新检查">↻</button>
                       </div>
                     </template>
                     <template x-if="wbCurrent.type==='service'">
@@ -189,14 +193,14 @@
                                 </span>
                                 <input type="text" class="field-input" :placeholder="a.default ? '默认 ' + a.default : (a.required ? '必填' : '可选，留空用脚本默认')"
                                   :value="wbArgValue(wbCurrent.path, i)" @input="wbSetArgValue(wbCurrent.path, i, $event.target.value)"
-                                  @keydown.meta.enter.prevent="wbRun(wbCurrent)" @keydown.enter.prevent="wbRun(wbCurrent)" />
+                                  @keydown.enter="wbRunOnInputEnter($event)" />
                               </label>
                             </template>
                           </div>
                         </template>
                         <template x-if="wbCurrent.args === null || wbCurrent.args === undefined">
                           <input type="text" class="field-input wb-raw-args" x-model="scriptArgs[wbCurrent.path]"
-                            placeholder="运行参数（可选，支持引号）" @keydown.enter.prevent="wbRun(wbCurrent)" />
+                            placeholder="运行参数（可选，支持引号）" @keydown.enter="wbRunOnInputEnter($event)" />
                         </template>
                         <div class="wb-run-row">
                           <button class="run-btn" @click="wbRun(wbCurrent)" :disabled="!!runningSet[wbCurrent.path]" :aria-busy="runningSet[wbCurrent.path] ? true : null">▶ 运行</button>
@@ -224,8 +228,8 @@
                         </template>
                         <span class="log-status-default" x-show="!runningSet[wbCurrent.path] && scriptExitCodes[wbCurrent.path] === undefined" x-text="logLines(wbCurrent.path).length ? logLines(wbCurrent.path).length + ' 行输出' : '输出'"></span>
                         <span class="wb-console-actions">
-                          <button class="icon-btn" @click="copyToClipboard(logLines(wbCurrent.path).map(l => l.line).join('\n'), '输出')" :disabled="!logLines(wbCurrent.path).length" title="复制输出">⧉</button>
-                          <button class="icon-btn" @click="clearLog(wbCurrent.path)" :disabled="!logLines(wbCurrent.path).length" title="清空">✕</button>
+                          <button class="icon-btn" @click="copyToClipboard(logLines(wbCurrent.path).map(l => l.line).join('\n'), '输出')" :disabled="!logLines(wbCurrent.path).length" title="复制输出" aria-label="复制输出">⧉</button>
+                          <button class="icon-btn" @click="clearLog(wbCurrent.path)" :disabled="!logLines(wbCurrent.path).length" title="清空" aria-label="清空">✕</button>
                         </span>
                       </div>
                       <pre class="log-pre wb-console-pre" :id="'log-' + safeId(wbCurrent.path)"><template x-if="!logLines(wbCurrent.path).length"><span class="log-empty" x-text="runningSet[wbCurrent.path] ? '等待输出…' : '运行后输出显示在这里'"></span></template><template x-for="(l, i) in logLines(wbCurrent.path)" :key="i"><span :class="l.stream==='stderr' ? 'log-stderr' : 'log-stdout'" x-text="l.line + '\n'"></span></template></pre>
@@ -271,7 +275,7 @@
                           <button class="btn-sm active" @click="wbOpenPane('config')">去配置</button>
                         </div>
                       </div>
-                      <textarea class="wb-code" x-show="!wbCode.blocked" x-model="wbCode.content" spellcheck="false" @keydown.meta.s.prevent="wbSaveCode()" @keydown.tab.prevent="wbInsertTab($event)"></textarea>
+                      <textarea class="wb-code" x-show="!wbCode.blocked" x-model="wbCode.content" spellcheck="false" @keydown.tab.prevent="wbInsertTab($event)"></textarea>
                     </div>
                   </div>
 
@@ -315,7 +319,7 @@
                                 <input type="text" class="field-input" x-model="a.flag" placeholder="--flag（空=位置参数）" />
                                 <input type="text" class="field-input" x-model="a.default" placeholder="默认值（仅提示）" />
                                 <label class="wb-check"><input type="checkbox" x-model="a.required" />必填</label>
-                                <button class="icon-btn danger" @click="editForm.argDefs.splice(i, 1)">✕</button>
+                                <button class="icon-btn danger" @click="editForm.argDefs.splice(i, 1)" title="删除参数" aria-label="删除参数">✕</button>
                               </div>
                             </template>
                           </div>
@@ -341,7 +345,7 @@
                           <div class="wb-row wb-row-pair">
                             <input type="text" class="field-input" x-model="p.name" placeholder="名称，如：本月报表" />
                             <input type="text" class="field-input" x-model="p.args" placeholder="参数，如：--month 2026-10" />
-                            <button class="icon-btn danger" @click="removePreset(i)">✕</button>
+                            <button class="icon-btn danger" @click="removePreset(i)" title="删除预设" aria-label="删除预设">✕</button>
                           </div>
                         </template>
                       </div>
@@ -355,7 +359,7 @@
                           <div class="wb-row wb-row-pair">
                             <input type="text" class="field-input mono" x-model="p.key" placeholder="KEY" />
                             <input type="text" class="field-input mono" x-model="p.value" placeholder="value" />
-                            <button class="icon-btn danger" @click="removeEnvPair(i)">✕</button>
+                            <button class="icon-btn danger" @click="removeEnvPair(i)" title="删除脚本变量" aria-label="删除脚本变量">✕</button>
                           </div>
                         </template>
                       </div>
@@ -380,14 +384,14 @@
                     <div class="wb-history">
                       <template x-for="r in historyRecords" :key="r.id">
                         <div class="wb-history-item" :class="{ open: historyOpenId===r.id }">
-                          <div class="wb-history-row" @click="viewHistoryLog(r)">
+                          <div class="wb-history-row" tabindex="0" @click="viewHistoryLog(r)" @keydown.enter.self.prevent="viewHistoryLog(r)">
                             <span :class="r.exitCode===0 ? 'ok-mark' : 'err-mark'" x-text="r.exitCode===0 ? '✓' : '✗'"></span>
                             <span class="wb-history-time" x-text="wbRelTime(r.startedAt)"></span>
                             <code class="wb-history-args" :class="(r.args || []).length ? '' : 'is-empty'" x-text="(r.args || []).join(' ') || '无参数'"></code>
                             <span class="muted" x-text="wbDuration(r.durationMs)"></span>
                             <span class="wb-history-actions" @click.stop>
                               <button class="btn-sm" @click="rerunFromHistory(r)">重跑</button>
-                              <button class="icon-btn danger" @click="deleteHistory(r)">✕</button>
+                              <button class="icon-btn danger" @click="deleteHistory(r)" title="删除运行记录" aria-label="删除运行记录">✕</button>
                             </span>
                           </div>
                           <pre class="history-record-log" x-show="historyOpenId===r.id" x-text="historyLogText"></pre>
@@ -407,7 +411,11 @@
             <div class="section-header-row">
               <h3>全局环境变量</h3>
               <div class="wb-head-actions">
-                <input type="search" class="search-input wb-env-search" x-model="envQuery" placeholder="筛选变量…" />
+                <div class="clearable-search">
+                  <input aria-label="筛选变量" data-clear-search type="search" class="search-input wb-env-search" x-model="envQuery" placeholder="筛选变量…" />
+                  <button type="button" class="search-clear icon-btn" x-show="envQuery"
+                    @click="clearSearchInput($el.previousElementSibling, true)" aria-label="清除搜索" title="清除搜索">✕</button>
+                </div>
                 <button class="btn-sm" @click="envImportOpen = !envImportOpen">粘贴 .env</button>
                 <button class="btn-sm active" @click="envAdd()">＋ 变量</button>
               </div>
@@ -447,12 +455,13 @@
                   </span>
                   <input type="text" class="field-input wb-env-note-input" x-model="e.note" @input="envDirty=true" placeholder="用途说明" />
                   <span class="wb-env-ops">
-                    <button class="icon-btn" @click="copyToClipboard('$' + e.name, e.name)" :disabled="!e.name" title="复制 $变量名">⧉</button>
-                    <button class="icon-btn danger" @click="envRemove(i)" :disabled="!!e._dir" :title="e._dir ? '在「目录」中取消导出' : '删除'">✕</button>
+                    <button class="icon-btn" @click="copyToClipboard('$' + e.name, e.name)" :disabled="!e.name" title="复制 $变量名" aria-label="复制 $变量名">⧉</button>
+                    <button class="icon-btn danger" @click="envRemove(i)" :disabled="!!e._dir" :title="e._dir ? '在「目录」中取消导出' : '删除'" :aria-label="e._dir ? '在「目录」中取消导出' : '删除'">✕</button>
                   </span>
                 </div>
               </template>
-              <p class="muted wb-env-empty" x-show="!envRows.length">还没有变量。点「＋ 变量」，或粘贴已有的 .env 内容。</p>
+              <p class="muted wb-env-empty" role="status" x-show="envQuery.trim() && !envRows.some(e => envMatches(e))">没有匹配的环境变量。</p>
+              <p class="muted wb-env-empty" x-show="!envQuery.trim() && !envRows.length">还没有变量。点「＋ 变量」，或粘贴已有的 .env 内容。</p>
             </div>
 
             <details class="export-preview-details">
@@ -462,7 +471,7 @@
 
             <div class="wb-save-bar" x-show="envDirty" x-transition>
               <span>有未保存的修改<span class="wb-env-issue" x-show="envHasIssues"> · 请先修正标红的变量</span></span>
-              <button class="btn-sm" @click="envLoad()">放弃</button>
+              <button class="btn-sm" @click="envDiscard()">放弃</button>
               <button class="btn-sm active" @click="envSave()" :aria-busy="savingExports" :disabled="envHasIssues || savingExports">保存到 ~/.zshrc</button>
             </div>
           </section>
@@ -473,7 +482,7 @@
             <p class="muted" x-show="!wbScriptEnvList.length">暂无脚本单独设置变量。</p>
             <div class="wb-script-env-list">
               <template x-for="s in wbScriptEnvList" :key="s.path">
-                <button class="wb-script-env" @click="wbSelect(s, 'config'); wbGo('scripts')">
+                <button class="wb-script-env" @click="wbOpenScript(s, 'config')">
                   <strong x-text="s.name"></strong>
                   <code x-text="Object.keys(s.env).join('  ')"></code>
                 </button>
@@ -510,23 +519,30 @@
                     <template x-if="inlineExportDir !== d.path && d.exportName">
                       <div class="dir-export-active">
                         <button class="badge badge-export wb-badge-btn" @click="startInlineExport(d)" title="修改变量名" x-text="'$' + d.exportName"></button>
-                        <button class="icon-btn-xs danger-text" @click="clearExport(d)" title="取消 PATH 导出">✕</button>
+                        <button class="icon-btn-xs danger-text" @click="clearExport(d)" title="取消 PATH 导出" aria-label="取消 PATH 导出">✕</button>
                       </div>
                     </template>
                     <template x-if="inlineExportDir !== d.path && !d.exportName">
                       <button class="btn-add-export" @click="startInlineExport(d)">＋ 加入 PATH</button>
                     </template>
                     <template x-if="inlineExportDir === d.path">
-                      <div class="dir-export-edit">
-                        <span class="mono-eq">$</span>
-                        <input type="text" x-model="inlineExportName" class="inline-export-input" placeholder="MY_SCRIPTS" @keyup.enter="confirmInlineExport()" @keyup.escape="cancelInlineExport()" />
-                        <button class="btn-sm" @click="confirmInlineExport()" :disabled="!inlineExportName.trim()">✓</button>
-                        <button class="btn-sm secondary" @click="cancelInlineExport()">✕</button>
+                      <div>
+                        <div class="dir-export-edit">
+                          <span class="mono-eq">$</span>
+                          <input type="text" x-model="inlineExportName" class="inline-export-input" placeholder="MY_SCRIPTS"
+                                 aria-label="目录导出变量名" :aria-invalid="!!inlineExportIssue"
+                                 :disabled="inlineExportSaving" @keyup.enter="confirmInlineExport()" @keyup.escape="cancelInlineExport()" />
+                          <button class="btn-sm active" @click="confirmInlineExport()" :disabled="inlineExportSaving || !!inlineExportIssue"
+                                  :aria-busy="inlineExportSaving" title="保存变量名" aria-label="保存变量名">✓</button>
+                          <button class="btn-sm" @click="cancelInlineExport()" :disabled="inlineExportSaving"
+                                  title="取消编辑导出变量" aria-label="取消编辑导出变量">✕</button>
+                        </div>
+                        <small class="wb-env-issue" x-show="inlineExportIssue" x-text="inlineExportIssue"></small>
                       </div>
                     </template>
                   </div>
                   <button class="btn-sm" @click="revealFile(d.path)">Finder</button>
-                  <button class="icon-btn danger" @click="removeDirectory(d.path)" title="移除目录（不删除文件）">✕</button>
+                  <button class="icon-btn danger" @click="removeDirectory(d.path)" title="移除目录（不删除文件）" aria-label="移除目录（不删除文件）">✕</button>
                 </div>
               </template>
             </div>
@@ -550,10 +566,11 @@
                 <button class="btn-sm" @click="loadRecentRuns()">↻ 刷新</button>
               </span>
             </div>
-            <p class="muted" x-show="!wbRecentRuns.length">还没有运行记录。</p>
+            <p class="muted" x-show="!wbRunsFailedOnly && !wbRecentRuns.length">还没有运行记录。</p>
+            <p class="muted" role="status" x-show="wbRunsFailedOnly && !wbRecentRuns.some(r => r.exitCode !== 0)">没有失败的运行记录。</p>
             <div class="wb-history">
               <template x-for="r in (wbRunsFailedOnly ? wbRecentRuns.filter(r => r.exitCode !== 0) : wbRecentRuns)" :key="r.id">
-                <div class="wb-history-row wb-run-row-item" @click="wbOpenRun(r)">
+                <div class="wb-history-row wb-run-row-item" role="button" tabindex="0" @click="wbOpenRun(r)" @keydown.enter.self.prevent="wbOpenRun(r)">
                   <span :class="r.exitCode===0 ? 'ok-mark' : 'err-mark'" x-text="r.exitCode===0 ? '✓' : '✗'"></span>
                   <strong class="wb-history-name" x-text="wbScriptName(r.script)"></strong>
                   <code class="wb-history-args" :class="(r.args || []).length ? '' : 'is-empty'" x-text="(r.args || []).join(' ') || '无参数'"></code>

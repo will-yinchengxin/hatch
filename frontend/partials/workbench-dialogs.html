@@ -1,12 +1,12 @@
   <!-- ══════════════════════════════════════════════════════════════════
        NEW SCRIPT — template or AI draft, previewed before the file is created
   ══════════════════════════════════════════════════════════════════ -->
-  <template x-if="newScript.open">
-    <div class="modal-backdrop" @click.self="closeNewScriptDialog()" @keydown.escape.window="closeNewScriptDialog()">
+  <template x-if="newScript.open && moduleOn('scripts')">
+    <div class="modal-backdrop" data-escape-modal="closeNewScriptDialog" @click.self="closeNewScriptDialog()">
       <div class="modal-panel wb-new-modal" role="dialog" aria-modal="true">
         <div class="modal-head">
           <h3>新建脚本</h3>
-          <button class="icon-btn" @click="closeNewScriptDialog()">✕</button>
+          <button class="icon-btn" @click="closeNewScriptDialog()" title="关闭新建脚本" aria-label="关闭新建脚本">✕</button>
         </div>
         <div class="wb-new-body">
           <div class="wb-form-grid">
@@ -59,16 +59,19 @@
   <!-- ══════════════════════════════════════════════════════════════════
        COMMAND PALETTE (⌘K) — search scripts / presets, Enter runs
   ══════════════════════════════════════════════════════════════════ -->
-  <template x-if="palette.open">
-    <div class="modal-backdrop wb-palette-backdrop" @click.self="closePalette()">
-      <div class="wb-palette" role="dialog" aria-modal="true" @keydown.escape.prevent="closePalette()">
-        <input type="text" class="wb-palette-input" x-model="palette.query" placeholder="搜索脚本或预设，回车运行…"
-          x-init="$nextTick(() => $el.focus())" @input="palette.index = 0"
-          @keydown.down.prevent="paletteMove(1)" @keydown.up.prevent="paletteMove(-1)"
-          @keydown.enter.prevent="paletteExec(paletteItems[palette.index], $event.metaKey)" />
+  <template x-if="palette.open && moduleOn('scripts')">
+    <div class="modal-backdrop wb-palette-backdrop" data-escape-modal="closePalette" @click.self="closePalette()">
+      <div class="wb-palette" role="dialog" aria-modal="true" aria-label="命令面板"
+        @keydown="paletteKey($event)">
+        <div class="clearable-search">
+          <input aria-label="搜索脚本或预设，回车运行" data-clear-search="overlay" type="text" class="wb-palette-input" x-model="palette.query" placeholder="搜索脚本或预设，回车运行…"
+            x-init="$nextTick(() => $el.focus())" @input="palette.index = 0" />
+          <button type="button" class="search-clear icon-btn" x-show="palette.query"
+            @click="clearSearchInput($el.previousElementSibling, true)" aria-label="清除搜索" title="清除搜索">✕</button>
+        </div>
         <div class="wb-palette-list">
           <template x-for="(it, i) in paletteItems" :key="it.key">
-            <button class="wb-palette-item" :class="{ active: i===palette.index }" @mouseenter="palette.index = i" @click="paletteExec(it, $event.metaKey)">
+            <button type="button" class="wb-palette-item" :class="{ active: i===palette.index }" @mouseenter="palette.index = i" @focus="palette.index = i" @click="paletteExec(it, $event.metaKey)">
               <span class="wb-palette-icon" x-text="it.icon"></span>
               <span class="wb-palette-main">
                 <span class="wb-palette-title" x-text="it.title"></span>

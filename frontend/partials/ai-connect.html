@@ -8,7 +8,7 @@
             </div>
 
             <label class="checkbox-label ai-enable">
-              <input type="checkbox" x-model="aiForm.enabled" @change="saveAIConfig()" />
+              <input type="checkbox" x-model="aiForm.enabled" @change="saveAIConfig()" :disabled="aiSaving || aiRetainDaysSaving" />
               启用 AI 智能功能
             </label>
 
@@ -20,7 +20,7 @@
                     <span x-show="activeProviderID === p.id" class="dot-active" title="当前活跃">●</span>
                     <span x-show="activeProviderID !== p.id" class="dot-inactive">○</span>
                   </div>
-                  <div class="ai-clickable provider-info" @click="setActiveProvider(p.id)" title="点击切换为活跃提供商">
+                  <div class="ai-clickable provider-info" role="button" tabindex="0" @keydown.enter.self.prevent="setActiveProvider(p.id)" @click="setActiveProvider(p.id)" title="点击切换为活跃提供商">
                     <span class="provider-name" x-text="p.name"></span>
                     <span class="provider-model muted text-xs" x-text="p.model"></span>
                   </div>
@@ -31,18 +31,21 @@
                       <button class="btn-sm" @click="duplicateProvider(p)" title="基于此条目新建一个提供商">另存为新</button>
                     </span>
                     <button class="btn-sm" x-show="activeProviderID !== p.id"
-                      @click="setActiveProvider(p.id)">切换</button>
+                      @click="setActiveProvider(p.id)" :disabled="providerSaving">切换</button>
                     <span class="badge badge-ok provider-badge-active" x-show="activeProviderID === p.id">活跃</span>
                     <button class="btn-sm" @click="openProviderEditor(p)">编辑</button>
-                    <button class="btn-sm btn-danger-sm" @click="deleteProvider(p.id)">✕</button>
+                    <button class="btn-sm btn-danger-sm" @click="deleteProvider(p.id)" :disabled="providerSaving" title="删除提供商" aria-label="删除提供商">✕</button>
                   </div>
                 </div>
               </template>
             </div>
 
+            <p class="muted text-sm provider-empty" role="status" x-show="!aiProviders.length"
+               x-text="aiProvidersLoading ? '正在读取 Provider…' : '还没有 Provider。添加模型地址和 API Key 即可启用 AI 功能。'"></p>
+
             <!-- Add / quick presets -->
             <div class="provider-add-row">
-              <button class="btn-sm btn-primary" @click="openProviderEditor(null)">+ 新增提供商</button>
+              <button class="btn-sm active" @click="openProviderEditor(null)">+ 添加 Provider</button>
               <span class="muted text-xs">快速填充：</span>
               <button class="preset-btn text-xs" @click="fillProviderPreset('deepseek')">DeepSeek</button>
               <button class="preset-btn text-xs" @click="fillProviderPreset('glm')">GLM</button>
@@ -57,37 +60,37 @@
             <div class="provider-editor" x-show="providerForm !== null" x-transition>
               <div class="provider-editor-header">
                 <strong x-text="providerForm?._isNew ? '新增提供商' : '编辑提供商'"></strong>
-                <button class="icon-btn" @click="closeProviderEditor()">✕</button>
+                <button class="icon-btn" @click="closeProviderEditor()" title="关闭提供商编辑器" aria-label="关闭提供商编辑器">✕</button>
               </div>
               <div class="provider-editor-body">
                 <div class="provider-field-row">
                   <label class="provider-field-model field-stack">
                     <span>名称</span>
-                    <input type="text" x-model="providerForm.name" placeholder="DeepSeek" class="field-input" />
+                    <input type="text" x-model="providerForm.name" :disabled="providerSaving" placeholder="DeepSeek" class="field-input" />
                   </label>
                   <label class="provider-field-url field-stack">
                     <span>API Base URL</span>
-                    <input type="text" x-model="providerForm.baseUrl" placeholder="https://api.deepseek.com/v1" class="field-input" />
+                    <input type="text" x-model="providerForm.baseUrl" :disabled="providerSaving" placeholder="https://api.deepseek.com/v1" class="field-input" />
                   </label>
                 </div>
                 <label class="field-stack">
                   <span>API Key</span>
-                  <input type="password" x-model="providerForm.apiKey" placeholder="sk-..." class="field-input" autocomplete="off" />
+                  <input type="password" x-model="providerForm.apiKey" :disabled="providerSaving" placeholder="sk-..." class="field-input" autocomplete="off" />
                 </label>
                 <label class="field-stack">
                   <span>模型名</span>
-                  <input type="text" x-model="providerForm.model" placeholder="deepseek-chat" class="field-input" />
+                  <input type="text" x-model="providerForm.model" :disabled="providerSaving" placeholder="deepseek-chat" class="field-input" />
                 </label>
                 <div class="provider-editor-footer">
-                  <button @click="saveProviderForm()">💾 保存</button>
-                  <button class="secondary" @click="testProviderForm()" :aria-busy="providerTesting"
-                    :disabled="!providerForm?.baseUrl || !providerForm?.apiKey || !providerForm?.model">
+                  <button class="btn-sm active" @click="saveProviderForm()" :disabled="providerSaving || providerTesting" :aria-busy="providerSaving">💾 保存</button>
+                  <button class="btn-sm" @click="testProviderForm()" :aria-busy="providerTesting"
+                    :disabled="providerSaving || providerTesting || !providerForm?.baseUrl || !providerForm?.apiKey || !providerForm?.model">
                     测试连接
                   </button>
                   <span class="text-sm" x-show="providerTestResult"
                     :class="providerTestResult.startsWith('✓') ? 'text-ok' : 'text-err'"
                     x-text="providerTestResult"></span>
-                  <button class="provider-cancel secondary" @click="closeProviderEditor()">取消</button>
+                  <button class="btn-sm provider-cancel" @click="closeProviderEditor()" :disabled="providerSaving || providerTesting">取消</button>
                 </div>
               </div>
             </div>
@@ -119,7 +122,7 @@
                   <div class="ai-trace-retain-row">
                     <label class="retain-label muted text-sm">保留</label>
                     <input type="number" class="retain-input" :value="aiForm.traceRetainDays || 3" min="1" max="30"
-                      @change="saveRetainDays($event.target.value)" :disabled="aiRetainDaysSaving" />
+                      @change="saveRetainDays($event.target.value)" :disabled="aiRetainDaysSaving || aiSaving" />
                     <span class="muted text-sm">天</span>
                     <span class="muted text-sm" x-show="aiRetainDaysSaving">…</span>
                   </div>
@@ -143,7 +146,7 @@
               <div class="ai-trace-list" x-show="aiTraces.length > 0">
                 <template x-for="t in aiTraces" :key="t.id">
                   <div class="ai-trace-item" :class="t.error ? 'ai-trace-error' : 'ai-trace-ok'">
-                    <div class="ai-trace-row" @click="toggleAITrace(t.id)">
+                    <div class="ai-trace-row" role="button" tabindex="0" :aria-expanded="!!aiTraceExpanded[t.id]" @click="toggleAITrace(t.id)" @keydown.enter.self.prevent="toggleAITrace(t.id)">
                       <span class="ai-trace-status-dot" :class="t.error ? 'dot-error' : 'dot-ok'"></span>
                       <span class="ai-trace-op" x-text="t.op"></span>
                       <span class="ai-trace-model muted text-sm" x-text="t.model"></span>
@@ -156,16 +159,16 @@
                       <div class="ai-trace-block-label">URL</div>
                       <pre class="ai-trace-block ai-trace-url" x-text="t.url"></pre>
                       <div class="ai-trace-block-label">System Prompt
-                        <button class="btn-sm copy-inline" @click.stop="copyToClipboard(t.systemPrompt, 'System Prompt')">⧉</button>
+                        <button class="btn-sm copy-inline" @click.stop="copyToClipboard(t.systemPrompt, 'System Prompt')" aria-label="复制系统提示词" title="复制系统提示词">⧉</button>
                       </div>
                       <pre class="ai-trace-block" x-text="t.systemPrompt"></pre>
                       <div class="ai-trace-block-label">User Prompt
-                        <button class="btn-sm copy-inline" @click.stop="copyToClipboard(t.userPrompt, 'User Prompt')">⧉</button>
+                        <button class="btn-sm copy-inline" @click.stop="copyToClipboard(t.userPrompt, 'User Prompt')" aria-label="复制用户提示词" title="复制用户提示词">⧉</button>
                       </div>
                       <pre class="ai-trace-block" x-text="t.userPrompt"></pre>
                       <div class="ai-trace-block-label">
                         <span x-text="t.error ? '原始响应 / 错误' : '原始响应'"></span>
-                        <button class="btn-sm copy-inline" @click.stop="copyToClipboard(t.rawResponse || t.error, '响应')">⧉</button>
+                        <button class="btn-sm copy-inline" @click.stop="copyToClipboard(t.rawResponse || t.error, '响应')" aria-label="复制响应" title="复制响应">⧉</button>
                       </div>
                       <pre class="ai-trace-block" :class="t.error ? 'ai-trace-block-err' : ''" x-text="t.rawResponse || t.error"></pre>
                     </div>

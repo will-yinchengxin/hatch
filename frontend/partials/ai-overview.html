@@ -3,12 +3,12 @@
           <section class="settings-section">
             <div class="section-header-row">
               <h3>概览</h3>
-              <button class="btn-sm" @click="loadOverview()" title="刷新状态">↻</button>
+              <button class="btn-sm" @click="loadOverview()" title="刷新状态" aria-label="刷新状态">↻</button>
             </div>
             <div class="ai-dashboard-grid">
 
               <!-- Claude Code -->
-              <div class="ai-dash-card" role="button" tabindex="0" @click="aiGo('tools')" @keydown.enter="aiGo('tools')">
+              <div class="ai-dash-card" role="button" tabindex="0" @click="openAssistant('claude')" @keydown.enter.prevent="openAssistant('claude')" @keydown.space.prevent="openAssistant('claude')">
                 <div class="ai-dash-head">
                   <span class="ai-dash-icon">⚡</span>
                   <span class="ai-dash-title">Claude Code</span>
@@ -35,7 +35,7 @@
               </div>
 
               <!-- Codex -->
-              <div class="ai-dash-card" role="button" tabindex="0" @click="aiGo('tools')" @keydown.enter="aiGo('tools')">
+              <div class="ai-dash-card" role="button" tabindex="0" @click="openAssistant('codex')" @keydown.enter.prevent="openAssistant('codex')" @keydown.space.prevent="openAssistant('codex')">
                 <div class="ai-dash-head">
                   <span class="ai-dash-icon">🧠</span>
                   <span class="ai-dash-title">Codex</span>
@@ -84,7 +84,7 @@
               </div>
 
               <!-- 连接 -->
-              <div class="ai-dash-card" role="button" tabindex="0" @click="aiGo('connect')" @keydown.enter="aiGo('connect')">
+              <div class="ai-dash-card" role="button" tabindex="0" @click="aiGo('connect')" @keydown.enter.prevent="aiGo('connect')" @keydown.space.prevent="aiGo('connect')">
                 <div class="ai-dash-head">
                   <span class="ai-dash-icon">🔌</span>
                   <span class="ai-dash-title">连接</span>
@@ -105,7 +105,7 @@
               </div>
 
               <!-- Skills -->
-              <div class="ai-dash-card" role="button" tabindex="0" @click="aiGo('skills')" @keydown.enter="aiGo('skills')">
+              <div class="ai-dash-card" role="button" tabindex="0" @click="aiGo('skills')" @keydown.enter.prevent="aiGo('skills')" @keydown.space.prevent="aiGo('skills')">
                 <div class="ai-dash-head">
                   <span class="ai-dash-icon">📚</span>
                   <span class="ai-dash-title">Skills</span>
@@ -121,7 +121,7 @@
               </div>
 
               <!-- MCP -->
-              <div class="ai-dash-card" role="button" tabindex="0" @click="aiGo('mcp')" @keydown.enter="aiGo('mcp')">
+              <div class="ai-dash-card" role="button" tabindex="0" @click="aiGo('mcp')" @keydown.enter.prevent="aiGo('mcp')" @keydown.space.prevent="aiGo('mcp')">
                 <div class="ai-dash-head">
                   <span class="ai-dash-icon">🧩</span>
                   <span class="ai-dash-title">MCP</span>
@@ -139,7 +139,7 @@
               </div>
 
               <!-- Hooks -->
-              <div class="ai-dash-card" role="button" tabindex="0" @click="aiGo('hooks')" @keydown.enter="aiGo('hooks')">
+              <div class="ai-dash-card" role="button" tabindex="0" @click="aiGo('hooks')" @keydown.enter.prevent="aiGo('hooks')" @keydown.space.prevent="aiGo('hooks')">
                 <div class="ai-dash-head">
                   <span class="ai-dash-icon">🪝</span>
                   <span class="ai-dash-title">Hooks</span>
@@ -151,7 +151,7 @@
               </div>
 
               <!-- Docs -->
-              <div class="ai-dash-card" role="button" tabindex="0" @click="aiGo('docs')" @keydown.enter="aiGo('docs')">
+              <div class="ai-dash-card" role="button" tabindex="0" @click="aiGo('docs')" @keydown.enter.prevent="aiGo('docs')" @keydown.space.prevent="aiGo('docs')">
                 <div class="ai-dash-head">
                   <span class="ai-dash-icon">📎</span>
                   <span class="ai-dash-title">文档</span>
@@ -164,7 +164,7 @@
               </div>
 
               <!-- 最近报错 -->
-              <div class="ai-dash-card ai-dash-card-wide" role="button" tabindex="0" @click="aiGo('connect')" @keydown.enter="aiGo('connect')">
+              <div class="ai-dash-card ai-dash-card-wide" role="button" tabindex="0" @click="openAITraceLog()" @keydown.enter.prevent="openAITraceLog()" @keydown.space.prevent="openAITraceLog()">
                 <div class="ai-dash-head">
                   <span class="ai-dash-icon">📡</span>
                   <span class="ai-dash-title">最近 AI 报错</span>
@@ -187,13 +187,18 @@
           </section>
 
           <section class="settings-section">
-            <h3>快速开始</h3>
-            <p class="hint">1. 前往「连接」配置 OpenAI 兼容的 API 密钥和模型。</p>
-            <p class="hint">2. 前往「Skills」管理本地 Skill 仓库，并同步到所选客户端。</p>
-            <p class="hint">3. 前往「MCP / Hooks / 文档」管理工具能力、自动化钩子和本地资料入口。</p>
-            <p class="hint">4. 前往「助手」查看 Claude Code、Codex 和 Antigravity 的安装状态及用量。</p>
-            <button class="ai-connect-action secondary" @click="aiGo('connect')" x-show="!aiReady">
-              → 去配置 AI 连接
-            </button>
+            <h3><button type="button" class="ai-guide-toggle" :aria-expanded="aiGuideOpen ?? !aiReady"
+              aria-controls="ai-quick-start" @click="aiGuideOpen = !(aiGuideOpen ?? !aiReady)">
+              快速开始 <span aria-hidden="true" x-text="(aiGuideOpen ?? !aiReady) ? '▴' : '▾'"></span>
+            </button></h3>
+            <div id="ai-quick-start" x-show="aiGuideOpen ?? !aiReady">
+              <p class="hint">1. 前往「连接」配置 OpenAI 兼容的 API 密钥和模型。</p>
+              <p class="hint">2. 前往「Skills」管理本地 Skill 仓库，并同步到所选客户端。</p>
+              <p class="hint">3. 前往「MCP / Hooks / 文档」管理工具能力、自动化钩子和本地资料入口。</p>
+              <p class="hint">4. 前往「助手」查看 Claude Code、Codex 和 Antigravity 的安装状态及用量。</p>
+              <button class="ai-connect-action secondary" @click="aiGo('connect')" x-show="!aiReady">
+                → 去配置 AI 连接
+              </button>
+            </div>
           </section>
         </div>

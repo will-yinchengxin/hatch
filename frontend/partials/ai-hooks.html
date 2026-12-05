@@ -6,7 +6,7 @@
               <div class="skills-header-actions">
                 <button class="btn-sm" @click="openHookTemplateGallery()">📦 模板库</button>
                 <button class="btn-sm btn-primary" @click="openNewHook()">+ 新建</button>
-                <button class="btn-sm" @click="loadHooks()" :aria-busy="hooksLoading">↻</button>
+                <button class="btn-sm" @click="loadHooks()" :aria-busy="hooksLoading" title="刷新 Hooks" aria-label="刷新 Hooks">↻</button>
               </div>
             </div>
 
@@ -19,7 +19,7 @@
               <span class="se-ai-label">✦ AI</span>
               <input type="text" class="hook-suggest-input" x-model="hookSuggestDesc"
                 placeholder="用自然语言描述：如「每次编辑文件后运行 prettier」「危险删除命令时拦截」" />
-              <button class="se-ai-btn" @click="suggestHook()" :aria-busy="hookSuggestBusy" :disabled="!hookSuggestDesc.trim()">✦ AI 起草</button>
+              <button class="se-ai-btn" @click="suggestHook()" :aria-busy="hookSuggestBusy" :disabled="hookSuggestBusy || hookAIBusy || hookSaving || !hookSuggestDesc.trim()">✦ AI 起草</button>
             </div>
 
             <!-- 编辑表单 -->
@@ -29,7 +29,7 @@
                   <span class="se-ai-label">✦ AI</span>
                   <input type="text" class="se-ai-input" x-model="hookAIInstruction"
                     placeholder="优化指令：如「只对 .ts 文件生效」「拦截时给出更清晰的理由」「改成异步执行」「补全 matcher」" />
-                  <button class="se-ai-btn" @click="optimizeHookWithAI()" :aria-busy="hookAIBusy" :disabled="!hookAIInstruction.trim()">✦ AI 优化</button>
+                  <button class="se-ai-btn" @click="optimizeHookWithAI()" :aria-busy="hookAIBusy" :disabled="hookAIBusy || hookSuggestBusy || hookSaving || !hookAIInstruction.trim()">✦ AI 优化</button>
                 </div>
                 <div class="hook-form-grid">
                   <label class="hook-field">
@@ -72,24 +72,24 @@
                   </label>
                 </div>
                 <div class="hook-editor-footer">
-                  <button @click="saveHook()" :aria-busy="hookSaving">💾 保存</button>
-                  <button class="secondary" @click="closeHookEditor()">取消</button>
+                  <button class="btn-sm active" @click="saveHook()" :aria-busy="hookSaving" :disabled="hookSaving || hookAIBusy || hookSuggestBusy">💾 保存</button>
+                  <button class="btn-sm" @click="closeHookEditor()" :disabled="hookSaving || hookAIBusy || hookSuggestBusy">取消</button>
                 </div>
               </div>
             </template>
 
             <!-- 模板库 -->
             <template x-if="hookTemplateGalleryOpen">
-              <div class="hook-modal-backdrop" @click="closeHookTemplateGallery()">
-                <div class="hook-modal" @click.stop>
+              <div class="hook-modal-backdrop" data-escape-modal="closeHookTemplateGallery" @click.self="closeHookTemplateGallery()">
+                <div class="hook-modal" role="dialog" aria-modal="true" aria-labelledby="hookTemplateGalleryTitle">
                   <div class="section-header-row">
-                    <h4>Hook 模板库</h4>
-                    <button class="btn-sm" @click="closeHookTemplateGallery()">×</button>
+                    <h4 id="hookTemplateGalleryTitle">Hook 模板库</h4>
+                    <button class="btn-sm" @click="closeHookTemplateGallery()" title="关闭 Hook 模板库" aria-label="关闭 Hook 模板库">✕</button>
                   </div>
                   <div class="hook-template-grid">
                     <template x-for="t in hookTemplates" :key="t.id">
                       <div class="hook-template-card" role="button" tabindex="0"
-                        @click="openHookTemplate(t)" @keydown.enter="openHookTemplate(t)">
+                        @click="openHookTemplate(t)" @keydown.enter.prevent="openHookTemplate(t)" @keydown.space.prevent="openHookTemplate(t)">
                         <div class="hook-template-name" x-text="t.name"></div>
                         <div class="hook-template-event">
                           <span class="hook-event-badge" x-text="t.event"></span>
@@ -110,7 +110,11 @@
                 <button class="skill-filter-tab" :class="hooksFilter==='claude' ? 'active' : ''" @click="hooksFilter='claude'">Claude</button>
                 <button class="skill-filter-tab" :class="hooksFilter==='codex'  ? 'active' : ''" @click="hooksFilter='codex'">Codex</button>
               </div>
-              <input type="search" x-model="hooksSearch" placeholder="按名称/事件/命令搜索…" class="skill-search-input" />
+              <div class="clearable-search">
+                <input aria-label="按名称/事件/命令搜索" data-clear-search type="search" x-model="hooksSearch" placeholder="按名称/事件/命令搜索…" class="skill-search-input" />
+                <button type="button" class="search-clear icon-btn" x-show="hooksSearch"
+                  @click="clearSearchInput($el.previousElementSibling, true)" aria-label="清除搜索" title="清除搜索">✕</button>
+              </div>
             </div>
 
             <div x-show="hooksLoading" class="muted text-sm hook-state-row">加载中…</div>

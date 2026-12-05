@@ -111,16 +111,18 @@ export function hostState() {
       return this.hostRates.filter(n => !this.hostNetActive(n)).length;
     },
 
-    openHost(sub = this.hostSubTab) {
+    async openHost(sub = this.hostSubTab, options) {
+      if (!(await this.hostGo(sub, options))) return;
       this.hostPageHidden = document.hidden;
-      this.hostGo(sub);
       this.hostLoadHardware();
       this.hostLoadCaffeinate();
       this.refreshHost(true);
     },
 
-    hostGo(sub) {
-      if (!this.hostTabs.some(tab => tab.id === sub)) return;
+    async hostGo(sub, { checked = false } = {}) {
+      if (!this.hostTabs.some(tab => tab.id === sub)) return false;
+      if (!checked && !(await this.canLeaveCurrentView({ targetTab: 'host', targetSub: sub }))) return false;
+      if (sub !== this.hostSubTab) this.scrollPageTop();
       this.hostSubTab = sub;
       if (sub === 'overview') {
         if (!this.hostProcesses) this.hostLoadProcesses();
@@ -130,6 +132,7 @@ export function hostState() {
         this.hostLoadNetworkSummary();
         if (!this.hostPorts) this.hostLoadPorts();
       }
+      return true;
     },
 
     async hostLoadHardware(force = false) {
@@ -254,6 +257,10 @@ export function hostState() {
       this.hostAlertSettings = settings;
       this.hostAlertDraft = { ...this.hostAlertDraft, ...settings };
     },
+    hostRestoreAlerts() {
+      if (this.hostAlertSettings) this.hostApplyAlertSettings(this.hostAlertSettings);
+      this.hostAlertError = '';
+    },
     async hostLoadAlerts() {
       if (this.hostAlertLoading || this.hostAlertSaving) return;
       this.hostAlertLoading = true;
@@ -352,7 +359,8 @@ export function hostState() {
         : sample[metric]);
       const finite = values.filter(Number.isFinite);
       if (finite.length < 2) return '';
-      const scale = network ? Math.max(1, ...finite) : 100;
+      const maxVal = Math.max(...finite);
+      const scale = network ? Math.max(1, maxVal) : metric === 'temperature' ? Math.max(100, maxVal) : 100;
       let drawing = false;
       return values.map((value, i) => {
         if (!Number.isFinite(value)) {
