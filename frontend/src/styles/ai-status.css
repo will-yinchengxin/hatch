@@ -14,12 +14,6 @@
   overflow-wrap: anywhere;
 }
 
-.antigravity-editor .cfg-file-path,
-.antigravity-card .cc-model-badge {
-  white-space: normal;
-  overflow-wrap: anywhere;
-}
-
 .antigravity-quota {
   display: grid;
   gap: 14px;
@@ -54,7 +48,7 @@
 .claude-status-row,
 .codex-status-row {
   display: flex;
-  gap: 20px;
+  gap: 10px 14px;
   flex-wrap: wrap;
 }
 
@@ -63,7 +57,9 @@
   display: flex;
   align-items: flex-start;
   gap: 10px;
-  min-width: 180px;
+  flex: 1 1 94px;
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 
 .claude-status-icon,
@@ -480,7 +476,7 @@ button.btn-sm {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 0 20px;
-  align-items: stretch; /* equal height cards */
+  align-items: start;
 }
 .ai-usage-card {
   min-width: 0;
@@ -488,7 +484,10 @@ button.btn-sm {
   flex-direction: column;
 }
 
-@media (max-width: 1060px) {
+@media (max-width: 1239px) {
+  .ai-usage-row { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@media (max-width: 899px) {
   .ai-usage-row { grid-template-columns: minmax(0, 1fr); }
 }
 @media (max-width: 820px) {

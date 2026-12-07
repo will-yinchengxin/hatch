@@ -34,6 +34,14 @@ func (m LegacyMCPServer) Clone() LegacyMCPServer {
 	return m
 }
 
+func (p AntigravityPreset) Clone() AntigravityPreset {
+	if p.EnableTerminalSandbox != nil {
+		value := *p.EnableTerminalSandbox
+		p.EnableTerminalSandbox = &value
+	}
+	return p
+}
+
 // Clone preserves nil and explicit empty collection values used by the UI.
 func (c *Config) Clone() *Config {
 	if c == nil {
@@ -49,6 +57,10 @@ func (c *Config) Clone() *Config {
 	out.PromptTemplates = maps.Clone(c.PromptTemplates)
 	out.ClaudeCodePresets = slices.Clone(c.ClaudeCodePresets)
 	out.CodexPresets = slices.Clone(c.CodexPresets)
+	out.AntigravityPresets = slices.Clone(c.AntigravityPresets)
+	for i := range out.AntigravityPresets {
+		out.AntigravityPresets[i] = out.AntigravityPresets[i].Clone()
+	}
 	out.ScriptOrders = maps.Clone(c.ScriptOrders)
 	for dir, order := range out.ScriptOrders {
 		out.ScriptOrders[dir] = slices.Clone(order)

@@ -1,7 +1,10 @@
 import {
+  AntigravityRemoteControl,
+  DeleteAntigravityPreset,
   DeleteClaudeCodePreset,
   DeleteCodexPreset,
   GetAntigravityConfig,
+  GetAntigravityPresets,
   GetAntigravityStatus,
   GetAntigravityUsage,
   GetClaudeCodeConfig,
@@ -14,16 +17,30 @@ import {
   GetCodexUsageStatus,
   InstallAssistantCLI,
   ListAntigravityModels,
+  OpenFile,
+  RemoveAntigravityTrustedWorkspace,
   RefreshClaudeUsage,
   SaveAntigravityConfig,
+  SaveAntigravityPreset,
   SaveClaudeCodePreset,
   SaveClaudeSettings,
   SaveCodexConfig,
   SaveCodexPreset,
-  SetAntigravityModel,
   SetClaudeCodeConfig,
   SetCodexModelConfig,
+  UpdateAntigravityCLI,
+  UpdateAntigravitySettings,
 } from '../api.js';
+
+const antigravityFormDefaults = {
+  model: '', agentMode: '', toolPermission: '', enableTerminalSandbox: false, useG1Credits: false,
+  artifactReviewPolicy: 'asks-for-review', verbosity: 'medium', allowNonWorkspaceAccess: false, notifications: false,
+};
+
+function antigravityFormFrom(config) {
+  return Object.fromEntries(Object.entries(antigravityFormDefaults).map(([key, fallback]) =>
+    [key, config[key] === '' && fallback ? fallback : (config[key] ?? fallback)]));
+}
 
 export function assistantsState() {
   return {
@@ -45,7 +62,31 @@ export function assistantsState() {
     antigravityConfigError: '',
     antigravityEditorOpen: false,
     antigravitySettingsText: '',
+    antigravityForm: { ...antigravityFormDefaults },
     antigravityModelChoice: '',
+    antigravityPresets: [],
+    antigravityPresetsLoaded: false,
+    antigravityPresetsRequest: 0,
+    antigravityPresetForm: null,
+    antigravityPresetBusy: false,
+    antigravityRemote: null,
+    antigravityOperation: '',
+    antigravityOperationResult: '',
+    antigravityModes: [
+      { value: 'auto', label: 'Auto · 自动执行与沙箱' },
+      { value: 'accept-edits', label: '自动接受编辑' },
+      { value: 'plan', label: 'Plan · 先规划再执行' },
+    ],
+    antigravityPermissions: [
+      { value: 'request-review', label: '请求审查' },
+      { value: 'proceed-in-sandbox', label: '沙箱内自动放行' },
+      { value: 'always-proceed', label: '总是放行' },
+      { value: 'strict', label: '严格模式 · 含读取' },
+    ],
+    antigravityToggles: [
+      { key: 'enableTerminalSandbox', label: '终端沙箱' },
+      { key: 'useG1Credits', label: 'AI Credits 兜底' },
+    ],
     antigravityCustomModel: '',
     // Example labels from Google's documented `agy models` output.
     antigravityModels: [
@@ -153,9 +194,9 @@ export function assistantsState() {
         { scope: '#antigravity-assistant .cfg-editor-block', label: 'Antigravity JSON',
           dirty: this.antigravitySettingsDirty, save: () => this.saveAntigravityConfig(false),
           discard: () => { this.antigravitySettingsText = this.antigravityConfig.content; } },
-        { scope: '#antigravity-assistant .agent-model-config', label: 'Antigravity 模型',
-          dirty: this.antigravityModelDirty, save: () => this.saveAntigravityConfig(true),
-          discard: () => this.setAntigravityModelDraft(this.antigravityConfig.model) },
+        { scope: '#antigravity-assistant .agent-model-config', label: 'Antigravity 运行配置',
+          dirty: this.antigravityFormDirty, save: () => this.saveAntigravityConfig(true),
+          discard: () => this.resetAntigravityForm() },
       ];
       return drafts.filter(draft => draft.dirty);
     },
@@ -184,8 +225,23 @@ export function assistantsState() {
       return this.codexConfigOriginal != null && this.codexConfigContent !== this.codexConfigOriginal;
     },
 
-    get antigravityModelDirty() {
-      return !!this.antigravityConfig && this.antigravityModelDraft !== this.antigravityConfig.model;
+    get antigravityFormPatch() {
+      const baseline = antigravityFormFrom(this.antigravityConfig || {});
+      const form = { ...this.antigravityForm, model: this.antigravityModelDraft };
+      return Object.fromEntries(Object.entries(form).filter(([key, value]) => value !== baseline[key]));
+    },
+
+    get antigravityFormDirty() {
+      return !!this.antigravityConfig?.valid && Object.keys(this.antigravityFormPatch).length > 0;
+    },
+
+    get antigravityStructuredBlocked() {
+      return this.antigravityConfigBusy || !this.antigravityConfig?.valid || this.antigravitySettingsDirty;
+    },
+
+    get antigravityMoreCount() {
+      return ['artifactReviewPolicy', 'verbosity', 'allowNonWorkspaceAccess', 'notifications']
+        .filter(key => this.antigravityForm[key] !== antigravityFormDefaults[key]).length;
     },
 
     // ── Claude Code / Codex usage status ──────────────────────────────
@@ -196,7 +252,8 @@ export function assistantsState() {
       if (onTools || !this.codexStatus) this.loadCodexStatus();
       if (onTools || this.aiSubTab === 'overview') this.loadAntigravityStatus();
       if (onTools) {
-        if (!this.antigravitySettingsDirty && !this.antigravityModelDirty) this.loadAntigravityConfig();
+        this.loadAntigravityPresets();
+        if (!this.antigravitySettingsDirty && !this.antigravityFormDirty) this.loadAntigravityConfig();
         if (this.claudeSettingsOpen && !this.claudeSettingsDirty) this.openClaudeSettings();
         if (this.codexConfigOpen && !this.codexConfigDirty) this.openCodexConfig();
       }
@@ -479,7 +536,12 @@ export function assistantsState() {
       this.antigravityStatusLoading = true;
       try {
         this.antigravityStatus = await GetAntigravityStatus();
-        if (this.antigravityStatus.installed) this.loadAntigravityUsage();
+        if (this.antigravityStatus.installed) {
+          this.loadAntigravityUsage();
+          if (this.aiSubTab === 'tools') this.runAntigravityRemote('status');
+        } else {
+          this.antigravityRemote = null;
+        }
       } catch (e) {
         this.showError(`获取 Antigravity 状态失败: ${e}`);
       } finally {
@@ -537,14 +599,14 @@ export function assistantsState() {
         } else if (name === 'codex') {
           this.codexStatus = { ...this.codexStatus, codexInstalled: true, codexVersion: version };
         } else {
-          this.antigravityStatus = { installed: true, version };
-          this.loadAntigravityUsage();
+          this.antigravityStatus = { ...this.antigravityStatus, installed: true, version };
         }
         this.showSuccess(`${name} CLI 已就绪`);
       } catch (e) {
         this.assistantCLIInstallErrors[name] = `安装失败：${e}`;
       } finally {
         this.assistantCLIInstalling = '';
+        if (name === 'agy' && this.antigravityStatus?.installed) this.loadAntigravityStatus();
       }
     },
 
@@ -563,19 +625,24 @@ export function assistantsState() {
       this.antigravityModelChoice = model && !this.antigravityModels.includes(model) ? '__custom__' : model;
     },
 
+    resetAntigravityForm() {
+      this.antigravityForm = antigravityFormFrom(this.antigravityConfig);
+      this.setAntigravityModelDraft(this.antigravityForm.model);
+    },
+
     applyAntigravityConfig(config) {
       this.antigravityConfig = config;
       this.antigravitySettingsText = config.content;
-      this.setAntigravityModelDraft(config.model);
+      this.resetAntigravityForm();
     },
 
     async loadAntigravityConfig() {
       if (this.antigravityConfigBusy) return;
-      if ((this.antigravitySettingsDirty || this.antigravityModelDirty) &&
-          !(await this.confirmDiscard('Antigravity 配置'))) return;
       this.antigravityConfigBusy = true;
       this.antigravityConfigError = '';
       try {
+        if ((this.antigravitySettingsDirty || this.antigravityFormDirty) &&
+            !(await this.confirmDiscard('Antigravity 配置'))) return;
         this.applyAntigravityConfig(await GetAntigravityConfig());
       } catch (e) {
         this.antigravityConfigError = `读取配置失败：${e}`;
@@ -600,22 +667,140 @@ export function assistantsState() {
       }
     },
 
-    async saveAntigravityConfig(modelOnly, model = this.antigravityModelDraft) {
+    saveAntigravityConfig(structured) {
+      if (structured) {
+        if (this.antigravityStructuredBlocked || !this.antigravityFormDirty ||
+            (this.antigravityModelChoice === '__custom__' && !this.antigravityModelDraft)) return;
+        const patch = this.antigravityFormPatch;
+        return this.writeAntigravityConfig(revision => UpdateAntigravitySettings(patch, revision));
+      }
+      if (!this.antigravitySettingsDirty) return;
+      const content = this.antigravitySettingsText;
+      return this.writeAntigravityConfig(revision => SaveAntigravityConfig(content, revision), true);
+    },
+
+    async writeAntigravityConfig(write, discardForm = false) {
       if (this.antigravityConfigBusy || !this.antigravityConfig) return;
-      if (modelOnly && this.antigravitySettingsDirty) return;
       this.antigravityConfigBusy = true;
       this.antigravityConfigError = '';
       try {
-        const revision = this.antigravityConfig.revision;
-        const config = modelOnly
-          ? await SetAntigravityModel(model, revision)
-          : await SaveAntigravityConfig(this.antigravitySettingsText, revision);
-        this.applyAntigravityConfig(config);
-        this.showSuccess(modelOnly ? '已保存 Antigravity 默认模型' : '已保存 Antigravity 配置');
+        if (discardForm && this.antigravityFormDirty && !(await this.confirmDiscard('Antigravity 运行配置'))) return;
+        this.applyAntigravityConfig(await write(this.antigravityConfig.revision));
+        this.showSuccess('已保存 Antigravity 配置');
       } catch (e) {
         this.antigravityConfigError = `保存失败：${e}`;
       } finally {
         this.antigravityConfigBusy = false;
+      }
+    },
+
+    antigravityModelParts(model = '') {
+      const match = model.match(/^(.*?)\s+\((low|medium|high|xhigh|max)\)$/i);
+      return match ? { model: match[1], effort: match[2].toLowerCase() } : { model, effort: '' };
+    },
+
+    async loadAntigravityPresets() {
+      const request = ++this.antigravityPresetsRequest;
+      try {
+        const presets = await GetAntigravityPresets();
+        if (request !== this.antigravityPresetsRequest) return;
+        this.antigravityPresets = presets || [];
+        this.antigravityPresetsLoaded = true;
+      } catch (e) {
+        if (request === this.antigravityPresetsRequest) this.showError(`读取 Antigravity 预设失败：${e}`);
+      }
+    },
+
+    editAntigravityPreset(preset) {
+      if (this.antigravityPresetBusy) return;
+      this.antigravityPresetForm = {
+        id: preset?.id || '', name: preset?.name || '', model: preset?.model ?? this.antigravityModelDraft,
+        agentMode: preset?.agentMode || '', toolPermission: preset?.toolPermission || '',
+        sandbox: preset?.enableTerminalSandbox == null ? '' : String(preset.enableTerminalSandbox),
+      };
+    },
+
+    async saveAntigravityPreset() {
+      if (this.antigravityPresetBusy || !this.antigravityPresetForm) return;
+      const { name, model, sandbox, ...fields } = this.antigravityPresetForm;
+      if (!name.trim() || !model.trim()) return;
+      const preset = { ...fields, name: name.trim(), model: model.trim() };
+      if (sandbox !== '') preset.enableTerminalSandbox = sandbox === 'true';
+      this.antigravityPresetBusy = true;
+      try {
+        await SaveAntigravityPreset(preset);
+        this.antigravityPresetForm = null;
+        await this.loadAntigravityPresets();
+      } catch (e) {
+        this.showError(`保存 Antigravity 预设失败：${e}`);
+      } finally {
+        this.antigravityPresetBusy = false;
+      }
+    },
+
+    async deleteAntigravityPreset(preset) {
+      if (this.antigravityPresetBusy) return;
+      this.antigravityPresetBusy = true;
+      try {
+        if (!(await this.askConfirm(`删除「${preset.name}」？`, { title: '删除预设', confirmText: '删除' }))) return;
+        await DeleteAntigravityPreset(preset.id);
+        if (this.antigravityPresetForm?.id === preset.id) this.antigravityPresetForm = null;
+        await this.loadAntigravityPresets();
+      } catch (e) {
+        this.showError(`删除 Antigravity 预设失败：${e}`);
+      } finally {
+        this.antigravityPresetBusy = false;
+      }
+    },
+
+    applyAntigravityPreset(preset) {
+      if (this.antigravityStructuredBlocked) return;
+      const patch = { model: preset.model };
+      if (preset.agentMode) patch.agentMode = preset.agentMode;
+      if (preset.toolPermission) patch.toolPermission = preset.toolPermission;
+      if (preset.enableTerminalSandbox != null) patch.enableTerminalSandbox = preset.enableTerminalSandbox;
+      return this.writeAntigravityConfig(revision => UpdateAntigravitySettings(patch, revision), true);
+    },
+
+    async removeAntigravityTrust(path) {
+      if (this.antigravityStructuredBlocked || this.antigravityFormDirty) return;
+      const revision = this.antigravityConfig.revision;
+      if (!(await this.askConfirm(path, { title: '移除工作区信任', confirmText: '移除信任' }))) return;
+      if (this.antigravityStructuredBlocked || this.antigravityFormDirty) return;
+      return this.writeAntigravityConfig(() => RemoveAntigravityTrustedWorkspace(path, revision));
+    },
+
+    async openAntigravityWorkspace(path) {
+      try {
+        await OpenFile(path);
+      } catch (e) {
+        this.showError(`无法打开工作区：${e}`);
+      }
+    },
+
+    async runAntigravityRemote(action) {
+      if (this.antigravityOperation || !this.antigravityStatus?.installed) return;
+      this.antigravityOperation = action;
+      try {
+        this.antigravityRemote = await AntigravityRemoteControl(action);
+      } catch (e) {
+        this.antigravityRemote = { state: 'unavailable', detail: String(e) };
+      } finally {
+        this.antigravityOperation = '';
+      }
+    },
+
+    async updateAntigravityCLI() {
+      if (this.antigravityOperation || !this.antigravityStatus?.installed) return;
+      this.antigravityOperation = 'update';
+      this.antigravityOperationResult = '';
+      try {
+        this.antigravityOperationResult = await UpdateAntigravityCLI() || '更新命令已完成';
+      } catch (e) {
+        this.antigravityOperationResult = `更新失败：${e}`;
+      } finally {
+        this.antigravityOperation = '';
+        await this.loadAntigravityStatus();
       }
     },
 

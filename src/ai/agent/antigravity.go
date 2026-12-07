@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -21,10 +22,33 @@ import (
 
 // AntigravityConfig is an editable snapshot of the CLI's settings.json.
 type AntigravityConfig struct {
-	Content  string `json:"content"`
-	Model    string `json:"model"`
-	Revision string `json:"revision"`
-	Valid    bool   `json:"valid"`
+	Content                 string   `json:"content"`
+	Revision                string   `json:"revision"`
+	Valid                   bool     `json:"valid"`
+	Model                   string   `json:"model"`
+	AgentMode               string   `json:"agentMode"`
+	ToolPermission          string   `json:"toolPermission"`
+	EnableTerminalSandbox   bool     `json:"enableTerminalSandbox"`
+	UseG1Credits            bool     `json:"useG1Credits"`
+	ArtifactReviewPolicy    string   `json:"artifactReviewPolicy"`
+	Verbosity               string   `json:"verbosity"`
+	AllowNonWorkspaceAccess bool     `json:"allowNonWorkspaceAccess"`
+	Notifications           bool     `json:"notifications"`
+	TrustedWorkspaces       []string `json:"trustedWorkspaces"`
+}
+
+// AntigravitySettingsPatch changes only supplied keys. A false boolean is
+// explicit, and an empty model restores CLI selection.
+type AntigravitySettingsPatch struct {
+	Model                   *string `json:"model,omitempty"`
+	AgentMode               *string `json:"agentMode,omitempty"`
+	ToolPermission          *string `json:"toolPermission,omitempty"`
+	EnableTerminalSandbox   *bool   `json:"enableTerminalSandbox,omitempty"`
+	UseG1Credits            *bool   `json:"useG1Credits,omitempty"`
+	ArtifactReviewPolicy    *string `json:"artifactReviewPolicy,omitempty"`
+	Verbosity               *string `json:"verbosity,omitempty"`
+	AllowNonWorkspaceAccess *bool   `json:"allowNonWorkspaceAccess,omitempty"`
+	Notifications           *bool   `json:"notifications,omitempty"`
 }
 
 var antigravityConfigMu sync.Mutex
@@ -78,12 +102,27 @@ func antigravityConfigSnapshot(content string) AntigravityConfig {
 	if json.Unmarshal([]byte(content), &fields) != nil || fields == nil {
 		return cfg
 	}
-	if value, ok := fields["model"]; ok {
-		if !bytes.HasPrefix(bytes.TrimSpace(value), []byte{'"'}) || json.Unmarshal(value, &cfg.Model) != nil {
+	// Decode only managed, case-sensitive keys. Unknown fields remain opaque.
+	managed := make(map[string]json.RawMessage)
+	for _, key := range []string{"model", "agentMode", "toolPermission", "enableTerminalSandbox",
+		"useG1Credits", "artifactReviewPolicy", "verbosity", "allowNonWorkspaceAccess", "notifications",
+		"trustedWorkspaces"} {
+		if value, ok := fields[key]; ok {
+			if bytes.Equal(bytes.TrimSpace(value), []byte("null")) {
+				return cfg
+			}
+			managed[key] = value
+		}
+	}
+	var paths []*string
+	if value, ok := managed["trustedWorkspaces"]; ok {
+		if json.Unmarshal(value, &paths) != nil || slices.Contains(paths, nil) {
 			return cfg
 		}
 	}
-	cfg.Valid = true
+	// Marshal only valid RawMessages from the decoded object.
+	data, _ := json.Marshal(managed)
+	cfg.Valid = json.Unmarshal(data, &cfg) == nil
 	return cfg
 }
 
@@ -94,6 +133,68 @@ func SaveAntigravityConfig(content, revision string) (AntigravityConfig, error) 
 }
 
 func SetAntigravityModel(model, revision string) (AntigravityConfig, error) {
+	return UpdateAntigravitySettings(AntigravitySettingsPatch{Model: &model}, revision)
+}
+
+func (patch AntigravitySettingsPatch) Validate() error {
+	for _, field := range []struct {
+		key     string
+		value   *string
+		allowed []string
+	}{
+		{"agentMode", patch.AgentMode, []string{"", "auto", "accept-edits", "plan"}},
+		{"toolPermission", patch.ToolPermission, []string{"", "request-review", "proceed-in-sandbox", "always-proceed", "strict"}},
+		{"artifactReviewPolicy", patch.ArtifactReviewPolicy, []string{"asks-for-review", "agent-decides", "always-proceed"}},
+		{"verbosity", patch.Verbosity, []string{"low", "medium", "high"}},
+	} {
+		if field.value != nil && !slices.Contains(field.allowed, *field.value) {
+			return fmt.Errorf("Antigravity 不支持此 %s 值", field.key)
+		}
+	}
+	return nil
+}
+
+func UpdateAntigravitySettings(patch AntigravitySettingsPatch, revision string) (AntigravityConfig, error) {
+	if err := patch.Validate(); err != nil {
+		return AntigravityConfig{}, err
+	}
+	if patch.Model != nil {
+		model := strings.TrimSpace(*patch.Model)
+		patch.Model = &model
+	}
+	// The patch contains only strings and booleans.
+	data, _ := json.Marshal(patch)
+	var updates map[string]json.RawMessage
+	_ = json.Unmarshal(data, &updates)
+	return updateAntigravityFields(revision, func(fields map[string]json.RawMessage, _ AntigravityConfig) error {
+		for key, value := range updates {
+			fields[key] = value
+		}
+		if patch.Model != nil && *patch.Model == "" {
+			delete(fields, "model")
+		}
+		if patch.ToolPermission != nil && *patch.ToolPermission == "" {
+			delete(fields, "toolPermission")
+		}
+		if patch.AgentMode != nil && *patch.AgentMode == "" {
+			delete(fields, "agentMode")
+		}
+		return nil
+	})
+}
+
+func RemoveAntigravityTrustedWorkspace(path, revision string) (AntigravityConfig, error) {
+	return updateAntigravityFields(revision, func(fields map[string]json.RawMessage, current AntigravityConfig) error {
+		if !slices.Contains(current.TrustedWorkspaces, path) {
+			return errors.New("找不到该信任路径")
+		}
+		paths := slices.DeleteFunc(current.TrustedWorkspaces, func(candidate string) bool { return candidate == path })
+		fields["trustedWorkspaces"], _ = json.Marshal(paths)
+		return nil
+	})
+}
+
+func updateAntigravityFields(revision string, edit func(map[string]json.RawMessage, AntigravityConfig) error) (AntigravityConfig, error) {
 	return updateAntigravityConfig(revision, func(current AntigravityConfig) (string, error) {
 		if !current.Valid {
 			return "", errors.New("请先在 JSON 编辑器中修正 Antigravity 配置")
@@ -102,11 +203,8 @@ func SetAntigravityModel(model, revision string) (AntigravityConfig, error) {
 		if err := json.Unmarshal([]byte(current.Content), &fields); err != nil {
 			return "", err
 		}
-		if model = strings.TrimSpace(model); model == "" {
-			delete(fields, "model")
-		} else {
-			// A JSON string marshal cannot fail. RawMessage preserves all other values.
-			fields["model"], _ = json.Marshal(model)
+		if err := edit(fields, current); err != nil {
+			return "", err
 		}
 		out, err := json.MarshalIndent(fields, "", "  ")
 		return string(out) + "\n", err
@@ -134,7 +232,7 @@ func updateAntigravityConfig(revision string, edit func(AntigravityConfig) (stri
 	}
 	next := antigravityConfigSnapshot(content)
 	if !next.Valid {
-		return AntigravityConfig{}, errors.New("配置必须为有效的 JSON 对象，model 若存在必须是字符串")
+		return AntigravityConfig{}, errors.New("配置必须为有效的 JSON 对象，并且受管理的字段必须符合 Antigravity CLI 类型")
 	}
 	if current.Content == content && current.Revision != "missing" {
 		return current, nil

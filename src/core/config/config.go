@@ -128,6 +128,17 @@ type AgentPreset struct {
 type ClaudeCodePreset = AgentPreset
 type CodexPreset = AgentPreset
 
+// AntigravityPreset always selects a model. Empty mode/permission and an
+// omitted sandbox override preserve those settings when the preset is applied.
+type AntigravityPreset struct {
+	ID                    string `json:"id"`
+	Name                  string `json:"name"`
+	Model                 string `json:"model"`
+	AgentMode             string `json:"agentMode,omitempty"`
+	ToolPermission        string `json:"toolPermission,omitempty"`
+	EnableTerminalSandbox *bool  `json:"enableTerminalSandbox,omitempty"`
+}
+
 // LegacyMCPServer is the pre-redesign Hatch MCP registry entry. Only read so
 // servers that were never synced to a client can be offered as drafts once.
 type LegacyMCPServer struct {
@@ -250,6 +261,9 @@ type Config struct {
 	MCPMeta                 []MCPMeta             `json:"mcpMeta,omitempty"`                 // per-name overlay: origin, parked entries, last probe
 	Hooks                   []HookDef             `json:"hooks,omitempty"`                   // command hook registry managed by Hatch
 	HooksSeeded             bool                  `json:"hooksSeeded,omitempty"`             // true after the default hook is seeded once
+
+	AntigravityPresets       []AntigravityPreset `json:"antigravityPresets,omitempty"`
+	AntigravityPresetsSeeded bool                `json:"antigravityPresetsSeeded,omitempty"`
 }
 
 func defaultPath() (string, error) {

@@ -10,6 +10,10 @@ export function AnalyzeHostStorage() {
   return window['go']['app']['App']['AnalyzeHostStorage']();
 }
 
+export function AntigravityRemoteControl(arg1) {
+  return window['go']['app']['App']['AntigravityRemoteControl'](arg1);
+}
+
 export function ApplyAllSchedules() {
   return window['go']['app']['App']['ApplyAllSchedules']();
 }
@@ -84,6 +88,10 @@ export function CreateScriptFile(arg1, arg2, arg3) {
 
 export function CreateSkillTemplate(arg1) {
   return window['go']['app']['App']['CreateSkillTemplate'](arg1);
+}
+
+export function DeleteAntigravityPreset(arg1) {
+  return window['go']['app']['App']['DeleteAntigravityPreset'](arg1);
 }
 
 export function DeleteClaudeCodePreset(arg1) {
@@ -168,6 +176,10 @@ export function GetAllServiceStatuses() {
 
 export function GetAntigravityConfig() {
   return window['go']['app']['App']['GetAntigravityConfig']();
+}
+
+export function GetAntigravityPresets() {
+  return window['go']['app']['App']['GetAntigravityPresets']();
 }
 
 export function GetAntigravityStatus() {
@@ -550,6 +562,10 @@ export function RefreshModelLeaderboards(arg1) {
   return window['go']['app']['App']['RefreshModelLeaderboards'](arg1);
 }
 
+export function RemoveAntigravityTrustedWorkspace(arg1, arg2) {
+  return window['go']['app']['App']['RemoveAntigravityTrustedWorkspace'](arg1, arg2);
+}
+
 export function RemoveDirectory(arg1) {
   return window['go']['app']['App']['RemoveDirectory'](arg1);
 }
@@ -604,6 +620,10 @@ export function SaveAIProviders(arg1, arg2) {
 
 export function SaveAntigravityConfig(arg1, arg2) {
   return window['go']['app']['App']['SaveAntigravityConfig'](arg1, arg2);
+}
+
+export function SaveAntigravityPreset(arg1) {
+  return window['go']['app']['App']['SaveAntigravityPreset'](arg1);
 }
 
 export function SaveAppDataPaths(arg1, arg2) {
@@ -840,6 +860,14 @@ export function TestVPNRule(arg1, arg2) {
 
 export function TrashScriptFile(arg1) {
   return window['go']['app']['App']['TrashScriptFile'](arg1);
+}
+
+export function UpdateAntigravityCLI() {
+  return window['go']['app']['App']['UpdateAntigravityCLI']();
+}
+
+export function UpdateAntigravitySettings(arg1, arg2) {
+  return window['go']['app']['App']['UpdateAntigravitySettings'](arg1, arg2);
 }
 
 export function UpdateDirectoryExport(arg1, arg2) {

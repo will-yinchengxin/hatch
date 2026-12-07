@@ -33,17 +33,20 @@ var assistantInstallers = map[string]cliInstaller{
 var assistantInstallMu sync.Mutex
 
 type AssistantCLIStatus struct {
-	Installed bool   `json:"installed"`
-	Version   string `json:"version"`
+	Installed     bool     `json:"installed"`
+	Version       string   `json:"version"`
+	VPNConnected  bool     `json:"vpnConnected"`
+	VPNInterfaces []string `json:"vpnInterfaces"`
 }
 
 // AntigravityStatus detects the standalone Google Antigravity CLI (agy).
 func AntigravityStatus() AssistantCLIStatus {
-	path := macos.FindCLI("agy")
-	if path == "" {
-		return AssistantCLIStatus{}
+	status := AssistantCLIStatus{}
+	status.VPNConnected, status.VPNInterfaces = macos.UtunInterfaces()
+	if path := macos.FindCLI("agy"); path != "" {
+		status.Installed, status.Version = true, macos.CLIVersion(path)
 	}
-	return AssistantCLIStatus{Installed: true, Version: macos.CLIVersion(path)}
+	return status
 }
 
 // InstallAssistantCLI runs the official native installer for a missing CLI.

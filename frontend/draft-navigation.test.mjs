@@ -298,3 +298,94 @@ test('vocab shortcut and direct save both wait for lookup and AI completion', as
   await state.currentDraftSave()();
   assert.deepEqual(writes, ['fixture']);
 });
+
+test('Antigravity preset applies one revision-bound patch with an explicit false sandbox', async t => {
+  const calls = [];
+  const initial = { content: '{}', revision: 'r1', valid: true, model: '', enableTerminalSandbox: true };
+  const saved = { ...initial, content: '{"model":"Gemini 4 Neon (XHigh)"}', revision: 'r2', model: 'Gemini 4 Neon (XHigh)', enableTerminalSandbox: false };
+  globalThis.window = { go: { app: { App: {
+    UpdateAntigravitySettings: async (patch, revision) => { calls.push({ patch, revision }); return saved; },
+  } } } };
+  t.after(() => { delete globalThis.window; });
+  const assistants = assistantsState();
+  assistants.showSuccess = () => {};
+  assistants.applyAntigravityConfig(initial);
+  const preset = { model: saved.model, agentMode: '', toolPermission: 'strict', enableTerminalSandbox: false };
+  assistants.antigravitySettingsText = '{"draft":true}';
+  await assistants.applyAntigravityPreset(preset);
+  assert.equal(calls.length, 0);
+  assert.equal(assistants.antigravitySettingsText, '{"draft":true}');
+  assistants.assistantDrafts[0].discard();
+  await assistants.applyAntigravityPreset(preset);
+  assert.deepEqual(calls, [{ patch: { model: saved.model, toolPermission: 'strict', enableTerminalSandbox: false }, revision: 'r1' }]);
+  assert.equal(assistants.antigravitySettingsText, saved.content);
+  assert.equal(assistants.assistantDrafts.length, 0);
+});
+
+test('Antigravity form sends changed fields only and failed saves retain the draft', async t => {
+  const calls = [];
+  const initial = { content: '{}', revision: 'r1', valid: true, model: '', verbosity: '', notifications: false };
+  globalThis.window = { go: { app: { App: {
+    UpdateAntigravitySettings: async (patch, revision) => { calls.push({ patch, revision }); throw new Error('stale'); },
+    SaveAntigravityConfig: async () => { throw new Error('unexpected write'); },
+  } } } };
+  t.after(() => { delete globalThis.window; });
+  const assistants = assistantsState();
+  assistants.applyAntigravityConfig(initial);
+  assistants.antigravityForm.notifications = true;
+  assert.equal(assistants.assistantDrafts[0].label, 'Antigravity 运行配置');
+  await assistants.saveAntigravityConfig(true);
+  assert.deepEqual(calls, [{ patch: { notifications: true }, revision: 'r1' }]);
+  assert.equal(assistants.antigravityForm.notifications, true);
+  assert.match(assistants.antigravityConfigError, /stale/);
+  assistants.assistantDrafts[0].discard();
+  assert.equal(assistants.antigravityForm.notifications, false);
+  assert.equal(assistants.assistantDrafts.length, 0);
+});
+
+test('Antigravity trust removal waits for confirmation and uses the displayed revision', async t => {
+  const calls = [];
+  const initial = { content: '{}', revision: 'r1', valid: true, model: '', trustedWorkspaces: ['/work'] };
+  globalThis.window = { go: { app: { App: {
+    RemoveAntigravityTrustedWorkspace: async (path, revision) => {
+      calls.push([path, revision]);
+      return { ...initial, revision: 'r2', trustedWorkspaces: [] };
+    },
+  } } } };
+  t.after(() => { delete globalThis.window; });
+  const assistants = assistantsState();
+  assistants.showSuccess = () => {};
+  assistants.applyAntigravityConfig(initial);
+  assistants.askConfirm = async () => false;
+  await assistants.removeAntigravityTrust('/work');
+  assert.deepEqual(calls, []);
+  assistants.askConfirm = async () => true;
+  await assistants.removeAntigravityTrust('/work');
+  assert.deepEqual(calls, [['/work', 'r1']]);
+  assert.deepEqual(assistants.antigravityConfig.trustedWorkspaces, []);
+});
+
+test('Antigravity raw save requires confirmation before replacing the structured draft', async t => {
+  const calls = [];
+  const initial = { content: '{}', revision: 'r1', valid: true, model: '', notifications: false };
+  globalThis.window = { go: { app: { App: {
+    SaveAntigravityConfig: async (content, revision) => {
+      calls.push([content, revision]);
+      return { ...initial, content, revision: 'r2' };
+    },
+  } } } };
+  t.after(() => { delete globalThis.window; });
+  const assistants = assistantsState();
+  assistants.showSuccess = () => {};
+  assistants.applyAntigravityConfig(initial);
+  assistants.antigravityForm.notifications = true;
+  assistants.antigravitySettingsText = '{"unknown":true}';
+  assistants.confirmDiscard = async () => false;
+  await assistants.saveAntigravityConfig(false);
+  assert.equal(assistants.assistantDrafts.length, 2);
+  assert.deepEqual(calls, []);
+  assistants.confirmDiscard = async () => true;
+  await assistants.saveAntigravityConfig(false);
+  assert.deepEqual(calls, [['{"unknown":true}', 'r1']]);
+  assert.equal(assistants.assistantDrafts.length, 0);
+});

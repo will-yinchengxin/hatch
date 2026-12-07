@@ -4,6 +4,7 @@ import (
 	"context"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	"hatch/ai/agent"
@@ -55,6 +56,22 @@ func (a *App) SaveAntigravityConfig(content, revision string) (agent.Antigravity
 
 func (a *App) SetAntigravityModel(model, revision string) (agent.AntigravityConfig, error) {
 	return agent.SetAntigravityModel(model, revision)
+}
+
+func (a *App) UpdateAntigravitySettings(patch agent.AntigravitySettingsPatch, revision string) (agent.AntigravityConfig, error) {
+	return agent.UpdateAntigravitySettings(patch, revision)
+}
+
+func (a *App) RemoveAntigravityTrustedWorkspace(path, revision string) (agent.AntigravityConfig, error) {
+	return agent.RemoveAntigravityTrustedWorkspace(path, revision)
+}
+
+func (a *App) AntigravityRemoteControl(action string) (agent.AntigravityRemoteStatus, error) {
+	return agent.AntigravityRemoteControl(a.ctx, action)
+}
+
+func (a *App) UpdateAntigravityCLI() (string, error) {
+	return agent.UpdateAntigravityCLI(a.ctx)
 }
 
 func (a *App) ListAntigravityModels() ([]string, error) {
@@ -137,14 +154,63 @@ func (a *App) DeleteCodexPreset(id string) error {
 	return a.deleteAgentPreset(&a.cfg.CodexPresets, &a.cfg.CodexPresetsSeeded, id)
 }
 
+// GetAntigravityPresets seeds defaults once, including across restarts.
+func (a *App) GetAntigravityPresets() ([]config.AntigravityPreset, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if !a.cfg.AntigravityPresetsSeeded && len(a.cfg.AntigravityPresets) == 0 {
+		if err := a.persistAntigravityPresets(agent.DefaultAntigravityPresets()); err != nil {
+			return nil, err
+		}
+	}
+	result := make([]config.AntigravityPreset, 0, len(a.cfg.AntigravityPresets))
+	for _, preset := range a.cfg.AntigravityPresets {
+		result = append(result, preset.Clone())
+	}
+	return result, nil
+}
+
+func (a *App) SaveAntigravityPreset(preset config.AntigravityPreset) error {
+	preset.Name, preset.Model = strings.TrimSpace(preset.Name), strings.TrimSpace(preset.Model)
+	if err := agent.ValidateAntigravityPreset(preset); err != nil {
+		return err
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	preset = preset.Clone()
+	if preset.ID == "" {
+		preset.ID = strconv.FormatInt(time.Now().UnixNano(), 36)
+	}
+	next := slices.Clone(a.cfg.AntigravityPresets)
+	if index := slices.IndexFunc(next, func(p config.AntigravityPreset) bool { return p.ID == preset.ID }); index >= 0 {
+		next[index] = preset
+	} else {
+		next = append(next, preset)
+	}
+	return a.persistAntigravityPresets(next)
+}
+
+func (a *App) DeleteAntigravityPreset(id string) error {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	next := slices.DeleteFunc(slices.Clone(a.cfg.AntigravityPresets), func(p config.AntigravityPreset) bool {
+		return p.ID == id
+	})
+	return a.persistAntigravityPresets(next)
+}
+
+func (a *App) persistAntigravityPresets(next []config.AntigravityPreset) error {
+	return persistAgentPresets(a, &a.cfg.AntigravityPresets, &a.cfg.AntigravityPresetsSeeded, next, true)
+}
+
 // The preset helpers are called with a.mu held.
 func (a *App) getAgentPresets(list *[]config.AgentPreset, seeded *bool,
 	defaults func() []config.AgentPreset, migrate func([]config.AgentPreset) ([]config.AgentPreset, bool),
 ) []config.AgentPreset {
 	if !*seeded && len(*list) == 0 {
-		_ = a.persistAgentPresets(list, seeded, defaults(), true)
+		_ = persistAgentPresets(a, list, seeded, defaults(), true)
 	} else if migrated, changed := migrate(*list); changed {
-		_ = a.persistAgentPresets(list, seeded, migrated, *seeded)
+		_ = persistAgentPresets(a, list, seeded, migrated, *seeded)
 	}
 	return append(make([]config.AgentPreset, 0, len(*list)), (*list)...)
 }
@@ -157,20 +223,20 @@ func (a *App) saveAgentPreset(list *[]config.AgentPreset, seeded *bool, preset c
 	for i, current := range next {
 		if current.ID == preset.ID {
 			next[i] = preset
-			return a.persistAgentPresets(list, seeded, next, true)
+			return persistAgentPresets(a, list, seeded, next, true)
 		}
 	}
-	return a.persistAgentPresets(list, seeded, append(next, preset), true)
+	return persistAgentPresets(a, list, seeded, append(next, preset), true)
 }
 
 func (a *App) deleteAgentPreset(list *[]config.AgentPreset, seeded *bool, id string) error {
 	next := slices.DeleteFunc(slices.Clone(*list), func(preset config.AgentPreset) bool {
 		return preset.ID == id
 	})
-	return a.persistAgentPresets(list, seeded, next, true)
+	return persistAgentPresets(a, list, seeded, next, true)
 }
 
-func (a *App) persistAgentPresets(list *[]config.AgentPreset, seeded *bool, next []config.AgentPreset, nextSeeded bool) error {
+func persistAgentPresets[T any](a *App, list *[]T, seeded *bool, next []T, nextSeeded bool) error {
 	previous, wasSeeded := *list, *seeded
 	*list, *seeded = next, nextSeeded
 	if err := a.cfg.Save(); err != nil {

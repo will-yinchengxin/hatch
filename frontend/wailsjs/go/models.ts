@@ -2,9 +2,18 @@ export namespace agent {
 	
 	export class AntigravityConfig {
 	    content: string;
-	    model: string;
 	    revision: string;
 	    valid: boolean;
+	    model: string;
+	    agentMode: string;
+	    toolPermission: string;
+	    enableTerminalSandbox: boolean;
+	    useG1Credits: boolean;
+	    artifactReviewPolicy: string;
+	    verbosity: string;
+	    allowNonWorkspaceAccess: boolean;
+	    notifications: boolean;
+	    trustedWorkspaces: string[];
 	
 	    static createFrom(source: any = {}) {
 	        return new AntigravityConfig(source);
@@ -13,9 +22,60 @@ export namespace agent {
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.content = source["content"];
-	        this.model = source["model"];
 	        this.revision = source["revision"];
 	        this.valid = source["valid"];
+	        this.model = source["model"];
+	        this.agentMode = source["agentMode"];
+	        this.toolPermission = source["toolPermission"];
+	        this.enableTerminalSandbox = source["enableTerminalSandbox"];
+	        this.useG1Credits = source["useG1Credits"];
+	        this.artifactReviewPolicy = source["artifactReviewPolicy"];
+	        this.verbosity = source["verbosity"];
+	        this.allowNonWorkspaceAccess = source["allowNonWorkspaceAccess"];
+	        this.notifications = source["notifications"];
+	        this.trustedWorkspaces = source["trustedWorkspaces"];
+	    }
+	}
+	export class AntigravityRemoteStatus {
+	    state: string;
+	    detail: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new AntigravityRemoteStatus(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.state = source["state"];
+	        this.detail = source["detail"];
+	    }
+	}
+	export class AntigravitySettingsPatch {
+	    model?: string;
+	    agentMode?: string;
+	    toolPermission?: string;
+	    enableTerminalSandbox?: boolean;
+	    useG1Credits?: boolean;
+	    artifactReviewPolicy?: string;
+	    verbosity?: string;
+	    allowNonWorkspaceAccess?: boolean;
+	    notifications?: boolean;
+	
+	    static createFrom(source: any = {}) {
+	        return new AntigravitySettingsPatch(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.model = source["model"];
+	        this.agentMode = source["agentMode"];
+	        this.toolPermission = source["toolPermission"];
+	        this.enableTerminalSandbox = source["enableTerminalSandbox"];
+	        this.useG1Credits = source["useG1Credits"];
+	        this.artifactReviewPolicy = source["artifactReviewPolicy"];
+	        this.verbosity = source["verbosity"];
+	        this.allowNonWorkspaceAccess = source["allowNonWorkspaceAccess"];
+	        this.notifications = source["notifications"];
 	    }
 	}
 	export class AntigravityUsageWindow {
@@ -76,6 +136,8 @@ export namespace agent {
 	export class AssistantCLIStatus {
 	    installed: boolean;
 	    version: string;
+	    vpnConnected: boolean;
+	    vpnInterfaces: string[];
 	
 	    static createFrom(source: any = {}) {
 	        return new AssistantCLIStatus(source);
@@ -85,6 +147,8 @@ export namespace agent {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.installed = source["installed"];
 	        this.version = source["version"];
+	        this.vpnConnected = source["vpnConnected"];
+	        this.vpnInterfaces = source["vpnInterfaces"];
 	    }
 	}
 	export class ClaudeCodeConfig {
@@ -498,6 +562,28 @@ export namespace config {
 	        this.name = source["name"];
 	        this.model = source["model"];
 	        this.effortLevel = source["effortLevel"];
+	    }
+	}
+	export class AntigravityPreset {
+	    id: string;
+	    name: string;
+	    model: string;
+	    agentMode?: string;
+	    toolPermission?: string;
+	    enableTerminalSandbox?: boolean;
+	
+	    static createFrom(source: any = {}) {
+	        return new AntigravityPreset(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.id = source["id"];
+	        this.name = source["name"];
+	        this.model = source["model"];
+	        this.agentMode = source["agentMode"];
+	        this.toolPermission = source["toolPermission"];
+	        this.enableTerminalSandbox = source["enableTerminalSandbox"];
 	    }
 	}
 	export class ArgDef {
@@ -952,6 +1038,8 @@ export namespace config {
 	    mcpMeta?: MCPMeta[];
 	    hooks?: HookDef[];
 	    hooksSeeded?: boolean;
+	    antigravityPresets?: AntigravityPreset[];
+	    antigravityPresetsSeeded?: boolean;
 	
 	    static createFrom(source: any = {}) {
 	        return new Config(source);
@@ -986,6 +1074,8 @@ export namespace config {
 	        this.mcpMeta = this.convertValues(source["mcpMeta"], MCPMeta);
 	        this.hooks = this.convertValues(source["hooks"], HookDef);
 	        this.hooksSeeded = source["hooksSeeded"];
+	        this.antigravityPresets = this.convertValues(source["antigravityPresets"], AntigravityPreset);
+	        this.antigravityPresetsSeeded = source["antigravityPresetsSeeded"];
 	    }
 	
 		convertValues(a: any, classs: any, asMap: boolean = false): any {
