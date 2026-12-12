@@ -11,89 +11,88 @@
 ![Wails](https://img.shields.io/badge/Wails-v2.12-DF0000?logo=wails&logoColor=white)
 ![Alpine.js](https://img.shields.io/badge/Alpine.js-v3-8BC0D0?logo=alpinedotjs&logoColor=white)
 ![Pico CSS](https://img.shields.io/badge/Pico%20CSS-v2-13795B)
-![Vite](https://img.shields.io/badge/Vite-v3-646CFF?logo=vite&logoColor=white)
+![Vite](https://img.shields.io/badge/Vite-v8-646CFF?logo=vite&logoColor=white)
 
 </div>
 
-Hatch 是一个面向 Apple Silicon macOS 的本地桌面工具，把脚本管理、AI 编码助手配置、VPN（Clash Verge Rev）维护、日常备忘和主机监控集中在一个窗口里。
-在 App Store 之外分发，**不需要 Apple 开发者账号**，所有数据都保存在本机。
+Hatch 是一款面向 Apple Silicon Mac 的桌面工具。在工作台按 `⌘K` 就能查找脚本、选择参数预设并运行。你也可以在同一个窗口管理 AI 编码助手、维护 Clash Verge Rev、查看主机状态和记录待办。
 
-<p align="center">
-  <img src="docs/screenshots/ai-overview.png" alt="AI 概览" width="100%" />
-</p>
+[快速开始](#快速开始) · [功能模块](#功能模块) · [模块开关](#模块开关) · [开发](#开发) · [打包发布](#打包发布)
+
+![工作台按目录和收藏分组展示脚本，右侧可选择参数预设并查看运行日志](docs/screenshots/workbench.png)
 
 ## 界面一览
 
-<table>
-  <tr>
-    <td width="50%" valign="top"><b>🗂 工作台</b> · 脚本、服务、⌘K 快速运行<br /><img src="docs/screenshots/workbench.png" alt="工作台" /></td>
-    <td width="50%" valign="top"><b>✦ 助手</b> · Claude Code / Codex 用量与模型配置<br /><img src="docs/screenshots/ai-agents.png" alt="助手" /></td>
-  </tr>
-  <tr>
-    <td width="50%" valign="top"><b>✦ Skills</b> · 主仓库与双端同步<br /><img src="docs/screenshots/ai-skills.png" alt="Skills" /></td>
-    <td width="50%" valign="top"><b>✦ MCP</b> · 直接读写 Claude Code / Codex 配置<br /><img src="docs/screenshots/ai-mcp.png" alt="MCP" /></td>
-  </tr>
-  <tr>
-    <td width="50%" valign="top"><b>✦ 模型榜单</b> · 各领域 Top 4 推荐<br /><img src="docs/screenshots/ai-leaderboards.png" alt="模型榜单" /></td>
-    <td width="50%" valign="top"><b>🔒 VPN · 订阅</b> · 订阅与增强一目了然<br /><img src="docs/screenshots/vpn-subs.png" alt="VPN 订阅" /></td>
-  </tr>
-  <tr>
-    <td width="50%" valign="top"><b>🔒 VPN · 自定义规则</b> · 保存即热加载<br /><img src="docs/screenshots/vpn-rules.png" alt="VPN 自定义规则" /></td>
-    <td width="50%" valign="top"><b>◉ 主机</b> · 实时监控与磁盘 / 网络测速<br /><img src="docs/screenshots/host.png" alt="主机" /></td>
-  </tr>
-  <tr>
-    <td colspan="2" align="center"><b>✓ 备忘录</b> · 待办提醒、单词本与间隔复习<br /><img src="docs/screenshots/memo.png" alt="备忘录" width="50%" /></td>
-  </tr>
-</table>
+以下截图来自当前前端，脚本、用量、主机指标和网络信息均为演示数据。点击表格中的图片可查看大图。
 
-<sub>截图中的出口 IP、订阅名、本机路径等敏感信息已做马赛克处理。</sub>
-
----
+| AI 概览 | 编码助手 |
+|---|---|
+| [![模型连接、助手用量和工具统计](docs/screenshots/ai-overview.png)](docs/screenshots/ai-overview.png) | [![Claude Code、Codex 和 Antigravity 三栏用量与配置](docs/screenshots/ai-agents.png)](docs/screenshots/ai-agents.png) |
+| **Skills 同步** | **MCP 配置** |
+| [![按客户端筛选和同步 Skills](docs/screenshots/ai-skills.png)](docs/screenshots/ai-skills.png) | [![按服务查看各客户端的 MCP 配置与启用状态](docs/screenshots/ai-mcp.png)](docs/screenshots/ai-mcp.png) |
+| **VPN 策略组与节点** | **VPN 自定义规则** |
+| [![节点延迟、整组测速与切换](docs/screenshots/vpn-nodes.png)](docs/screenshots/vpn-nodes.png) | [![分流规则、规则测试和配置预览](docs/screenshots/vpn-rules.png)](docs/screenshots/vpn-rules.png) |
+| **主机监控** | **备忘录** |
+| [![主机资源趋势和进程列表](docs/screenshots/host.png)](docs/screenshots/host.png) | [![单词本、词义和复习入口](docs/screenshots/memo.png)](docs/screenshots/memo.png) |
 
 ## 功能模块
 
-顶部五个模块均可在配置文件中单独开关（见 [模块开关](#模块开关)）。
+五个模块可以[单独显示或隐藏](#模块开关)。只用工作台时，无需配置 AI 服务或安装 VPN 客户端。
 
-| 模块 | 主要能力 |
+### 工作台
+
+- 自动扫描脚本目录，识别 `@hatch.*` 注解。扫描不会执行脚本。可按名称或修改时间排序，筛选收藏、服务和定时任务，单独刷新列表时保留编辑草稿。
+- 运行一次性脚本、启动或停止常驻服务，查看实时日志和失败记录。支持参数预设、前置脚本、定时任务、单脚本环境变量和完成通知。
+- 导入 `.env` 内容，管理 `~/.zshrc` 中的 Hatch 区块，检查 PATH 和依赖。内置编辑器可对比 AI 建议与原文，采用后仍需保存才会写入文件。
+
+### AI
+
+| 功能 | 支持范围 |
 |---|---|
-| 🗂 **工作台** | 按目录管理脚本：自动扫描与 `@hatch.*` 注解识别、一次性脚本 / 常驻服务（start/stop/restart）、实时日志与运行历史（可只看失败）、定时任务、前置脚本链、单脚本环境变量与 `.env` 粘贴导入、完成通知；`⌘K` 快速搜索并运行脚本 / 预设；`~/.zshrc` export 托管块、zshrc 解析 / 备注 / AI 整理；PATH 与依赖体检；内置脚本编辑器，AI 起草 / 修改以 diff 呈现，确认后才写入 |
-| ✦ **AI** | 概览仪表盘；OpenAI 兼容 provider 管理与调用日志；Claude Code / Codex 模型与推理档位配置、推荐组合、预设，用量状态含 5H / 7D 额度与重置时间（北京时间）；**模型榜单**：Arena / Epoch AI 公开数据，按编程 / 图像 / 前端 / 综合给出 Top 4 推荐；Skills 主仓库与双端同步，导入时可确认同名冲突，支持批量同步；**MCP**：直接读写 Claude Code / Codex 的配置，写入前预览，支持连接测试与 AI 选型推荐；命令型 Hooks 双端同步与模板库；本地文档快捷入口；提示词覆盖；数据目录、保留策略与备份恢复 |
-| 🔒 **VPN** | Clash Verge Rev 连接状态 / TUN、出口 IP、当前节点与延迟、订阅流量；一键体检；订阅与增强文件查看，AI 修改在写入前先验证效果；**自定义规则**可视化编辑（分流 / Hosts / Fake-IP / DNS / TUN 绕过），保存即热加载；配置备份 / 预览 / 恢复；原始配置文件编辑（保存前 YAML 校验并自动备份） |
-| ✓ **备忘录** | 一句话添加待办（自动识别「明天 9:30」「下周三」`#标签` `!高` 等），今天 / 计划 / 已完成视图；提醒（横幅 / 声音）、图片与文件附件托管；单词本：词典查询、发音、AI 补全、间隔复习 |
-| ◉ **主机** | 处理器、内存、磁盘、温度与风扇的实时监控；磁盘读写测速与目录占用分析；按网卡的实时流量、网络测速与监听端口；设备详情 |
+| 编码助手 | 查看 Claude Code、Codex、Antigravity 的安装状态和可用额度，管理模型与预设。用量及重置时间取决于各客户端提供的数据 |
+| Skills | 从三个客户端导入到主仓库，处理同名冲突，按客户端单独或批量同步 |
+| MCP | 直接读取三个客户端的配置，新增或编辑前预览变更，支持连接测试。只读来源不可编辑 |
+| Hooks | 在 Claude Code 与 Codex 之间同步命令型 Hook，可用事件因客户端而异 |
+| 连接与提示词 | 管理兼容 OpenAI 接口的模型服务、调用日志和提示词模板，根据需求生成提示词草稿 |
+| 模型榜单 | 基于 Arena 和 Epoch AI 的公开数据，按领域查看 Top 4 推荐和完整排名 |
+| 文档与数据 | 搜索本地文档快捷入口，管理数据目录、保留策略、备份与恢复 |
 
-所有 AI 能力只生成草稿供确认，不会自动写入配置、脚本或 zshrc。
+### VPN、主机与备忘录
 
----
+- **VPN** 依赖 Clash Verge Rev。查看出口地址、订阅流量和实时连接，按策略组测速并切换节点。支持编辑分流、Hosts、Fake-IP、DNS 和 TUN 绕过规则。内核在线时可热加载，离线时保存的规则在下次启动后生效。支持配置校验、备份预览与恢复。
+- **主机** 展示 CPU、内存、磁盘和网络趋势，以及设备支持的温度和风扇读数。可查询进程与监听端口、测速、预览存储清理结果、设置防休眠和异常提醒。
+- **备忘录** 支持输入「明天 9:30 交周报 #工作 !高」创建待办，附加图片和文件。单词本支持查词、发音、AI 补全和间隔复习。**待办提醒仅在 Hatch 运行时触发。**
+
+### 数据与隐私
+
+配置、脚本缓存和备忘录默认保存在 `~/Library/Application Support/Hatch/`。AI 请求会将相关输入发给选定的模型服务，榜单刷新、在线查词和网络检测等功能也会访问网络。
+
+> `config.json` 中的 AI API Key 以明文保存。客户端配置、调用日志和备份也可能包含敏感信息，请勿直接公开。
 
 ## 快速开始
 
 ### 环境要求
 
 - Apple Silicon Mac（`darwin/arm64`）
-- Go 1.23+
-- Node.js 20.19+ 或 22.12+，以及 npm（前端构建）
+- Go 1.23+ 和 Xcode Command Line Tools（原生构建使用 CGO）
+- Node.js 20.x（至少 20.19）或 22.12 及以上，以及 npm（前端构建）
 - Wails CLI v2：`go install github.com/wailsapp/wails/v2/cmd/wails@v2.12.0`
 - 可选：`create-dmg`（`brew install create-dmg`，仅打 DMG 时需要）
 
-### 编译并安装
+### 编译并运行
+
+在仓库根目录执行以下命令，无需 Apple 开发者账号。
 
 ```bash
-make build      # 编译打包 → build/bin/Hatch.app
-make install    # 复制到 /Applications 并清除隔离属性
+make build      # 构建 build/bin/Hatch.app
+make open       # 直接运行构建产物
 ```
 
-> **覆盖安装注意**：`make install` 使用 `cp -r`，若 `/Applications/Hatch.app` 已存在，新包会被复制到旧包内部而不是覆盖。重新安装前请先退出并删除旧版本：
->
-> ```bash
-> osascript -e 'quit app "Hatch"'
-> rm -rf /Applications/Hatch.app
-> make build && make install
-> ```
+首次使用时，进入「工作台 → 目录」，粘贴存放脚本的文件夹路径，点击「添加」。回到「脚本」，选中脚本查看参数和代码，确认内容后再运行。
 
-只想本地运行、不安装：`make open`。
+### 安装到应用程序目录
 
----
+先退出正在运行的 Hatch，再执行 `make install`。该命令会**删除已有的 `/Applications/Hatch.app` 并复制新包**，无需手动删除旧版。需要回退时，请先另存旧应用。安装操作不会删除用户数据目录。
 
 ## 模块开关
 
@@ -119,13 +118,11 @@ make install    # 复制到 /Applications 并清除隔离属性
 | `memo` | ✓ 备忘录 |
 | `host` | ◉ 主机 |
 
-- 未写 `modules` 或缺少某个键时，该模块默认**显示**；新版 Hatch 第一次保存设置时会自动写入五个 `true`。
+- 未写 `modules` 或缺少某个键时，该模块默认**显示**。
 - 修改后**无需重启**：点击顶部「↻ 刷新」或切回 Hatch 窗口即生效；当前模块被隐藏时自动切到其他可见模块。
 - 全部关闭时会保留工作台，窗口不会为空。
 - Hatch 自身保存配置时不会覆盖你手动改的 `modules`。
 - 隐藏只影响界面：定时任务、备忘提醒、数据清理等后台功能照常运行。
-
-> `config.json` 中以明文保存 AI API Key 和 MCP 环境变量，请勿外传。
 
 ---
 
@@ -134,18 +131,18 @@ make install    # 复制到 /Applications 并清除隔离属性
 ```bash
 make dev          # cd src && wails dev，热更新开发模式（自动打开窗口）
 make test         # 后端 go test -race ./...，前端 npm test
-make test-short   # 只显示 PASS / FAIL
+make test-short   # 仅运行后端常规测试
 ```
 
-- 开发服务器同时运行在 http://localhost:34115，可在浏览器 devtools 中通过 `window.go.app.App.<Method>()` 调用 Go 方法。
-- 新克隆的仓库需要先构建一次前端（`make build` 或 `cd frontend && npm run build`），生成 `src/web/dist` 后 `go test` / `go vet` 才能编译通过（该目录会被嵌入二进制）。
+- 开发服务器地址以终端输出为准，可在浏览器开发者工具中通过 `window.go.app.App.<Method>()` 调用 Go 方法。
+- 新克隆的仓库需要先构建一次前端（`make build` 或 `cd frontend && npm ci && npm run build`），生成 `src/web/dist` 后 `go test` / `go vet` 才能编译通过（该目录会被嵌入二进制）。
 - `frontend/wailsjs/**` 由 Wails 在 `wails dev` / `wails build` 时自动生成，请勿手动编辑。
 
 ### 架构约定
 
 - **前后端分离**：`frontend/` 是独立的 Vite 工程；`src/` 是 Go module（`module hatch`）与 Wails 工程目录。所有 Go / Wails 命令都在 `src/` 下执行（Makefile 已内置 `cd src`）。
-- **后端分层**：`src/app` 是唯一绑定到前端的包（JS 中为 `window.go.app.App`），按界面模块拆分文件，只负责加锁、保存配置、发送事件；具体逻辑放在对应的模块包（`core` / `workbench` / `ai` / `vpn` / `memo`）。模块包不依赖 Wails 和 `app`，`core` 不依赖任何业务模块。
-- **前端约定**：Alpine.js v3 + Pico CSS v2，不使用 Tailwind；`main.js` 先 import Pico 再 import `./style.css`；新功能不写内联 `style`，使用 `style.css` 中的具名 class。
+- **后端分层**：`src/app` 是唯一绑定到前端的包（JS 中为 `window.go.app.App`），按界面模块拆分文件，只负责加锁、保存配置、发送事件；具体逻辑放在对应的模块包（`core` / `workbench` / `ai` / `vpn` / `memo` / `hostmonitor`）。模块包不依赖 Wails 和 `app`，`core` 不依赖任何业务模块。
+- **前端约定**：Alpine.js v3 + Pico CSS v2，不使用 Tailwind；`main.js` 先 import Pico 再 import `./style.css`；新功能不写内联 `style`，在 `frontend/src/styles/` 的对应文件定义具名 class。
 
 ---
 
@@ -160,19 +157,19 @@ make test-short   # 只显示 PASS / FAIL
 | `make sign` | 对 `Hatch.app` 做 **ad-hoc 自签名**（`codesign --sign -`，无需开发者证书） |
 | `make dmg` | 用 `create-dmg` 打成 `build/bin/Hatch-<version>-arm64.dmg`（依赖 `sign`） |
 | `make release` | 完整发布链：`build-clean → sign → dmg` |
-| `make install` | 复制到 `/Applications` 并 `xattr -cr` 清除隔离属性 |
+| `make install` | 替换 `/Applications/Hatch.app` 并 `xattr -cr` 清除隔离属性 |
 | `make open` | `xattr -cr` 后直接运行，绕过 Gatekeeper |
 
 也可以使用 `./scripts/release.sh <version>` 一次完成构建、签名和 DMG 打包。
 
 ### 发布要点
 
-- **签名策略**：ad-hoc 自签名，用户首次运行需清除 quarantine 属性（`make install` / `make open` 已内置 `xattr -cr`）。
+- **签名策略** 使用 ad-hoc 自签名。请只运行来源可信的构建产物，`make install` 和 `make open` 会清除应用包的扩展属性。
 - **分发物**：单个 `.dmg`，拖入 `/Applications` 即可。
 - **版本号**：`Makefile` 的 `VERSION` 与 `src/wails.json` 的 `productVersion` 需要保持一致：
 
   ```bash
-  make release VERSION=2.2.2   # 同时更新 src/wails.json 中的 productVersion
+  make release VERSION=2.2.2   # 仅设置打包版本，需事先手动更新 productVersion
   ```
 
 ---
@@ -182,9 +179,9 @@ make test-short   # 只显示 PASS / FAIL
 欢迎提交 Issue 和 Pull Request。
 
 - 后端逻辑放在对应的模块包（`core` / `workbench` / `ai` / `vpn` / `memo` / `hostmonitor`），`src/app` 只做 Wails 绑定；模块包不依赖 Wails 和 `app`。
-- 前端使用 Alpine.js + Pico CSS，不引入 Tailwind，新样式写进 `frontend/src/style.css` 的具名 class，避免内联 `style`。
+- 前端使用 Alpine.js + Pico CSS，不引入 Tailwind，新样式写进 `frontend/src/styles/` 的对应文件，避免内联 `style`。
 - 提交前请运行 `make test`，涉及界面的改动请附一张截图。
-- AI 相关功能只生成草稿供用户确认，不要静默写入配置、脚本或 zshrc。
+- AI 修改建议需由用户确认，不要静默写入配置、脚本或 zshrc。
 
 ## 📝 License
 
