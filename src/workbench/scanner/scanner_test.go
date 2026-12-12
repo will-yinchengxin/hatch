@@ -1,8 +1,10 @@
 package scanner
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"hatch/core/config"
@@ -278,5 +280,48 @@ func TestScanDir_ServiceAutoFillsPidFile(t *testing.T) {
 	scripts, _ := ScanDir(dir, nil)
 	if scripts[0].PidFile == "" {
 		t.Error("service type should auto-fill PidFile")
+	}
+}
+
+func BenchmarkScanDir(b *testing.B) {
+	dir := b.TempDir()
+	for i := 0; i < 100; i++ {
+		path := filepath.Join(dir, fmt.Sprintf("task-%d.sh", i))
+		if err := os.WriteFile(path, []byte("#!/bin/sh\n# Task\necho ok\n"), 0755); err != nil {
+			b.Fatal(err)
+		}
+	}
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		if scripts, err := ScanDir(dir, nil); err != nil || len(scripts) != 100 {
+			b.Fatalf("scan returned %d scripts, err=%v", len(scripts), err)
+		}
+	}
+}
+
+func TestScanHeaderLimits(t *testing.T) {
+	dir := t.TempDir()
+	for _, tc := range []struct {
+		name    string
+		body    string
+		desc    string
+		service bool
+	}{
+		{"at20", strings.Repeat("\n", 19) + "# first", "first", false},
+		{"after20", strings.Repeat("\n", 20) + "# late", "", false},
+		{"at50", "start)\nstop)\n" + strings.Repeat("\n", 47) + "# @hatch.desc: explicit", "explicit", false},
+		{"at200", "start)\n" + strings.Repeat("\n", 49) + "# @hatch.desc: late\n" + strings.Repeat("\n", 148) + "STOP)", "", true},
+		{"after200", "start)\n" + strings.Repeat("\n", 199) + "stop)", "", false},
+		{"longLine", "start)\n" + strings.Repeat("x", 70000) + "stop)", "", false},
+	} {
+		path := writeScript(t, dir, tc.name+".sh", tc.body)
+		info, err := os.Stat(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		meta := buildMeta(path, info.Name(), info)
+		if meta.Desc != tc.desc || (meta.Type == config.TypeService) != tc.service {
+			t.Errorf("%s: desc %q type %q", tc.name, meta.Desc, meta.Type)
+		}
 	}
 }

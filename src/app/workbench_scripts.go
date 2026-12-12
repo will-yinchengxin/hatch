@@ -59,9 +59,7 @@ func (a *App) GetScriptsByDir(dirPath string) ([]config.ScriptMeta, error) {
 	a.trackServices(scripts)
 
 	if a.store != nil {
-		for _, s := range scripts {
-			_ = a.store.UpdateMeta(s)
-		}
+		_ = a.store.UpdateMetas(scripts)
 	}
 	go a.ApplyAllSchedules()
 	return scripts, nil

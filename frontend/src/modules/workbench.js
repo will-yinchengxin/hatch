@@ -24,6 +24,11 @@ import {
   WriteScriptFile,
 } from '../api.js';
 
+// Nested paths belong to the first configured matching directory.
+function scriptDirectory(dirs, path) {
+  return dirs.find(d => path.startsWith(d.path + '/'));
+}
+
 export function workbenchState() {
   return {
     allScripts: [],
@@ -138,8 +143,14 @@ export function workbenchState() {
       const groups = [];
       const favs = this.wbFilter === 'fav' ? [] : list.filter(s => s.favorite);
       if (favs.length) groups.push({ key: 'fav', label: '★ 收藏', items: favs });
-      for (const d of this.scriptDirs) {
-        const items = list.filter(s => this.wbDirOf(s.path) === d.path);
+      const dirs = this.scriptDirs;
+      const byPath = new Map(dirs.map(d => [d.path, []]));
+      for (const script of list) {
+        const dir = scriptDirectory(dirs, script.path);
+        if (dir) byPath.get(dir.path).push(script);
+      }
+      for (const d of dirs) {
+        const items = byPath.get(d.path);
         if (items.length) groups.push({ key: d.path, label: d.exportName ? '$' + d.exportName : this.baseName(d.path), items });
       }
       return groups;
@@ -356,8 +367,7 @@ esac
     },
 
     wbDirOf(path) {
-      const d = this.scriptDirs.find(d => path.startsWith(d.path + '/'));
-      return d ? d.path : '';
+      return scriptDirectory(this.scriptDirs, path)?.path || '';
     },
 
     wbSearchText(s) {
@@ -466,14 +476,14 @@ esac
     },
 
     wbDisplayPath(s) {
-      const dir = this.scriptDirs.find(d => s.path.startsWith(d.path + '/'));
+      const dir = scriptDirectory(this.scriptDirs, s.path);
       return dir?.exportName ? '$' + dir.exportName + s.path.slice(dir.path.length) : s.path.replace(/^\/Users\/[^/]+/, '~');
     },
 
     // Command the user can paste into a terminal. Uses the directory's PATH
     // variable when it has one so the line keeps working if the folder moves.
     wbShellCommand(s, withArgs = false) {
-      const dir = this.scriptDirs.find(d => s.path.startsWith(d.path + '/'));
+      const dir = scriptDirectory(this.scriptDirs, s.path);
       const cmd = dir?.exportName ? `"$${dir.exportName}/${this.baseName(s.path)}"` : this.shellArg(s.path);
       if (!withArgs && !this.wbHasArgs(s)) return cmd;
       const args = this.wbArgs(s, { lenient: true }).args.map(a => this.shellArg(a));
@@ -1111,7 +1121,15 @@ esac
     },
 
     async refreshStatuses() {
-      try { this.statuses = await GetAllServiceStatuses() || {}; } catch (_) {}
+      try {
+        const next = await GetAllServiceStatuses() || {};
+        const current = this.statuses;
+        const paths = Object.keys(next);
+        // Keep Alpine's current object when a poll has no changes.
+        if (paths.length !== Object.keys(current).length || paths.some(path => next[path] !== current[path])) {
+          this.statuses = next;
+        }
+      } catch (_) {}
     },
 
     scrollLog(id) {

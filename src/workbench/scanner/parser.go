@@ -9,24 +9,52 @@ import (
 	"hatch/core/config"
 )
 
-// parseHatchAnnotations tries to read @hatch.* comment block from the file.
-// Returns a partially-filled ScriptMeta and true if any annotation was found.
-func parseHatchAnnotations(path string) (config.ScriptMeta, bool) {
+const (
+	commentLines    = 20
+	annotationLines = 50
+	serviceLines    = 200
+)
+
+// readMetadata shares the first 50 lines between annotations, description
+// and service detection. Schedule-only lookups never need the latter two.
+func readMetadata(path string, annotationsOnly bool) (config.ScriptMeta, bool) {
 	f, err := os.Open(path)
 	if err != nil {
 		return config.ScriptMeta{}, false
 	}
 	defer f.Close()
 
+	sc := bufio.NewScanner(f)
+	var header [annotationLines]string
+	n := 0
+	for n < len(header) && sc.Scan() {
+		header[n] = sc.Text()
+		n++
+	}
+	meta, found := parseAnnotations(header[:n])
+	if annotationsOnly {
+		return meta, found
+	}
+	if meta.Desc == "" {
+		meta.Desc = headerComment(header[:min(n, commentLines)])
+	}
+	if !found {
+		if service, cmds := detectServicePattern(header[:n], sc); service {
+			meta.Type, meta.Commands = config.TypeService, cmds
+		}
+	}
+	return meta, found
+}
+
+func parseHatchAnnotations(path string) (config.ScriptMeta, bool) {
+	return readMetadata(path, true)
+}
+
+func parseAnnotations(lines []string) (config.ScriptMeta, bool) {
 	var meta config.ScriptMeta
 	found := false
-
-	scanner := bufio.NewScanner(f)
-	// Only scan first 50 lines to avoid reading large binaries
-	lineCount := 0
-	for scanner.Scan() && lineCount < 50 {
-		lineCount++
-		line := strings.TrimSpace(scanner.Text())
+	for _, raw := range lines {
+		line := strings.TrimSpace(raw)
 
 		// Strip comment prefixes: #, //, --
 		for _, prefix := range []string{"#", "//", "--"} {
@@ -134,19 +162,14 @@ func parseArgAnnotation(val string) (config.ArgDef, bool) {
 // detectServicePattern scans the first 200 lines for start/stop/restart/reload
 // patterns common in init-style and daemon control scripts (shell & python).
 // Returns (true, commands) when at least start+stop are found.
-func detectServicePattern(path string) (bool, []string) {
-	f, err := os.Open(path)
-	if err != nil {
-		return false, nil
-	}
-	defer f.Close()
-
+func detectServicePattern(header []string, rest *bufio.Scanner) (bool, []string) {
 	var sb strings.Builder
-	sc := bufio.NewScanner(f)
-	lineCount := 0
-	for sc.Scan() && lineCount < 200 {
-		lineCount++
-		sb.WriteString(strings.ToLower(sc.Text()))
+	for _, line := range header {
+		sb.WriteString(strings.ToLower(line))
+		sb.WriteByte('\n')
+	}
+	for n := annotationLines; len(header) == annotationLines && n < serviceLines && rest.Scan(); n++ {
+		sb.WriteString(strings.ToLower(rest.Text()))
 		sb.WriteByte('\n')
 	}
 	text := sb.String()
@@ -195,16 +218,9 @@ func containsStr(ss []string, s string) bool {
 // headerComment returns the first descriptive comment near the top of a
 // script (after the shebang, skipping @hatch lines, separators and encoding
 // pragmas), or a one-line Python docstring. Stops at the first code line.
-func headerComment(path string) string {
-	f, err := os.Open(path)
-	if err != nil {
-		return ""
-	}
-	defer f.Close()
-
-	sc := bufio.NewScanner(f)
-	for n := 0; sc.Scan() && n < 20; n++ {
-		line := strings.TrimSpace(sc.Text())
+func headerComment(lines []string) string {
+	for _, raw := range lines {
+		line := strings.TrimSpace(raw)
 		if line == "" || strings.HasPrefix(line, "#!") {
 			continue
 		}

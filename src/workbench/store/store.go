@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
 	"sync"
 
 	"hatch/core/config"
@@ -63,14 +64,14 @@ func (s *Store) load() error {
 	return nil
 }
 
-func (s *Store) save() error {
+func (s *Store) save(snapshot storeData) error {
 	if s.path == "" {
 		return nil
 	}
 	if err := os.MkdirAll(filepath.Dir(s.path), 0o755); err != nil {
 		return err
 	}
-	data, err := json.MarshalIndent(s.data, "", "  ")
+	data, err := json.MarshalIndent(snapshot, "", "  ")
 	if err != nil {
 		return err
 	}
@@ -92,36 +93,52 @@ func (s *Store) All() []config.ScriptMeta {
 func (s *Store) Replace(scripts []config.ScriptMeta) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	previous := s.data.Scripts
-	s.data.Scripts = make([]config.ScriptMeta, len(scripts))
+	next := make([]config.ScriptMeta, len(scripts))
 	for i, meta := range scripts {
-		s.data.Scripts[i] = meta.Clone()
+		next[i] = meta.Clone()
 	}
-	if err := s.save(); err != nil {
-		s.data.Scripts = previous
-		return err
-	}
-	return nil
+	return s.commit(next)
 }
 
 // UpdateMeta updates a single script's metadata by path and persists.
 func (s *Store) UpdateMeta(meta config.ScriptMeta) error {
+	return s.UpdateMetas([]config.ScriptMeta{meta})
+}
+
+// UpdateMetas merges a directory scan in one write, leaving unscanned paths
+// untouched. Match the first stored occurrence and append new paths in order.
+func (s *Store) UpdateMetas(updates []config.ScriptMeta) error {
+	if len(updates) == 0 {
+		return nil
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	for i, sc := range s.data.Scripts {
-		if sc.Path == meta.Path {
-			s.data.Scripts[i] = meta.Clone()
-			if err := s.save(); err != nil {
-				s.data.Scripts[i] = sc
-				return err
-			}
-			return nil
+
+	next := slices.Clone(s.data.Scripts)
+	index := make(map[string]int, len(next))
+	for i := range next {
+		path := next[i].Path
+		if _, exists := index[path]; !exists {
+			index[path] = i
 		}
 	}
-	s.data.Scripts = append(s.data.Scripts, meta.Clone())
-	if err := s.save(); err != nil {
-		s.data.Scripts = s.data.Scripts[:len(s.data.Scripts)-1]
+	for _, meta := range updates {
+		if i, exists := index[meta.Path]; exists {
+			next[i] = meta.Clone()
+		} else {
+			index[meta.Path] = len(next)
+			next = append(next, meta.Clone())
+		}
+	}
+	return s.commit(next)
+}
+
+// commit requires the write lock. Publish only after persistence succeeds.
+func (s *Store) commit(next []config.ScriptMeta) error {
+	data := storeData{Scripts: next}
+	if err := s.save(data); err != nil {
 		return err
 	}
+	s.data = data
 	return nil
 }

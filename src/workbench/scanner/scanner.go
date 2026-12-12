@@ -71,7 +71,7 @@ func HeaderSchedule(path string) string {
 //  2. service pattern + first header comment (sets Desc if still empty)
 //  3. sensible defaults
 func buildMeta(path, name string, info os.FileInfo) config.ScriptMeta {
-	meta, hasAnnotations := parseHatchAnnotations(path)
+	meta, _ := readMetadata(path, false)
 	meta.Path = path
 	meta.UpdatedAt = info.ModTime().Unix()
 	meta.Language = detectLanguage(path)
@@ -81,22 +81,6 @@ func buildMeta(path, name string, info os.FileInfo) config.ScriptMeta {
 	}
 	if meta.Type == "" {
 		meta.Type = config.TypeOneshot
-	}
-
-	// Tier 2a: auto-detect service pattern when no annotations declared a type.
-	if !hasAnnotations && meta.Type == config.TypeOneshot {
-		if isService, cmds := detectServicePattern(path); isService {
-			meta.Type = config.TypeService
-			if len(meta.Commands) == 0 {
-				meta.Commands = cmds
-			}
-		}
-	}
-
-	// Tier 2b: first header comment as description. Scripts are never executed
-	// during a scan (a `--help` probe would run scripts that ignore the flag).
-	if meta.Desc == "" {
-		meta.Desc = headerComment(path)
 	}
 
 	if meta.Type == config.TypeService && meta.PidFile == "" {

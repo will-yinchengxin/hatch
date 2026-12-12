@@ -493,3 +493,40 @@ test('prompt generator sends only the description, deduplicates and keeps the ed
   assert.equal(state.promptGenerating, false);
   assert.equal(state.promptsDirty, false);
 });
+
+test('script grouping follows configured precedence and keeps unmatched favorites', () => {
+  const wb = workbenchState();
+  const parent = { path: '/tools', isScriptDir: true };
+  const child = { path: '/tools/sub', isScriptDir: true, exportName: 'SUB' };
+  wb.cfg = { directories: [{ path: '/tools/sub', isScriptDir: false }, parent, child] };
+  wb.baseName = path => path.split('/').at(-1);
+  const nested = { path: '/tools/sub/run.sh', favorite: true, updatedAt: 2 };
+  const other = { path: '/tools-extra/task.sh', favorite: true, updatedAt: 1 };
+  wb.allScripts = [nested, other];
+  assert.deepEqual(wb.wbGroups.map(g => [g.label, g.items]), [
+    ['★ 收藏', [nested, other]], ['tools', [nested]],
+  ]);
+  wb.cfg.directories = [child, parent];
+  wb.wbFilter = 'fav';
+  assert.deepEqual(wb.wbGroups, [{ key: child.path, label: '$SUB', items: [nested] }]);
+  assert.equal(wb.wbDirOf(nested.path), child.path);
+});
+
+test('unchanged service polls preserve reactive identity while replacements and removals propagate', async t => {
+  const wb = workbenchState();
+  const initial = { a: 'running', b: 'stopped' };
+  wb.statuses = initial;
+  let response = { b: 'stopped', a: 'running' };
+  bindings(t, { GetAllServiceStatuses: async () => response });
+  await wb.refreshStatuses();
+  assert.equal(wb.statuses, initial);
+  response = { a: 'stopped', b: 'stopped' };
+  await wb.refreshStatuses();
+  assert.deepEqual(wb.statuses, response);
+  response = { c: 'running', b: 'stopped' };
+  await wb.refreshStatuses();
+  assert.deepEqual(wb.statuses, response);
+  response = null;
+  await wb.refreshStatuses();
+  assert.deepEqual(wb.statuses, {});
+});

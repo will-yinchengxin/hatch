@@ -66,7 +66,8 @@ func TestHeaderComment(t *testing.T) {
 	}
 	want := map[string]string{"a.sh": "备份笔记到 iCloud", "b.py": "Sync notes.", "c.sh": "", "d.sh": "Real desc"}
 	for name, body := range cases {
-		if got := headerComment(writeScript(t, dir, name, body)); got != want[name] {
+		meta, _ := readMetadata(writeScript(t, dir, name, body), false)
+		if got := meta.Desc; got != want[name] {
 			t.Errorf("%s: got %q, want %q", name, got, want[name])
 		}
 	}

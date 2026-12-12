@@ -30,14 +30,8 @@ func (a *App) GetHostPortsByProtocol(includeUDP bool) ([]hostmonitor.Port, error
 	if err != nil {
 		return nil, err
 	}
-	a.mu.RLock()
-	services := make(map[string]*executor.ServiceManager, len(a.services))
-	for path, service := range a.services {
-		services[path] = service
-	}
-	a.mu.RUnlock()
 	tracked := make(map[int]string)
-	for path, service := range services {
+	for path, service := range a.serviceSnapshot() {
 		if status, pid := service.Status(); status == executor.StatusRunning && pid > 0 {
 			tracked[pid] = filepath.Base(path)
 		}

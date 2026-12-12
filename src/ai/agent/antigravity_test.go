@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"context"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -154,16 +155,18 @@ esac
 	if err := os.WriteFile(filepath.Join(dir, "agy"), []byte(script), 0700); err != nil {
 		t.Fatal(err)
 	}
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
 	for _, action := range []struct{ command, state string }{{"start", "running"}, {"stop", "stopped"}} {
-		status, err := AntigravityRemoteControl(t.Context(), action.command)
+		status, err := AntigravityRemoteControl(ctx, action.command)
 		if err != nil || status.State != action.state {
 			t.Errorf("%s returned %+v, %v", action.command, status, err)
 		}
 	}
-	if _, err := AntigravityRemoteControl(t.Context(), "--help"); err == nil {
+	if _, err := AntigravityRemoteControl(ctx, "--help"); err == nil {
 		t.Error("unexpected daemon action accepted")
 	}
-	if output, err := UpdateAntigravityCLI(t.Context()); err != nil || output != "Already up to date" {
+	if output, err := UpdateAntigravityCLI(ctx); err != nil || output != "Already up to date" {
 		t.Errorf("update returned %q, %v", output, err)
 	}
 }

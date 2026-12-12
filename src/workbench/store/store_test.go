@@ -59,3 +59,37 @@ func TestFailedUpdateKeepsPreviousState(t *testing.T) {
 		t.Fatalf("failed write changed memory: %+v", got)
 	}
 }
+
+func TestUpdateMetasPreservesOrderAndCommitsTogether(t *testing.T) {
+	root := t.TempDir()
+	path := filepath.Join(root, "scripts.json")
+	s, err := NewWithPath(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Replace([]config.ScriptMeta{{Path: "other"}, {Path: "a"}, {Path: "a", Name: "second"}}); err != nil {
+		t.Fatal(err)
+	}
+	b := config.ScriptMeta{Path: "b", Env: map[string]string{"key": "initial"}, Args: []config.ArgDef{}}
+	if err := s.UpdateMetas([]config.ScriptMeta{b, {Path: "a", Name: "updated"}, {Path: "c"}, b}); err != nil {
+		t.Fatal(err)
+	}
+	b.Env["key"] = "changed"
+	s.path = root
+	if err := s.UpdateMetas(nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.UpdateMetas([]config.ScriptMeta{{Path: "a"}, {Path: "d"}}); err == nil {
+		t.Fatal("expected failed write")
+	}
+	reloaded, err := NewWithPath(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, snapshot := range []*Store{s, reloaded} {
+		got := snapshot.All()
+		if len(got) != 5 || got[0].Path != "other" || got[1].Name != "updated" || got[2].Name != "second" || got[3].Path != "b" || got[3].Env["key"] != "initial" || got[3].Args == nil || got[4].Path != "c" {
+			t.Fatalf("unexpected snapshot: %+v", got)
+		}
+	}
+}

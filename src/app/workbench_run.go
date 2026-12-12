@@ -2,6 +2,7 @@ package app
 
 import (
 	"fmt"
+	"maps"
 	"strings"
 
 	"hatch/core/macos"
@@ -92,12 +93,19 @@ func (a *App) ServiceAction(path, action string, args []string) error {
 	}
 }
 
-// GetAllServiceStatuses returns path → "running"|"stopped" for all tracked services.
-func (a *App) GetAllServiceStatuses() map[string]string {
+// Copy membership under the app lock so PID file I/O runs outside it.
+// Service managers synchronize their own state.
+func (a *App) serviceSnapshot() map[string]*executor.ServiceManager {
 	a.mu.RLock()
 	defer a.mu.RUnlock()
-	out := make(map[string]string, len(a.services))
-	for path, sm := range a.services {
+	return maps.Clone(a.services)
+}
+
+// GetAllServiceStatuses returns path → "running"|"stopped" for all tracked services.
+func (a *App) GetAllServiceStatuses() map[string]string {
+	services := a.serviceSnapshot()
+	out := make(map[string]string, len(services))
+	for path, sm := range services {
 		status, _ := sm.Status()
 		out[path] = string(status)
 	}
