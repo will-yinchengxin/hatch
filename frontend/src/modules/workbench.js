@@ -27,11 +27,14 @@ import {
 export function workbenchState() {
   return {
     allScripts: [],
+    wbScriptScan: Promise.resolve(),
+    wbScriptsRefreshing: false,
 
     // Workbench (工作台): sidebar sub-page, master list filter, selected script + detail pane
     wbSubTab: 'scripts',   // scripts | env | dirs | runs
     wbQuery: '',
     wbFilter: 'all',       // all | fav | service | scheduled
+    wbSort: 'modified-desc',
     wbSelected: null,      // script path
     wbPane: 'run',         // run | code | config | history
     wbArgValues: {},       // path → { argIndex: value } for declared @hatch.arg fields
@@ -106,32 +109,37 @@ export function workbenchState() {
       ].filter(f => f.id === 'all' || f.count > 0);
     },
 
-    // Scripts matching the search + filter, ranked by fuzzy score when searching.
+    // Apply the list's sort order to both filtered groups and search results.
     get wbVisibleScripts() {
       const q = this.wbQuery.trim();
-      let list = this.allScripts.filter(s =>
+      const list = this.allScripts.filter(s =>
         this.wbFilter === 'fav' ? s.favorite :
         this.wbFilter === 'service' ? s.type === 'service' :
         this.wbFilter === 'scheduled' ? !!s.schedule : true);
-      if (!q) return list;
-      return list
-        .map(s => ({ s, score: this.fuzzyScore(q, this.wbSearchText(s)) }))
-        .filter(x => x.score > 0)
-        .sort((a, b) => b.score - a.score)
-        .map(x => x.s);
+      const matches = q ? list.filter(s => this.fuzzyScore(q, this.wbSearchText(s)) > 0) : list;
+      const byName = (a, b) => (a.name || '').localeCompare(b.name || '', 'zh') || a.path.localeCompare(b.path);
+      switch (this.wbSort) {
+        case 'name-asc':
+          return matches.sort(byName);
+        case 'name-desc':
+          return matches.sort((a, b) => byName(b, a));
+        case 'modified-asc':
+          return matches.sort((a, b) => (a.updatedAt ?? Infinity) - (b.updatedAt ?? Infinity) || byName(a, b));
+        default:
+          return matches.sort((a, b) => (b.updatedAt ?? -Infinity) - (a.updatedAt ?? -Infinity) || byName(a, b));
+      }
     },
 
     // List groups: 收藏 first, then one group per script directory.
-    // While searching, a single ranked "结果" group keeps the best match on top.
+    // While searching, matches appear together in a single results group.
     get wbGroups() {
       const list = this.wbVisibleScripts;
       if (this.wbQuery.trim()) return list.length ? [{ key: 'q', label: '搜索结果', items: list }] : [];
-      const byName = (a, b) => (a.name || '').localeCompare(b.name || '', 'zh');
       const groups = [];
-      const favs = this.wbFilter === 'fav' ? [] : list.filter(s => s.favorite).sort(byName);
+      const favs = this.wbFilter === 'fav' ? [] : list.filter(s => s.favorite);
       if (favs.length) groups.push({ key: 'fav', label: '★ 收藏', items: favs });
       for (const d of this.scriptDirs) {
-        const items = list.filter(s => this.wbDirOf(s.path) === d.path).sort(byName);
+        const items = list.filter(s => this.wbDirOf(s.path) === d.path);
         if (items.length) groups.push({ key: d.path, label: d.exportName ? '$' + d.exportName : this.baseName(d.path), items });
       }
       return groups;
@@ -275,14 +283,36 @@ esac
       return (this.cfg.directories || []).length;
     },
 
+    readScriptList() {
+      // Scans triggered by writes must run after earlier reads so their results stay current.
+      this.wbScriptScan = this.wbScriptScan.catch(() => {}).then(async () => {
+        this.allScripts = await ScanAll() || [];
+      });
+      return this.wbScriptScan;
+    },
+
     async scanAll() {
       this.loading = true;
       try {
-        this.allScripts = await ScanAll() || [];
+        await this.readScriptList();
         this.wbEnsureSelection();
         await this.refreshStatuses();
-      } catch (e) { this.showError(`扫描失败: ${e}`);   }
+      } catch (e) { this.showError(`扫描失败: ${e}`); }
       finally { this.loading = false; }
+    },
+
+    async wbRefreshScripts() {
+      if (this.wbScriptsRefreshing) return;
+      this.wbScriptsRefreshing = true;
+      try {
+        await this.readScriptList();
+        if (!this.wbSelected) this.wbEnsureSelection();
+        this.showSuccess(`脚本列表已刷新，共 ${this.totalScriptCount} 个脚本`);
+      } catch (e) {
+        this.showError(`刷新脚本列表失败: ${e}`);
+      } finally {
+        this.wbScriptsRefreshing = false;
+      }
     },
 
     // ── Workbench: navigation + selection ─────────────────────────────

@@ -90,6 +90,83 @@ function pending() {
   return { promise, resolve, reject };
 }
 
+test('script list refresh discovers new files without switching a draft to another script', async t => {
+  const scan = pending();
+  let scans = 0;
+  const added = { path: '/scripts/new.sh', name: 'New script', type: 'oneshot' };
+  bindings(t, {
+    ScanAll: () => {
+      scans++;
+      return scans === 1 ? scan.promise : Promise.reject('fixture scan failure');
+    },
+  });
+  const wb = workbenchState();
+  const removed = { path: '/scripts/old.sh', name: 'Old script', type: 'oneshot' };
+  wb.allScripts = [removed];
+  wb.wbSelected = removed.path;
+  wb.wbCode = { path: removed.path, original: 'old', content: 'draft' };
+  wb.editForm = { name: 'Edited script' };
+  wb.wbFormSnapshot = JSON.stringify({ name: removed.name });
+  wb.headerRefreshing = true;
+  wb.loading = true;
+  wb.wbPane = 'config';
+  wb.wbQuery = 'new';
+  wb.wbFilter = 'all';
+  wb.baseName = path => path.split('/').at(-1);
+  const messages = [];
+  wb.showError = message => messages.push(message);
+  wb.showSuccess = message => messages.push(message);
+
+  const refreshing = wb.wbRefreshScripts();
+  assert.equal(wb.wbScriptsRefreshing, true);
+  await wb.wbRefreshScripts();
+  scan.resolve([added]);
+  await refreshing;
+  assert.equal(scans, 1);
+  assert.deepEqual(wb.wbVisibleScripts, [added]);
+  assert.equal(wb.wbCurrent, null);
+  assert.equal(wb.wbSelected, removed.path);
+  assert.equal(wb.wbCode.content, 'draft');
+  assert.equal(wb.wbFormDirty, true);
+  assert.equal(wb.wbPane, 'config');
+  assert.equal(wb.wbQuery, 'new');
+  assert.deepEqual(messages, ['脚本列表已刷新，共 1 个脚本']);
+
+  await wb.wbRefreshScripts();
+  assert.equal(wb.wbScriptsRefreshing, false);
+  assert.equal(wb.headerRefreshing, true);
+  assert.equal(wb.loading, true);
+  assert.deepEqual(wb.allScripts, [added]);
+  assert.match(messages.at(-1), /刷新脚本列表失败/);
+});
+
+test('script list sorts groups and filtered search matches by name or file modification time', () => {
+  const wb = workbenchState();
+  const alpha = { path: '/scripts/a.sh', name: 'Alpha tool', updatedAt: 10, type: 'service' };
+  const beta = { path: '/scripts/b.sh', name: 'Beta tool', updatedAt: 20, type: 'oneshot', favorite: true };
+  const gamma = { path: '/scripts/g.sh', name: 'Gamma tool', updatedAt: 20, type: 'service', favorite: true };
+  const legacy = { path: '/legacy/x.sh', name: 'Legacy tool' };
+  wb.cfg = { directories: ['/scripts', '/legacy'].map(path => ({ path, isScriptDir: true })) };
+  wb.baseName = path => path.split('/').at(-1);
+  wb.allScripts = [gamma, alpha, legacy, beta];
+  wb.wbSelected = alpha.path;
+
+  assert.deepEqual(wb.wbGroups.map(group => group.items), [[beta, gamma], [beta, gamma, alpha], [legacy]]);
+  wb.wbSort = 'modified-asc';
+  assert.deepEqual(wb.wbVisibleScripts, [alpha, beta, gamma, legacy]);
+  wb.wbSort = 'name-desc';
+  assert.deepEqual(wb.wbGroups[1].items, [gamma, beta, alpha]);
+
+  wb.wbFilter = 'service';
+  wb.wbQuery = 'tool';
+  wb.wbSort = 'name-asc';
+  assert.deepEqual(wb.wbGroups[0].items, [alpha, gamma]);
+  wb.wbSort = 'modified-desc';
+  assert.deepEqual(wb.wbGroups[0].items, [gamma, alpha]);
+  assert.equal(wb.wbSelected, alpha.path);
+  assert.deepEqual(wb.allScripts, [gamma, alpha, legacy, beta]);
+});
+
 async function rootState() {
   const url = new URL('./src/main.js', import.meta.url);
   const source = (await readFile(url, 'utf8'))

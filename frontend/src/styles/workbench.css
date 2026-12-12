@@ -45,8 +45,22 @@ kbd {
 }
 .wb-list-head { display: flex; align-items: center; gap: 6px; padding: 10px 10px 6px; }
 .wb-list-head .wb-search { flex: 1; min-width: 0; height: var(--control-height-sm); font-size: 12.5px; }
-.wb-new-btn { width: 30px; height: var(--control-height-sm); min-height: 0; padding: 0; flex: none; font-size: 16px; border-radius: 999px; }
-.wb-filters { display: flex; flex-wrap: wrap; gap: 4px; padding: 0 10px 8px; border-bottom: 1px solid var(--surface-3); }
+button.wb-list-action { width: 30px; height: var(--control-height-sm); min-height: 0; padding: 0; flex: none; font-size: 16px; }
+button.wb-list-action[aria-busy="true"] { font-size: 0; }
+button.wb-list-action[aria-busy="true"]::before { font-size: 14px; margin: 0; }
+.wb-filters { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; padding: 0 10px 8px; border-bottom: 1px solid var(--surface-3); }
+.wb-filters select.wb-sort {
+  width: auto;
+  min-height: 24px;
+  margin: 0 0 0 auto;
+  padding: 2px 22px 2px 8px;
+  border-radius: var(--radius-sm);
+  background-position: right 6px center;
+  background-size: 12px;
+  color: var(--text-muted);
+  font-size: 11.5px;
+  line-height: 1.3;
+}
 .wb-filter {
   min-height: 0;
   padding: 2px 9px;
