@@ -42,6 +42,11 @@ memory/
 /*TEST*.md
 /docs/plans/
 /scratch/
+.codex/config.toml
+.codex/config.toml.backup.*
+aoci.*
+AGENTS.*
+.aoci/
 
 .agent-handoff/
 /output/

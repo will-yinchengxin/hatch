@@ -389,3 +389,30 @@ test('Antigravity raw save requires confirmation before replacing the structured
   assert.deepEqual(calls, [['{"unknown":true}', 'r1']]);
   assert.equal(assistants.assistantDrafts.length, 0);
 });
+
+test('prompt generator sends only the description, deduplicates and keeps the edited result on failure', async t => {
+  const state = aiState();
+  const request = pending();
+  const calls = [];
+  bindings(t, { GeneratePrompt: text => {
+    calls.push(text);
+    return calls.length === 1 ? request.promise : Promise.reject('offline');
+  } });
+  state.promptDescription = '  ';
+  await state.generatePrompt();
+  state.promptDescription = '  多选筛选  ';
+  const first = state.generatePrompt();
+  await state.generatePrompt();
+  assert.deepEqual(calls, ['多选筛选']);
+  request.resolve('实现标签多选');
+  await first;
+  assert.equal(state.generatedPrompt, '实现标签多选');
+  state.generatedPrompt += '，并保留筛选状态';
+  state.promptDescription = '新需求';
+  await state.generatePrompt();
+  assert.equal(state.generatedPrompt, '实现标签多选，并保留筛选状态');
+  assert.equal(state.promptSource, '多选筛选');
+  assert.equal(state.promptGenerationError, 'offline');
+  assert.equal(state.promptGenerating, false);
+  assert.equal(state.promptsDirty, false);
+});

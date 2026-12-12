@@ -1,4 +1,13 @@
 /* ── Prompt-template editor cards ────────────────────────────────────── */
+.prompt-generator .prompt-card-header { margin-bottom: 10px; }
+.prompt-generator .prompt-card-header:last-child { margin-bottom: 0; }
+.prompt-generator .ai-section-title,
+.prompt-generator .prompt-card-header label { margin: 0; }
+.prompt-generator .field-textarea { line-height: 1.6; margin-bottom: 10px; }
+.prompt-generator .btn-sm { margin-left: auto; }
+.prompt-card-header, .prompt-card-title, .prompt-card-actions, .prompt-actions-row { flex-wrap: wrap; }
+.prompt-card-op, .prompt-default-block { overflow-wrap: anywhere; }
+
 .prompt-group-header {
   margin: 16px 0 6px;
   padding: 2px 0;
@@ -55,7 +64,7 @@
   gap: 8px;
   margin-top: 12px;
 }
-/* nine prompt editors are long; keep 保存 reachable while editing the top ones */
+/* Prompt editors are long; keep 保存 reachable while editing the top ones */
 .prompt-save-bar {
   position: sticky;
   bottom: 0;

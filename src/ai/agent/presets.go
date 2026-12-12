@@ -41,7 +41,7 @@ func DefaultCodexPresets() []config.CodexPreset {
 		{ID: "default-fast", Name: "极速轻量", Model: "gpt-6-luna", EffortLevel: "low"},
 		{ID: "default-balanced", Name: "均衡编码", Model: "gpt-6.2-sol", EffortLevel: "medium"},
 		{ID: "default-deep", Name: "复杂任务", Model: "gpt-6.2-sol", EffortLevel: "high"},
-		{ID: "default-frontier", Name: "端到端攻坚", Model: "gpt-6.2-astra", EffortLevel: "xhigh"},
+		{ID: "default-frontier", Name: "端到端攻坚", Model: "gpt-6.3-astra", EffortLevel: "xhigh"},
 	}
 }
 
@@ -62,6 +62,7 @@ func MigrateLegacyCodexPresets(presets []config.CodexPreset) ([]config.CodexPres
 		{ID: "default-balanced", Name: "均衡编码", Model: "gpt-6-sol", EffortLevel: "medium"},
 		{ID: "default-deep", Name: "复杂任务", Model: "gpt-6.1-sol", EffortLevel: "high"},
 		{ID: "default-frontier", Name: "端到端攻坚", Model: "gpt-6-astra", EffortLevel: "xhigh"},
+		{ID: "default-frontier", Name: "端到端攻坚", Model: "gpt-6.2-astra", EffortLevel: "xhigh"},
 	}
 	return migratePresets(presets, legacy, DefaultCodexPresets())
 }

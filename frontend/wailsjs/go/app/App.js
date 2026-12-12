@@ -158,6 +158,10 @@ export function FlushVPNFakeIP() {
   return window['go']['app']['App']['FlushVPNFakeIP']();
 }
 
+export function GeneratePrompt(arg1) {
+  return window['go']['app']['App']['GeneratePrompt'](arg1);
+}
+
 export function GetAIProviders() {
   return window['go']['app']['App']['GetAIProviders']();
 }

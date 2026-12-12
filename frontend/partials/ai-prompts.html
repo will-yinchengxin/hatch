@@ -1,9 +1,37 @@
         <!-- ══ 提示词 ═════════════════════════════════════════════════ -->
         <div x-show="aiSubTab==='prompts'">
+          <section class="settings-section ai-section prompt-generator">
+            <div class="prompt-card-header">
+              <h3 class="ai-section-title">✦ 通用提示词生成器</h3>
+              <button type="button" class="btn-edit" x-show="!aiReady" @click="aiGo('connect')">配置 AI 连接 →</button>
+              <span class="muted text-xs" x-show="aiReady" x-text="activeProvider?.model || aiForm.model"></span>
+            </div>
+            <p class="ai-section-desc">描述你想实现的功能，生成可直接交给 AI 的提示词。结果可编辑，不会修改下方模板。</p>
+            <label class="field-label" for="prompt-description">功能描述</label>
+            <textarea id="prompt-description" class="field-textarea" rows="4" x-model="promptDescription"
+                      :disabled="promptGenerating" @keydown.meta.enter.prevent="if (aiReady) generatePrompt()"
+                      placeholder="例如：给备忘录加一个按标签筛选的功能，支持多选，切换页面后保留筛选条件。"></textarea>
+            <div class="prompt-card-header">
+              <small class="muted text-xs">描述将发送至当前模型，并记录在本地 AI 调用日志中。请勿输入密钥。</small>
+              <button type="button" class="btn-sm active" @click="generatePrompt()" :aria-busy="promptGenerating"
+                      :disabled="!aiReady || !promptDescription.trim() || promptGenerating" title="⌘ Enter"
+                      x-text="promptGenerating ? '正在生成…' : promptSource ? '重新生成' : '生成提示词'"></button>
+            </div>
+            <p role="alert" class="ai-trace-error-line text-sm" x-show="promptGenerationError" x-text="promptGenerationError"></p>
+            <div x-show="promptSource">
+              <div class="prompt-card-header">
+                <label class="field-label" for="prompt-output" x-text="promptSource === promptDescription.trim() ? '生成结果' : '上次结果 · 描述已修改'"></label>
+                <button class="btn-sm" type="button" @click="copyToClipboard(generatedPrompt, '提示词')"
+                        :disabled="!generatedPrompt.trim() || promptGenerating">⧉ 复制提示词</button>
+              </div>
+              <textarea id="prompt-output" class="field-textarea" rows="10"
+                        :disabled="promptGenerating" x-model="generatedPrompt"></textarea>
+            </div>
+          </section>
           <section class="settings-section ai-section">
             <h3 class="ai-section-title">📝 自定义提示词模板</h3>
             <p class="ai-section-desc">
-              覆盖每个 AI 操作的 system prompt。留空则用 Hatch 内置的默认提示。改完点保存即生效（无需重启）。
+              可按操作替换系统提示词。留空使用内置默认值，保存后下次调用生效。修改时请保留所需的输出格式和字段。
             </p>
             <template x-for="(op, index) in promptOps" :key="op.key">
               <div>

@@ -67,7 +67,7 @@
                         x-text="antigravityStatus?.installed ? '已装' : '未装'"></span>
                 </div>
                 <div class="ai-dash-body">
-                  <template x-if="antigravityStatus?.installed && antigravityOverviewUsage.length">
+                  <template x-if="antigravityOverviewUsage.length">
                     <div class="ai-dash-usage-wrap">
                       <div class="ai-dash-usage">
                         <template x-for="quota in antigravityOverviewUsage" :key="quota.label">
@@ -75,10 +75,10 @@
                                 x-text="quota.label + ' ' + Math.round(quota.usedPercent) + '%'"></span>
                         </template>
                       </div>
-                      <span class="muted text-xs">各窗口最高用量</span>
+                      <span class="muted text-xs" x-text="'各窗口最高用量 · ' + antigravityUsageNote"></span>
                     </div>
                   </template>
-                  <p class="muted text-sm ai-dash-note" x-show="!antigravityStatus?.installed || !antigravityOverviewUsage.length"
+                  <p class="muted text-sm ai-dash-note" x-show="!antigravityOverviewUsage.length"
                      x-text="antigravityStatusLoading && !antigravityStatus ? '检测中…' : !antigravityStatus ? '查看 CLI 状态' : !antigravityStatus.installed ? '查看安装方式' : antigravityUsageLoading ? '读取用量中…' : antigravityUsageError ? '用量读取失败 · 查看详情' : '暂无用量数据'"></p>
                 </div>
               </div>

@@ -96,6 +96,8 @@ export function ExportVPNBackup():Promise<vpn.BackupResult>;
 
 export function FlushVPNFakeIP():Promise<void>;
 
+export function GeneratePrompt(arg1:string):Promise<string>;
+
 export function GetAIProviders():Promise<app.AIProvidersResult>;
 
 export function GetAITraceStorageInfo():Promise<llm.TraceStorageInfo>;

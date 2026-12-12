@@ -352,6 +352,7 @@
                       <option value="xhigh" :disabled="!codexEffortOptions(codexModelConfig.model).includes('xhigh')">xhigh · 超深推理</option>
                       <option value="max" :disabled="!codexEffortOptions(codexModelConfig.model).includes('max')">max · 极限推理</option>
                       <option value="ultra" :disabled="!codexEffortOptions(codexModelConfig.model).includes('ultra')">ultra · 自动委派</option>
+                      <option value="persistent" :disabled="!codexEffortOptions(codexModelConfig.model).includes('persistent')">persistent · 持续执行长任务</option>
                     </select>
                   </div>
                 </div>
@@ -391,9 +392,9 @@
                       <span class="badge codex-model-badge">6.2 Sol</span>
                       <span class="badge codex-effort-badge codex-effort-high">high</span>
                     </button>
-                    <button class="cc-rec-chip codex-rec-chip-ultra" @click="codexModelConfig.model='gpt-6.2-astra'; codexModelConfig.effortLevel='xhigh'; saveCodexModelConfig()" title="GPT-6.2 Astra + xhigh · 最难的端到端任务" :disabled="!codexModelSnapshot || codexModelConfigSaving || codexConfigSaving">
+                    <button class="cc-rec-chip codex-rec-chip-ultra" @click="codexModelConfig.model='gpt-6.3-astra'; codexModelConfig.effortLevel='xhigh'; saveCodexModelConfig()" title="GPT-6.3 Astra + xhigh · 最难的端到端任务" :disabled="!codexModelSnapshot || codexModelConfigSaving || codexConfigSaving">
                       <span class="cc-rec-name">攻坚</span>
-                      <span class="badge codex-model-badge">6.2 Astra</span>
+                      <span class="badge codex-model-badge">6.3 Astra</span>
                       <span class="badge codex-effort-badge codex-effort-xhigh">xhigh</span>
                     </button>
                   </div>
@@ -447,6 +448,7 @@
                       <option value="xhigh" :disabled="!codexEffortOptions(codexPresetForm.model).includes('xhigh')">xhigh · 超深推理</option>
                       <option value="max" :disabled="!codexEffortOptions(codexPresetForm.model).includes('max')">max · 极限推理</option>
                       <option value="ultra" :disabled="!codexEffortOptions(codexPresetForm.model).includes('ultra')">ultra · 自动委派</option>
+                      <option value="persistent" :disabled="!codexEffortOptions(codexPresetForm.model).includes('persistent')">persistent · 持续执行长任务</option>
                     </select>
                   </div>
                   <div class="codex-preset-form-footer">
@@ -476,45 +478,46 @@
             <section class="settings-section ai-usage-card antigravity-card" id="antigravity-assistant" tabindex="-1" aria-labelledby="antigravity-heading">
               <div class="section-header-row">
                 <h3 id="antigravity-heading">🪐 Antigravity</h3>
-                <button class="btn-sm" @click="loadAntigravityStatus(); if (!antigravityConfig) loadAntigravityConfig()"
+                <button class="btn-sm" @click="loadAntigravityStatus(true); if (!antigravityConfig) loadAntigravityConfig()"
                         :aria-busy="antigravityStatusLoading || antigravityUsageLoading" :disabled="antigravityStatusLoading || antigravityUsageLoading || assistantCLIInstalling === 'agy'"
                         :aria-label="antigravityStatus?.installed ? '刷新 Antigravity 用量' : '重新检测 Antigravity CLI'"
                         :title="antigravityStatus?.installed ? '刷新 Antigravity 用量' : '重新检测 Antigravity CLI'">↻</button>
               </div>
               <p class="muted text-sm" x-show="!antigravityStatus" x-text="antigravityStatusLoading ? '检测中…' : '点击 ↻ 检测'"></p>
-              <template x-if="antigravityStatus">
+              <template x-if="antigravityStatus || antigravityUsage.length">
                 <div class="claude-status-card">
-                  <div class="claude-status-row">
+                  <div class="claude-status-row" x-show="antigravityStatus">
                     <div class="claude-status-item">
-                      <span class="claude-status-icon" :class="antigravityStatus.installed ? 'icon-ok' : 'icon-off'"
-                            x-text="antigravityStatus.installed ? '✓' : '✕'" aria-hidden="true"></span>
+                      <span class="claude-status-icon" :class="antigravityStatus?.installed ? 'icon-ok' : 'icon-off'"
+                            x-text="antigravityStatus?.installed ? '✓' : '✕'" aria-hidden="true"></span>
                       <div>
                         <div class="claude-status-label">agy CLI</div>
-                        <div class="claude-status-value" x-text="antigravityStatus.installed ? (antigravityStatus.version || '已安装') : '未安装'"></div>
+                        <div class="claude-status-value" x-text="antigravityStatus?.installed ? (antigravityStatus?.version || '已安装') : '未安装'"></div>
                       </div>
                     </div>
                     <div class="claude-status-item">
-                      <span class="claude-status-icon" :class="antigravityStatus.vpnConnected ? 'icon-ok' : 'icon-off'"
-                            x-text="antigravityStatus.vpnConnected ? '✓' : '○'" aria-hidden="true"></span>
+                      <span class="claude-status-icon" :class="antigravityStatus?.vpnConnected ? 'icon-ok' : 'icon-off'"
+                            x-text="antigravityStatus?.vpnConnected ? '✓' : '○'" aria-hidden="true"></span>
                       <div>
                         <div class="claude-status-label">VPN</div>
                         <div class="claude-status-value">
-                          <template x-for="iface in antigravityStatus.vpnInterfaces || []" :key="iface">
+                          <template x-for="iface in antigravityStatus?.vpnInterfaces || []" :key="iface">
                             <code class="iface-tag" x-text="iface"></code>
                           </template>
-                          <span x-show="!antigravityStatus.vpnConnected" class="muted">未检测到</span>
+                          <span x-show="!antigravityStatus?.vpnConnected" class="muted">未检测到</span>
                         </div>
                       </div>
                     </div>
                   </div>
-                  <div class="assistant-cli-status" x-show="!antigravityStatus.installed">
+                  <div class="assistant-cli-status" x-show="!!antigravityStatus && !antigravityStatus.installed">
                     <button class="btn-sm active" @click="installAssistantCLI('agy')"
                             :disabled="!!assistantCLIInstalling || antigravityStatusLoading" :aria-busy="assistantCLIInstalling === 'agy'"
                             x-text="assistantCLIInstalling === 'agy' ? '安装中…' : '一键安装'"></button>
                     <p class="assistant-cli-error text-sm" role="alert" x-show="assistantCLIInstallErrors.agy"
                        x-text="assistantCLIInstallErrors.agy"></p>
                   </div>
-                  <div class="antigravity-quota" x-show="antigravityStatus.installed" :aria-busy="antigravityUsageLoading">
+                  <div class="antigravity-quota" x-show="antigravityStatus?.installed || antigravityUsage.length" :aria-busy="antigravityUsageLoading && !antigravityUsage.length">
+                    <small class="muted text-xs" x-show="antigravityUsage.length" x-text="antigravityUsageNote"></small>
                     <template x-for="(group, index) in antigravityUsage" :key="index">
                       <div class="antigravity-quota-group">
                         <h4 x-text="group.name"></h4>
@@ -527,7 +530,7 @@
                               <!-- Alpine skips assigning zero when the native value already reads as zero. -->
                               <progress class="cup-bar" x-show="quota.available" value="0" :value="quota.usedPercent" max="100" :aria-label="group.name + ' ' + quota.label + ' 已用额度'"></progress>
                               <div class="cup-reset-line" x-show="quota.resetIn">
-                                <span class="cup-reset-in">↻ <span x-text="quota.resetIn === '已重置' ? quota.resetIn : quota.resetIn + ' 后重置'"></span></span>
+                                <span class="cup-reset-in" x-show="!antigravityUsageLoading && !antigravityUsageError">↻ <span x-text="quota.resetIn === '已重置' ? quota.resetIn : quota.resetIn + ' 后重置'"></span></span>
                                 <span class="cup-reset-at" title="重置时间（北京时间）" x-text="quota.resetAt"></span>
                               </div>
                               <span class="cup-unavailable" x-show="!quota.available">暂无数据</span>

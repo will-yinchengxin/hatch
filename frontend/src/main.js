@@ -42,6 +42,7 @@ window.hatchApp = function () {
       this.setupOverlayKeys();
       this.applyInitialRoute();
       await this.loadModules({ init: true });
+      if (this.moduleOn('ai')) this.loadAntigravityUsage();
       await this.loadConfig();
       await this.loadRecentRuns();
       await this.scanAll();

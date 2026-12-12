@@ -32,6 +32,18 @@ import {
   UpdateAntigravitySettings,
 } from '../api.js';
 
+const quotaKey = 'hatch.agy.quota.v1';
+const quotaFreshMs = 60_000;
+const quotaMaxAgeMs = 15 * quotaFreshMs;
+
+function usableQuota(groups, at) {
+  const now = Date.now();
+  return Number.isFinite(at) && at <= now && now - at < quotaMaxAgeMs &&
+    Array.isArray(groups) && groups.length > 0 && groups.every(group =>
+      Array.isArray(group?.windows) && group.windows.every(item => item &&
+        (!item.resetAt || Date.parse(item.resetAt.replace(' ', 'T') + '+08:00') > now)));
+}
+
 const antigravityFormDefaults = {
   model: '', agentMode: '', toolPermission: '', enableTerminalSandbox: false, useG1Credits: false,
   artifactReviewPolicy: 'asks-for-review', verbosity: 'medium', allowNonWorkspaceAccess: false, notifications: false,
@@ -55,6 +67,7 @@ export function assistantsState() {
     antigravityStatus: null,
     antigravityStatusLoading: false,
     antigravityUsage: [],
+    antigravityUsageAt: 0,
     antigravityUsageLoading: false,
     antigravityUsageError: '',
     antigravityConfig: null,
@@ -136,11 +149,12 @@ export function assistantsState() {
     claudeCodePresetOpen: false,  // inline add/edit form visible
 
     // Codex model + reasoning effort + goal-mode config
-    // Codex catalog and supported efforts checked against Codex CLI 0.173.0 (2026-12).
+    // Codex catalog and supported efforts checked against Codex CLI 0.174.0 (2026-12).
     // Account and workspace availability still applies.
     codexModels: [
+      { value: 'gpt-6.3-astra', label: 'GPT-6.3 Astra · 复杂端到端任务',        kind: 'current', efforts: ['low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'persistent'] },
       { value: 'gpt-6.2-sol',   label: 'GPT-6.2 Sol · 日常编码 / 多步任务',     kind: 'current', efforts: ['low', 'medium', 'high', 'xhigh', 'max', 'ultra'] },
-      { value: 'gpt-6.2-astra', label: 'GPT-6.2 Astra · 复杂端到端任务',        kind: 'current', efforts: ['low', 'medium', 'high', 'xhigh', 'max', 'ultra'] },
+      { value: 'gpt-6.2-astra', label: 'GPT-6.2 Astra · 上一代复杂任务模型',      kind: 'current', efforts: ['low', 'medium', 'high', 'xhigh', 'max', 'ultra'] },
       { value: 'gpt-6.1-terra', label: 'GPT-6.1 Terra · 视觉理解 / 电脑操作',   kind: 'current', efforts: ['low', 'medium', 'high', 'xhigh', 'max', 'ultra'] },
       { value: 'gpt-6.1-sol',   label: 'GPT-6.1 Sol',                          kind: 'current', efforts: ['low', 'medium', 'high', 'xhigh', 'max', 'ultra'] },
       { value: 'gpt-6-astra',   label: 'GPT-6 Astra',                          kind: 'current', efforts: ['low', 'medium', 'high', 'xhigh', 'max', 'ultra'] },
@@ -476,7 +490,7 @@ export function assistantsState() {
     },
 
     effortLabel(level) {
-      return { low: 'low', medium: 'medium', high: 'high', xhigh: 'xhigh', max: 'max', ultra: 'ultra' }[level] || '系统默认';
+      return { low: 'low', medium: 'medium', high: 'high', xhigh: 'xhigh', max: 'max', ultra: 'ultra', persistent: 'persistent' }[level] || '系统默认';
     },
 
     modelLabel(model) {
@@ -531,15 +545,16 @@ export function assistantsState() {
       }
     },
 
-    async loadAntigravityStatus() {
+    async loadAntigravityStatus(force = false) {
       if (this.antigravityStatusLoading || this.assistantCLIInstalling === 'agy') return;
       this.antigravityStatusLoading = true;
+      this.loadAntigravityUsage(force);
       try {
         this.antigravityStatus = await GetAntigravityStatus();
         if (this.antigravityStatus.installed) {
-          this.loadAntigravityUsage();
           if (this.aiSubTab === 'tools') this.runAntigravityRemote('status');
         } else {
+          this.clearAntigravityUsage();
           this.antigravityRemote = null;
         }
       } catch (e) {
@@ -549,15 +564,52 @@ export function assistantsState() {
       }
     },
 
-    async loadAntigravityUsage() {
+    clearAntigravityUsage() {
+      this.antigravityUsage = [];
+      this.antigravityUsageAt = 0;
+      try { localStorage.removeItem(quotaKey); } catch { /* storage unavailable */ }
+    },
+
+    get antigravityUsageNote() {
+      if (!this.antigravityUsageAt) return '';
+      const time = new Date(this.antigravityUsageAt).toLocaleTimeString('zh-CN', { hour12: false });
+      if (this.antigravityUsageLoading) return time + ' 快照 · 正在刷新…';
+      if (this.antigravityUsageError) return time + ' 快照 · 刷新失败';
+      return time + ' 更新';
+    },
+
+    async loadAntigravityUsage(force = false) {
       if (this.antigravityUsageLoading) return;
+      // Only a live result from this session can suppress a new request.
+      if (this.antigravityUsageAt) {
+        if (!usableQuota(this.antigravityUsage, this.antigravityUsageAt)) this.clearAntigravityUsage();
+        else if (!force && !this.antigravityUsageError && Date.now() - this.antigravityUsageAt < quotaFreshMs) return;
+      } else {
+        try {
+          const cached = JSON.parse(localStorage.getItem(quotaKey) || 'null');
+          if (cached && usableQuota(cached.groups, cached.at)) {
+            this.antigravityUsage = cached.groups;
+            this.antigravityUsageAt = cached.at;
+          } else if (cached) this.clearAntigravityUsage();
+        } catch { this.clearAntigravityUsage(); }
+      }
       this.antigravityUsageLoading = true;
       this.antigravityUsageError = '';
       try {
-        this.antigravityUsage = await GetAntigravityUsage() || [];
+        const groups = await GetAntigravityUsage();
+        if (!groups?.length) {
+          this.clearAntigravityUsage();
+          return;
+        }
+        this.antigravityUsage = groups;
+        this.antigravityUsageAt = Date.now();
+        try {
+          localStorage.setItem(quotaKey, JSON.stringify({ groups, at: this.antigravityUsageAt }));
+        } catch { /* memory only */ }
       } catch (e) {
-        this.antigravityUsage = [];
         this.antigravityUsageError = String(e);
+        if (/登录|请先安装/.test(this.antigravityUsageError) ||
+            !usableQuota(this.antigravityUsage, this.antigravityUsageAt)) this.clearAntigravityUsage();
       } finally {
         this.antigravityUsageLoading = false;
       }

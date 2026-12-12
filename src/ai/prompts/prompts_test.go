@@ -22,3 +22,12 @@ func TestPromptDefaultsIncludeHookDraftAndEdit(t *testing.T) {
 		t.Fatal("editing one set of defaults changed a subsequent call")
 	}
 }
+
+func TestGeneralAndEditingDefaults(t *testing.T) {
+	defaults := Defaults()
+	for op, want := range map[string]string{OpGeneratePrompt: GeneratePrompt, OpSuggestSkillContent: SkillContent, OpSuggestVocabEntry: VocabEntry} {
+		if defaults[op] != want {
+			t.Errorf("missing or mismatched default for %s", op)
+		}
+	}
+}

@@ -1,5 +1,6 @@
 import {
   ClearAITraces,
+  GeneratePrompt,
   GetAIProviders,
   GetAITraceStorageInfo,
   GetAITraces,
@@ -36,13 +37,21 @@ export function aiState() {
     providerTestResult: '',
 
     // v1.2: prompt templates
-    promptTemplates: { SuggestScriptMeta: '', SuggestZshrcAnnotation: '', SuggestScriptContent: '', SuggestZshrcOrganization: '', TestAIConfig: '', SuggestHookFromDescription: '', SuggestHookEdit: '', SuggestVPNRuleChange: '', SuggestVPNEnhanceEdit: '', DiagnoseHost: '' },
+    promptDescription: '',
+    generatedPrompt: '',
+    promptSource: '',
+    promptGenerating: false,
+    promptGenerationError: '',
+    promptTemplates: {},
     promptDefaults: {},
     promptDefaultsOpen: {},
     promptSaving: false,
     promptLoading: false,
     promptSnapshot: '',
     promptOps: [
+      { key: 'GeneratePrompt',             label: '功能描述生成提示词', group: '通用' },
+      { key: 'SuggestSkillContent',        label: 'Skill 优化',        group: 'Skills' },
+      { key: 'SuggestVocabEntry',          label: '单词补全',          group: '备忘录' },
       { key: 'SuggestScriptMeta',           label: '脚本元信息分析',   group: '脚本' },
       { key: 'SuggestScriptContent',        label: '脚本内容生成',     group: '脚本' },
       { key: 'SuggestZshrcAnnotation',      label: 'zshrc 条目备注',   group: 'Zshrc' },
@@ -237,13 +246,29 @@ export function aiState() {
     },
 
     // v1.2: Prompt templates.
+    async generatePrompt() {
+      const description = this.promptDescription.trim();
+      if (!description || this.promptGenerating) return;
+      this.promptGenerating = true;
+      this.promptGenerationError = '';
+      try {
+        const result = await GeneratePrompt(description);
+        this.generatedPrompt = result;
+        this.promptSource = description;
+      } catch (e) {
+        this.promptGenerationError = String(e);
+      } finally {
+        this.promptGenerating = false;
+      }
+    },
+
     async loadPromptTemplates() {
       if (this.promptLoading) return;
       this.promptLoading = true;
       try {
         this.promptDefaults = (await GetDefaultPrompts()) || {};
         const current = (await GetPromptTemplates()) || {};
-        const next = { ...this.promptTemplates };
+        const next = { ...current };
         for (const op of this.promptOps) {
           next[op.key] = current[op.key] || '';
         }
@@ -268,9 +293,8 @@ export function aiState() {
       this.promptSaving = true;
       try {
         const payload = {};
-        for (const op of this.promptOps) {
-          const v = (this.promptTemplates[op.key] || '').trim();
-          if (v) payload[op.key] = v;
+        for (const [key, value] of Object.entries(this.promptTemplates)) {
+          if (value?.trim()) payload[key] = value.trim();
         }
         await SavePromptTemplates(payload);
         this.promptSnapshot = snapshot;

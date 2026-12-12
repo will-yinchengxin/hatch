@@ -1,6 +1,9 @@
 package app
 
 import (
+	"errors"
+	"strings"
+
 	"hatch/ai/prompts"
 	"hatch/core/config"
 )
@@ -51,6 +54,27 @@ func (a *App) SaveAIProviders(providers []config.AIProvider, activeID string) er
 func (a *App) TestAIConfig(ai config.AIConfig) (string, error) {
 	ai.Enabled = true
 	return a.callAIOp(prompts.OpTestAIConfig, ai, prompts.TestAIConfig, "ping")
+}
+
+// GeneratePrompt turns a description into a draft without applying it to any template.
+func (a *App) GeneratePrompt(description string) (string, error) {
+	description = strings.TrimSpace(description)
+	if description == "" {
+		return "", errors.New("请先描述要实现的功能")
+	}
+	ai, err := a.readyAI()
+	if err != nil {
+		return "", err
+	}
+	result, err := a.callAIOp(prompts.OpGeneratePrompt, ai, prompts.GeneratePrompt, description)
+	if err != nil {
+		return "", err
+	}
+	result = strings.TrimSpace(result)
+	if result == "" {
+		return "", errors.New("模型没有返回提示词，请重试")
+	}
+	return result, nil
 }
 
 // GetPromptTemplates returns the user's prompt overrides (op → system prompt).

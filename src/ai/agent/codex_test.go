@@ -132,7 +132,7 @@ func TestDefaultCodexPresetsUseCurrentModelFamily(t *testing.T) {
 		"default-fast":     "gpt-6-luna/low",
 		"default-balanced": "gpt-6.2-sol/medium",
 		"default-deep":     "gpt-6.2-sol/high",
-		"default-frontier": "gpt-6.2-astra/xhigh",
+		"default-frontier": "gpt-6.3-astra/xhigh",
 	}
 	for _, preset := range presets {
 		if got := preset.Model + "/" + preset.EffortLevel; got != want[preset.ID] {
@@ -163,6 +163,17 @@ func TestMigrateLegacyCodexPresetsOnlyUpdatesUntouchedDefaults(t *testing.T) {
 	}
 	if len(got) != len(legacy) {
 		t.Fatalf("migration must not restore deleted defaults: got %d, want %d", len(got), len(legacy))
+	}
+}
+
+func TestMigrateCodexAstraPreset(t *testing.T) {
+	previous := []config.CodexPreset{
+		{ID: "default-frontier", Name: "端到端攻坚", Model: "gpt-6.2-astra", EffortLevel: "xhigh"},
+		{ID: "custom", Name: "个人攻坚", Model: "gpt-6.2-astra", EffortLevel: "xhigh"},
+	}
+	got, changed := MigrateLegacyCodexPresets(previous)
+	if !changed || got[0].Model != "gpt-6.3-astra" || got[1] != previous[1] {
+		t.Fatalf("unexpected Astra migration: %#v", got)
 	}
 }
 
