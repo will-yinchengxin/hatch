@@ -34,13 +34,14 @@
               aria-label="刷新主机状态" title="刷新主机状态">↻</button>
           </div>
           <div class="host-control-group">
+            <span class="host-tag" role="status" x-show="!hostCaffeinate.active" x-text="hostCaffeinateEnd"></span>
             <select class="host-compact-select" aria-label="防休眠时长" x-model.number="hostCaffeinateDuration"
               x-show="!hostCaffeinate.active" :disabled="hostCaffeinateBusy">
               <option value="60">1 分钟</option>
               <option value="1800">30 分钟</option>
               <option value="3600">1 小时</option>
               <option value="7200">2 小时</option>
-              <option value="0">持续</option>
+              <option value="0">持续至关闭</option>
             </select>
             <label class="host-display-option" x-show="!hostCaffeinate.active">
               <input type="checkbox" x-model="hostKeepDisplay" :disabled="hostCaffeinateBusy">
@@ -48,8 +49,8 @@
             </label>
             <span class="host-tag host-tag-active" role="status" x-show="hostCaffeinate.active"
               x-text="hostCaffeinateLabel + (hostCaffeinate.preventDisplay ? ' · 亮屏' : '')"></span>
-            <button type="button" class="btn-sm" @click="hostToggleCaffeinate()" :disabled="hostCaffeinateBusy"
-              x-text="hostCaffeinate.active ? '关闭防休眠' : '☕ 防休眠'"></button>
+            <button type="button" class="btn-sm" @click="hostToggleCaffeinate($event.detail)" :disabled="hostCaffeinateBusy"
+              x-text="hostCaffeinate.active ? '关闭防休眠' : '☕ 开启防休眠'"></button>
           </div>
         </div>
       </div>

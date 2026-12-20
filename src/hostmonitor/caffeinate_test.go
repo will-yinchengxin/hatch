@@ -1,60 +1,81 @@
+//go:build darwin && cgo
+
 package hostmonitor
 
 import (
+	"fmt"
+	"os"
 	"os/exec"
-	"slices"
+	"strings"
 	"testing"
 	"time"
 )
 
-func TestCaffeinateArguments(t *testing.T) {
-	for _, duration := range []int{-1, 1, 59, 86401} {
-		if _, err := caffeinateArgs(duration, false, 42); err == nil {
-			t.Errorf("accepted duration %d", duration)
+func TestCaffeinateAssertions(t *testing.T) {
+	var m CaffeinateManager
+	t.Cleanup(func() { m.Stop() })
+	var events []bool
+	change := func(s CaffeinateStatus) { events = append(events, s.Active) }
+	check := func(system, display bool) {
+		t.Helper()
+		out, err := exec.Command("/usr/bin/pmset", "-g", "assertions").Output()
+		if err != nil {
+			t.Fatal(err)
+		}
+		var owned string
+		for _, line := range strings.Split(string(out), "\n") {
+			if strings.Contains(line, fmt.Sprintf("pid %d(", os.Getpid())) && strings.Contains(line, "Hatch Keep Awake") {
+				owned += line + "\n"
+			}
+		}
+		if strings.Contains(owned, "PreventUserIdleSystemSleep") != system || strings.Contains(owned, "PreventUserIdleDisplaySleep") != display {
+			t.Fatalf("expected system=%t display=%t, got %q", system, display, owned)
 		}
 	}
-	args, err := caffeinateArgs(60, true, 42)
-	if err != nil || !slices.Equal(args, []string{"-i", "-w", "42", "-d", "-t", "60"}) {
-		t.Fatalf("arguments = %v, %v", args, err)
+	first, err := m.Start(7200, true, change)
+	if err != nil || !first.Active || first.ExpiresAt-first.StartedAt != 7200000 {
+		t.Fatal(first, err)
+	}
+	check(true, true)
+	for _, seconds := range []int{-1, 1, 59, 86401} {
+		if s, err := m.Start(seconds, false, change); err == nil || s != first {
+			t.Fatal(seconds, s, err)
+		}
+	}
+	old := m.run
+	second, err := m.Start(0, false, change)
+	if err != nil || !second.Active || second.ExpiresAt != 0 {
+		t.Fatal(second, err)
+	}
+	m.expire(old)
+	check(true, false)
+	m.Stop()
+	m.Stop()
+	check(false, false)
+	if fmt.Sprint(events) != "[true true false]" {
+		t.Fatal(events)
 	}
 }
 
-func TestCaffeinateReplaceStopAndNaturalExit(t *testing.T) {
-	manager := &CaffeinateManager{}
-	t.Cleanup(func() { manager.Stop() })
-	events := make(chan CaffeinateStatus, 10)
-	onChange := func(status CaffeinateStatus) { events <- status }
-	start := func(cmd *exec.Cmd) CaffeinateStatus {
-		t.Helper()
-		status, err := manager.start(cmd, 60, false, onChange)
-		if err != nil || !status.Active {
-			t.Fatalf("start = %+v, %v", status, err)
+func TestCaffeinateExpiry(t *testing.T) {
+	var m CaffeinateManager
+	defer m.Stop()
+	done := make(chan struct{})
+	_, err := m.Start(60, true, func(s CaffeinateStatus) {
+		if !s.Active {
+			close(done)
 		}
-		return status
+	})
+	if err != nil {
+		t.Fatal(err)
 	}
-	first := exec.Command("/bin/sleep", "10")
-	start(first)
-	second := exec.Command("/bin/sleep", "10")
-	start(second)
-	if first.ProcessState == nil || !manager.Status().Active {
-		t.Fatal("replacement did not reap the first process")
-	}
-	if status := manager.Stop(); status.Active || second.ProcessState == nil {
-		t.Fatal("stop did not reap the second process")
-	}
-	for _, active := range []bool{true, true, false} {
-		if status := <-events; status.Active != active {
-			t.Fatalf("event = %+v, active want %v", status, active)
-		}
-	}
-	start(exec.Command("/usr/bin/true"))
-	<-events
+	m.run.timer.Reset(time.Millisecond)
 	select {
-	case status := <-events:
-		if status.Active || manager.Status().Active {
-			t.Fatal("exited process still active")
+	case <-done:
+		if m.Status().Active {
+			t.Fatal("still active")
 		}
 	case <-time.After(2 * time.Second):
-		t.Fatal("missing exit notification")
+		t.Fatal("missing expiry")
 	}
 }

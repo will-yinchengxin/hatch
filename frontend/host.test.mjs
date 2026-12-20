@@ -189,3 +189,24 @@ test('temperature trend distinguishes readings above 100 °C', () => {
   host.hostHistory = [{ temperature: 101 }, { temperature: 110 }];
   assert.equal(host.hostTrend('temperature'), 'M0.0 4.0 L120.0 2.0');
 });
+
+test('double click does not reverse sleep protection and expiry remains visible', async t => {
+  const host = hostState();
+  const start = t.mock.fn(async (seconds, display) => ({
+    active: true, preventDisplay: display, expiresAt: Date.now() + seconds * 1000,
+  }));
+  const stop = t.mock.fn(async () => ({ active: false }));
+  globalThis.window = { go: { app: { App: { StartHostCaffeinate: start, StopHostCaffeinate: stop } } } };
+  t.after(() => { host.hostApplyCaffeinate({ active: false }); delete globalThis.window; });
+  host.hostCaffeinateDuration = 7200;
+  host.hostKeepDisplay = true;
+  assert.equal(host.hostCaffeinateEnd, '未开启');
+  await host.hostToggleCaffeinate(1);
+  await host.hostToggleCaffeinate(2);
+  assert.deepEqual(start.mock.calls[0].arguments, [7200, true]);
+  assert.equal(stop.mock.callCount(), 0);
+  assert.match(host.hostCaffeinateLabel, /120 分钟 .*到期/);
+  t.mock.method(Date, 'now', () => host.hostCaffeinate.expiresAt);
+  host.hostCaffeinateChanged({ active: false });
+  assert.match(host.hostCaffeinateEnd, /已到期/);
+});

@@ -82,6 +82,7 @@ export function hostState() {
     hostNetworkSummaryBusy: false,
     hostNetworkSummaryError: '',
     hostCaffeinate: { active: false },
+    hostCaffeinateEnd: '未开启',
     hostCaffeinateDuration: 1800,
     hostKeepDisplay: false,
     hostCaffeinateBusy: false,
@@ -226,6 +227,12 @@ export function hostState() {
     hostApplyCaffeinate(status) {
       clearInterval(this.hostCaffeinateTimer);
       this.hostCaffeinateTimer = null;
+      const previous = this.hostCaffeinate;
+      if (previous.active && !status.active) {
+        this.hostCaffeinateEnd = previous.expiresAt && Date.now() >= previous.expiresAt
+          ? '已到期 · ' + new Date(previous.expiresAt).toTimeString().slice(0, 5)
+          : '已关闭';
+      }
       this.hostCaffeinate = status;
       this.hostCaffeinateClock = Date.now();
       if (status.active && status.expiresAt) {
@@ -235,10 +242,12 @@ export function hostState() {
     get hostCaffeinateLabel() {
       if (!this.hostCaffeinate.expiresAt) return '防休眠中 · 持续';
       const minutes = Math.max(0, Math.ceil((this.hostCaffeinate.expiresAt - this.hostCaffeinateClock) / 60000));
-      return minutes ? '防休眠中 · 剩余 ' + minutes + ' 分钟' : '防休眠即将结束';
+      const end = new Date(this.hostCaffeinate.expiresAt).toTimeString().slice(0, 5);
+      return minutes ? '防休眠中 · 剩余 ' + minutes + ' 分钟 · ' + end + ' 到期' : '防休眠即将结束';
     },
-    async hostToggleCaffeinate() {
-      if (this.hostCaffeinateBusy) return;
+    async hostToggleCaffeinate(clickCount = 1) {
+      // A double click targets the same button even after its action reverses.
+      if (clickCount > 1 || this.hostCaffeinateBusy) return;
       this.hostCaffeinateBusy = true;
       const revision = ++this.hostCaffeinateRevision;
       try {
