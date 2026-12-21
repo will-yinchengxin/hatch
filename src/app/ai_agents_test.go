@@ -15,7 +15,7 @@ func TestAntigravityPresetLifecycle(t *testing.T) {
 	a := &App{cfg: config.Default()}
 
 	presets, err := a.GetAntigravityPresets()
-	if err != nil || len(presets) != 4 || presets[0].Model != "Gemini 4 Hydrogen (Low)" {
+	if err != nil || len(presets) != 4 || presets[0].Model != "Gemini Hydrogen (Low)" {
 		t.Fatalf("default presets: %+v, %v", presets, err)
 	}
 	disabled := false
@@ -93,7 +93,7 @@ func TestAntigravitySettingsBindings(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	model := "Gemini 4 Carbon (High)"
+	model := "Gemini Carbon (High)"
 	updated, err := a.UpdateAntigravitySettings(agent.AntigravitySettingsPatch{Model: &model}, saved.Revision)
 	if err != nil || updated.Model != model || !updated.Notifications {
 		t.Fatalf("updated: %+v, %v", updated, err)

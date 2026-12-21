@@ -98,10 +98,10 @@ func migratePresets(presets, legacy, defaults []config.AgentPreset) ([]config.Ag
 // DefaultAntigravityPresets selects only the model and retains safety settings.
 func DefaultAntigravityPresets() []config.AntigravityPreset {
 	return []config.AntigravityPreset{
-		{ID: "agy-p1", Name: "极速轻量", Model: "Gemini 4 Hydrogen (Low)"},
-		{ID: "agy-p2", Name: "均衡编码", Model: "Gemini 4 Hydrogen (Medium)"},
-		{ID: "agy-p3", Name: "复杂分析", Model: "Gemini 4 Carbon (High)"},
-		{ID: "agy-p4", Name: "端到端攻坚", Model: "Gemini 4 Neon (XHigh)"},
+		{ID: "agy-p1", Name: "极速轻量", Model: "Gemini Hydrogen (Low)"},
+		{ID: "agy-p2", Name: "均衡编码", Model: "Gemini Hydrogen (Medium)"},
+		{ID: "agy-p3", Name: "复杂分析", Model: "Gemini Carbon (High)"},
+		{ID: "agy-p4", Name: "端到端攻坚", Model: "Gemini Neon (XHigh)"},
 	}
 }
 
