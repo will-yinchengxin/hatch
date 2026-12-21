@@ -3,6 +3,8 @@ import {
   BrowserOpenURL,
   CancelHostStorageScan,
   DiagnoseHostStatus,
+  DiagnoseHostAmphetamine, GetHostAmphetamineStatus, StartHostAmphetamine, StopHostAmphetamine,
+  SetHostAmphetamineClosedDisplay, SetHostAmphetamineDisplaySleep, OpenHostAmphetamine,
   GetHostAlertSettings,
   GetHostCaffeinateStatus,
   GetHostNetworkSummary,
@@ -89,6 +91,23 @@ export function hostState() {
     hostCaffeinateRevision: 0,
     hostCaffeinateClock: 0,
     hostCaffeinateTimer: null,
+    hostAmphetamineLoaded: false,
+    hostAmphetamine: null,
+    hostAmphetamineBusy: false,
+    hostAmphetamineLoading: false,
+    hostAmphetamineUnknown: false,
+    hostAmphetamineError: '',
+    hostAmphetamineRevision: 0,
+    hostAmphetamineCheckedAt: 0,
+    hostAmphetamineRefreshedAt: 0,
+    hostAmphetamineClock: 0,
+    hostAmphetamineTimer: null,
+    hostAmphetamineExpiresAt: 0,
+    hostAmphetamineDuration: 0,
+    hostAmphetamineAllowDisplaySleep: true,
+    hostAmphetamineDebug: null,
+    hostAmphetamineDebugBusy: false,
+    hostAmphetamineDebugOpen: false,
     hostAlertRanges,
     hostAlertDraft: {
       enabled: false, memoryPressureAlert: false,
@@ -117,6 +136,7 @@ export function hostState() {
       this.hostPageHidden = document.hidden;
       this.hostLoadHardware();
       this.hostLoadCaffeinate();
+      this.hostLoadAmphetamine();
       this.refreshHost(true);
     },
 
@@ -158,18 +178,23 @@ export function hostState() {
     hostStopSampling() {
       clearTimeout(this.hostTimer);
       this.hostTimer = null;
+      this.hostStopAmphetamineClock();
     },
 
     hostSamplingChanged() {
       this.hostPageHidden = document.hidden;
       this.hostStopSampling();
-      if (this.hostCanSample()) this.refreshHost();
+      if (this.hostCanSample()) {
+        this.hostStartAmphetamineClock();
+        this.refreshHost();
+      }
     },
 
     refreshHostPage() {
       this.hostLoadHardware(true);
-      this.refreshHost(true);
       this.hostLoadCaffeinate();
+      this.hostLoadAmphetamine();
+      this.refreshHost(true);
       if (this.hostSubTab === 'overview') {
         this.hostLoadProcesses();
         if (!this.hostAlertsDirty) this.hostLoadAlerts();
@@ -210,6 +235,212 @@ export function hostState() {
     },
     get hostCanOpenVPN() {
       return this.moduleOn('vpn') && !!(this.hostNetworkSummary?.vpnActive || this.vpnStatus?.tunEnabled);
+    },
+
+    get hostAmphetamineLabel() {
+      const s = this.hostAmphetamine;
+      if (this.hostAmphetamineUnknown) return 'Amphetamine · 状态未知';
+      if (!this.hostAmphetamineLoaded || !s) return 'Amphetamine 检测中';
+      if (!s.installed) return '未安装 Amphetamine';
+      if (s.automationAuthorized === false) return 'Amphetamine · 需自动化权限';
+      if (!s.sessionActive) return '合盖不休眠 · 未开启';
+      const seconds = s.sessionRemainingSec;
+      const remaining = this.hostAmphetamineExpiresAt - this.hostAmphetamineClock;
+      if (seconds === -3 || this.hostAmphetamineExpired) return 'Amphetamine · 会话待确认';
+      if (!s.closedDisplayEnabled) return 'Amphetamine 活跃 · 未开合盖';
+      const duration = s.sessionIsTrigger || seconds === -1 ? 'Trigger' : seconds === -2 ? '规则会话'
+        : seconds === 0 ? '持续' : seconds > 0 ? '剩 ' + Math.ceil(remaining / 60000) + ' 分钟' : '状态待确认';
+      return '合盖不休眠中 · ' + duration;
+    },
+    get hostAmphetamineMainLabel() {
+      const s = this.hostAmphetamine;
+      if (this.hostAmphetamineUnknown || this.hostAmphetamineExpired) return '会话待确认';
+      if (!this.hostAmphetamineLoaded || !s) return '检测中';
+      if (!s.installed) return '安装 Amphetamine';
+      if (s.automationAuthorized === false) return '自动化授权';
+      return s.sessionActive && s.closedDisplayEnabled ? '结束会话' : '开启合盖不休眠';
+    },
+    async hostAmphetamineMainAction(clickCount = 1) {
+      if (clickCount > 1 || this.hostAmphetamineMainDisabled) return;
+      const s = this.hostAmphetamine;
+      if (!s.installed) return this.hostOpenAmphetamine('store');
+      if (s.automationAuthorized === false) return this.hostOpenAmphetamine('automation_settings');
+      if (!s.sessionActive) return this.hostStartAmphetamine();
+      return s.closedDisplayEnabled ? this.hostStopAmphetamine() : this.hostToggleAmphetamineClosedDisplay();
+    },
+    hostStopAmphetamineClock() {
+      clearInterval(this.hostAmphetamineTimer);
+      this.hostAmphetamineTimer = null;
+    },
+    get hostAmphetamineExpired() {
+      return this.hostAmphetamineExpiresAt > 0 && this.hostAmphetamineClock >= this.hostAmphetamineExpiresAt;
+    },
+    hostStartAmphetamineClock() {
+      if (!this.hostAmphetamineExpiresAt || this.hostAmphetamineTimer != null || !this.hostCanSample()) return;
+      const tick = () => {
+        this.hostAmphetamineClock = Date.now();
+        if (this.hostAmphetamineClock < this.hostAmphetamineExpiresAt) return;
+        this.hostStopAmphetamineClock();
+        if (!this.hostAmphetamineBusy && this.hostCanSample()) this.hostLoadAmphetamine();
+      };
+      tick();
+      if (this.hostAmphetamineClock < this.hostAmphetamineExpiresAt) {
+        this.hostAmphetamineTimer = setInterval(tick, 30000);
+      }
+    },
+    hostAmphetamineChanged(status) {
+      this.hostApplyAmphetamine(status);
+    },
+    hostMarkAmphetamineUnknown(error) {
+      this.hostStopAmphetamineClock();
+      this.hostAmphetamineExpiresAt = 0;
+      this.hostAmphetamineUnknown = true;
+      this.hostAmphetamineError = String(error);
+    },
+    hostApplyAmphetamine(status, { fromProbe = false, revision = this.hostAmphetamineRevision, checks } = {}) {
+      if (!status) return;
+      const checkedAt = this.hostAmphetamineCheckedAt;
+      if (status.checkedAt > 0 && status.checkedAt < checkedAt) return;
+      // Concurrent reads are ordered by their snapshot time. Undated replies need an unchanged revision.
+      if (revision !== this.hostAmphetamineRevision && !(status.checkedAt > checkedAt)) return;
+      // Even an inconclusive diagnostic must not be replaced by an older read.
+      if (status.checkedAt > 0) this.hostAmphetamineCheckedAt = status.checkedAt;
+      const processError = checks?.find(check => check.id === 'process' && check.level === 'warn');
+      const unavailable = status.installed === false || status.running === false || status.automationAuthorized === false;
+      if (processError || (!unavailable && (status.automationError || typeof status.sessionActive !== 'boolean'))) {
+        this.hostMarkAmphetamineUnknown(processError?.detail || status.automationError || '无法确认 Amphetamine 会话状态');
+        return;
+      }
+      this.hostStopAmphetamineClock();
+      this.hostAmphetamineRevision++;
+      this.hostAmphetamineUnknown = false;
+      this.hostAmphetamineError = '';
+      this.hostAmphetamine = status.sessionRemainingSec === -3 && status.sessionActive
+        ? { ...status, sessionActive: false } : status;
+      this.hostAmphetamineLoaded = true;
+      const now = Date.now();
+      this.hostAmphetamineRefreshedAt = now;
+      this.hostAmphetamineClock = now;
+      this.hostAmphetamineExpiresAt = status.sessionActive && status.sessionRemainingSec > 0
+        ? (status.checkedAt > 0 ? status.checkedAt : now) + status.sessionRemainingSec * 1000 : 0;
+      // A probe can itself return an expired snapshot. Never re-probe it recursively.
+      if (!this.hostAmphetamineExpired || (!fromProbe && !this.hostAmphetamineBusy)) this.hostStartAmphetamineClock();
+    },
+    async hostLoadAmphetamine() {
+      if (this.hostAmphetamineBusy || this.hostAmphetamineLoading) return;
+      const revision = this.hostAmphetamineRevision;
+      this.hostAmphetamineLoading = true;
+      this.hostAmphetamineRefreshedAt = Date.now();
+      try {
+        const status = await GetHostAmphetamineStatus();
+        if (!this.hostAmphetamineBusy) this.hostApplyAmphetamine(status, { fromProbe: true, revision });
+      } catch (error) {
+        if (revision === this.hostAmphetamineRevision) {
+          this.hostMarkAmphetamineUnknown(error);
+          this.showError('读取 Amphetamine 状态失败：' + error);
+        }
+      } finally {
+        this.hostAmphetamineLoading = false;
+      }
+    },
+    get hostAmphetamineLocked() {
+      return this.hostAmphetamineBusy || this.hostAmphetamineLoading || this.hostAmphetamineUnknown || this.hostAmphetamineExpired;
+    },
+    get hostAmphetamineMainDisabled() {
+      return !this.hostAmphetamineLoaded || this.hostAmphetamineLocked;
+    },
+    get hostAmphetamineControlDisabled() {
+      return this.hostAmphetamineLocked || this.hostAmphetamine?.automationAuthorized === false;
+    },
+    get hostAmphetamineToggleTitle() {
+      const s = this.hostAmphetamine;
+      if (this.hostAmphetamineLoading) return '正在刷新 Amphetamine 状态';
+      if (this.hostAmphetamineUnknown || this.hostAmphetamineExpired) return '请先重新检测会话状态';
+      if (s?.automationAuthorized === false) return '请先允许 Hatch 自动化控制 Amphetamine';
+      if (!s?.running) return '请先启动 Amphetamine';
+      if (!s.sessionActive) return '请先开启会话，避免修改 Amphetamine 默认偏好';
+      return '';
+    },
+    async hostAmphetamineControl(clicks, operation, message, warning) {
+      if (clicks > 1 || this.hostAmphetamineControlDisabled) return;
+      this.hostAmphetamineBusy = true;
+      const beforeCheckedAt = this.hostAmphetamineCheckedAt;
+      const revision = ++this.hostAmphetamineRevision;
+      let recheck = false;
+      try {
+        const status = await operation();
+        this.hostApplyAmphetamine(status, { revision });
+        recheck = this.hostAmphetamineExpired || this.hostAmphetamineUnknown || revision === this.hostAmphetamineRevision;
+        const problem = recheck ? 'Amphetamine 会话状态待确认，正在重新检测' : warning(this.hostAmphetamine);
+        if (problem) this.showError(problem);
+        else this.showSuccess(message);
+      } catch (error) {
+        // While busy, only a change event can have applied a snapshot.
+        const current = this.hostAmphetamine;
+        const confirmed = revision !== this.hostAmphetamineRevision && !this.hostAmphetamineUnknown &&
+          (current.installed === false || current.running === false || current.automationAuthorized === false ||
+           current.checkedAt > beforeCheckedAt);
+        recheck = !confirmed || this.hostAmphetamineExpired;
+        this.showError('Amphetamine 操作失败：' + error);
+      } finally {
+        this.hostAmphetamineBusy = false;
+      }
+      if (recheck) await this.hostLoadAmphetamine();
+    },
+    hostStartAmphetamine(clicks = 1) {
+      return this.hostAmphetamineControl(clicks, () => StartHostAmphetamine({
+        durationMinutes: Number(this.hostAmphetamineDuration),
+        allowDisplaySleep: this.hostAmphetamineAllowDisplaySleep,
+        closedDisplayMode: true,
+      }), '已开启合盖不休眠', s => !s.sessionActive || !s.closedDisplayEnabled ? '合盖不休眠未生效，请自检会话状态' : '');
+    },
+    hostStopAmphetamine(clicks = 1) {
+      return this.hostAmphetamineControl(clicks, StopHostAmphetamine, '已结束 Amphetamine 会话', s => {
+        if (!s.sessionActive) return '';
+        return s.sessionIsTrigger || s.sessionRemainingSec === -1
+          ? 'Trigger 可能已重启会话，请检查 Amphetamine 触发规则' : 'Amphetamine 会话仍在运行';
+      });
+    },
+    hostToggleAmphetamineClosedDisplay(clicks = 1) {
+      if (this.hostAmphetamineToggleTitle) return;
+      const enabled = !this.hostAmphetamine.closedDisplayEnabled;
+      return this.hostAmphetamineControl(clicks, () => SetHostAmphetamineClosedDisplay(enabled),
+        enabled ? '已开启合盖不休眠' : '已关闭合盖不休眠',
+        s => !s.sessionActive || s.closedDisplayEnabled !== enabled ? '合盖模式切换未生效，请检查会话状态' : '');
+    },
+    hostToggleAmphetamineDisplaySleep(clicks = 1) {
+      if (this.hostAmphetamineToggleTitle) return;
+      const allowed = !this.hostAmphetamine.displaySleepAllowed;
+      return this.hostAmphetamineControl(clicks, () => SetHostAmphetamineDisplaySleep(allowed), '已更新屏幕休眠设置',
+        s => !s.sessionActive || s.displaySleepAllowed !== allowed ? '屏幕休眠设置未生效，请检查会话状态' : '');
+    },
+    async hostOpenAmphetamine(action) {
+      try { await OpenHostAmphetamine(action); }
+      catch (error) { this.showError('打开 Amphetamine 快捷操作失败：' + error); }
+    },
+    async hostDiagnoseAmphetamine() {
+      if (this.hostAmphetamineDebugBusy) return;
+      this.hostAmphetamineDebugBusy = true;
+      this.hostAmphetamineDebugOpen = true;
+      const revision = this.hostAmphetamineRevision;
+      try {
+        const report = await DiagnoseHostAmphetamine();
+        this.hostAmphetamineDebug = report;
+        if (report?.status && !this.hostAmphetamineBusy) {
+          this.hostApplyAmphetamine(report.status, { revision, checks: report.checks });
+        }
+      }
+      catch (error) { this.showError('Amphetamine 自检失败：' + error); }
+      finally { this.hostAmphetamineDebugBusy = false; }
+    },
+    async hostQuickDiagnoseAmphetamine() {
+      if (!(await this.hostGo('overview'))) return;
+      const task = this.hostDiagnoseAmphetamine();
+      if (typeof document !== 'undefined') {
+        const scroll = () => document.getElementById?.('host-amphetamine-card')?.scrollIntoView?.({ behavior: 'smooth', block: 'start' });
+        if (typeof this.$nextTick === 'function') this.$nextTick(scroll); else scroll();
+      }
+      await task;
     },
 
     async hostLoadCaffeinate() {
@@ -324,7 +555,10 @@ export function hostState() {
 
     async refreshHost(force = false) {
       if (this.hostLoading || (!force && !this.hostCanSample())) return;
-      this.hostStopSampling();
+      clearTimeout(this.hostTimer);
+      this.hostTimer = null;
+      if (this.hostCanSample() && !this.hostAmphetamineBusy && !this.hostAmphetamineLoading &&
+          Date.now() - this.hostAmphetamineRefreshedAt >= 60000) this.hostLoadAmphetamine();
       this.hostLoading = true;
       try {
         const snapshot = await GetHostSnapshot();

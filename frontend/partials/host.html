@@ -52,6 +52,14 @@
             <button type="button" class="btn-sm" @click="hostToggleCaffeinate($event.detail)" :disabled="hostCaffeinateBusy"
               x-text="hostCaffeinate.active ? '关闭防休眠' : '☕ 开启防休眠'"></button>
           </div>
+          <div class="host-control-group host-amp-quick">
+            <span class="host-tag" role="status" :title="hostAmphetamineError"
+              :class="{ 'host-tag-active': !hostAmphetamineUnknown && !hostAmphetamineExpired && hostAmphetamine?.sessionActive && hostAmphetamine?.closedDisplayEnabled && hostAmphetamine?.automationAuthorized !== false,
+                'host-amp-warning-tag': hostAmphetamineUnknown || hostAmphetamine?.automationAuthorized === false }" x-text="hostAmphetamineLabel"></span>
+            <button type="button" class="btn-sm" @click="hostAmphetamineMainAction($event.detail)" :disabled="hostAmphetamineMainDisabled" x-text="hostAmphetamineMainLabel"></button>
+            <button type="button" class="btn-sm" @click="hostAmphetamineUnknown || !hostAmphetamine?.installed ? hostLoadAmphetamine() : hostQuickDiagnoseAmphetamine()"
+              :disabled="hostAmphetamineLoading || hostAmphetamineDebugBusy" x-text="hostAmphetamineUnknown || !hostAmphetamine?.installed ? '重检' : '调试'"></button>
+          </div>
         </div>
       </div>
       <div class="host-stat-grid" x-show="hostSubTab === 'overview'">

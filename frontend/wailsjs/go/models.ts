@@ -1353,6 +1353,125 @@ export namespace hooks {
 
 export namespace hostmonitor {
 	
+	export class AmphetamineCheckItem {
+	    id: string;
+	    label: string;
+	    level: string;
+	    detail: string;
+	    hint?: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new AmphetamineCheckItem(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.id = source["id"];
+	        this.label = source["label"];
+	        this.level = source["level"];
+	        this.detail = source["detail"];
+	        this.hint = source["hint"];
+	    }
+	}
+	export class AmphetamineStatus {
+	    installed: boolean;
+	    appPath?: string;
+	    version?: string;
+	    bundleId: string;
+	    running: boolean;
+	    automationAuthorized?: boolean;
+	    automationError?: string;
+	    sessionActive: boolean;
+	    sessionRemainingSec: number;
+	    sessionIsTrigger: boolean;
+	    closedDisplayEnabled: boolean;
+	    displaySleepAllowed: boolean;
+	    systemSleepDisabled?: boolean;
+	    activeAssertions?: string[];
+	    powerProtectInstalled: boolean;
+	    masAvailable: boolean;
+	    warnings?: string[];
+	    checkedAt: number;
+	
+	    static createFrom(source: any = {}) {
+	        return new AmphetamineStatus(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.installed = source["installed"];
+	        this.appPath = source["appPath"];
+	        this.version = source["version"];
+	        this.bundleId = source["bundleId"];
+	        this.running = source["running"];
+	        this.automationAuthorized = source["automationAuthorized"];
+	        this.automationError = source["automationError"];
+	        this.sessionActive = source["sessionActive"];
+	        this.sessionRemainingSec = source["sessionRemainingSec"];
+	        this.sessionIsTrigger = source["sessionIsTrigger"];
+	        this.closedDisplayEnabled = source["closedDisplayEnabled"];
+	        this.displaySleepAllowed = source["displaySleepAllowed"];
+	        this.systemSleepDisabled = source["systemSleepDisabled"];
+	        this.activeAssertions = source["activeAssertions"];
+	        this.powerProtectInstalled = source["powerProtectInstalled"];
+	        this.masAvailable = source["masAvailable"];
+	        this.warnings = source["warnings"];
+	        this.checkedAt = source["checkedAt"];
+	    }
+	}
+	export class AmphetamineDebugReport {
+	    status: AmphetamineStatus;
+	    checks: AmphetamineCheckItem[];
+	    rawAssertions?: string;
+	    checkedAt: number;
+	
+	    static createFrom(source: any = {}) {
+	        return new AmphetamineDebugReport(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.status = this.convertValues(source["status"], AmphetamineStatus);
+	        this.checks = this.convertValues(source["checks"], AmphetamineCheckItem);
+	        this.rawAssertions = source["rawAssertions"];
+	        this.checkedAt = source["checkedAt"];
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+	export class AmphetamineStartOptions {
+	    durationMinutes: number;
+	    allowDisplaySleep: boolean;
+	    closedDisplayMode: boolean;
+	
+	    static createFrom(source: any = {}) {
+	        return new AmphetamineStartOptions(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.durationMinutes = source["durationMinutes"];
+	        this.allowDisplaySleep = source["allowDisplaySleep"];
+	        this.closedDisplayMode = source["closedDisplayMode"];
+	    }
+	}
+	
 	export class CaffeinateStatus {
 	    active: boolean;
 	    preventDisplay: boolean;

@@ -138,6 +138,10 @@ export function DeleteVocabEntry(arg1) {
   return window['go']['app']['App']['DeleteVocabEntry'](arg1);
 }
 
+export function DiagnoseHostAmphetamine() {
+  return window['go']['app']['App']['DiagnoseHostAmphetamine']();
+}
+
 export function DiagnoseHostStatus(arg1) {
   return window['go']['app']['App']['DiagnoseHostStatus'](arg1);
 }
@@ -264,6 +268,10 @@ export function GetHooksStats() {
 
 export function GetHostAlertSettings() {
   return window['go']['app']['App']['GetHostAlertSettings']();
+}
+
+export function GetHostAmphetamineStatus() {
+  return window['go']['app']['App']['GetHostAmphetamineStatus']();
 }
 
 export function GetHostCaffeinateStatus() {
@@ -496,6 +504,10 @@ export function MarkMemoDone(arg1, arg2) {
 
 export function OpenFile(arg1) {
   return window['go']['app']['App']['OpenFile'](arg1);
+}
+
+export function OpenHostAmphetamine(arg1) {
+  return window['go']['app']['App']['OpenHostAmphetamine'](arg1);
 }
 
 export function OpenMemoAttachment(arg1) {
@@ -762,6 +774,14 @@ export function SetHookEnabled(arg1, arg2, arg3) {
   return window['go']['app']['App']['SetHookEnabled'](arg1, arg2, arg3);
 }
 
+export function SetHostAmphetamineClosedDisplay(arg1) {
+  return window['go']['app']['App']['SetHostAmphetamineClosedDisplay'](arg1);
+}
+
+export function SetHostAmphetamineDisplaySleep(arg1) {
+  return window['go']['app']['App']['SetHostAmphetamineDisplaySleep'](arg1);
+}
+
 export function SetMCPDisabledTools(arg1, arg2, arg3) {
   return window['go']['app']['App']['SetMCPDisabledTools'](arg1, arg2, arg3);
 }
@@ -786,8 +806,16 @@ export function SpeakVocabWord(arg1) {
   return window['go']['app']['App']['SpeakVocabWord'](arg1);
 }
 
+export function StartHostAmphetamine(arg1) {
+  return window['go']['app']['App']['StartHostAmphetamine'](arg1);
+}
+
 export function StartHostCaffeinate(arg1, arg2) {
   return window['go']['app']['App']['StartHostCaffeinate'](arg1, arg2);
+}
+
+export function StopHostAmphetamine() {
+  return window['go']['app']['App']['StopHostAmphetamine']();
 }
 
 export function StopHostCaffeinate() {

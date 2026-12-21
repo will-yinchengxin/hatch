@@ -86,6 +86,8 @@ export function DeleteVPNBackup(arg1:string):Promise<void>;
 
 export function DeleteVocabEntry(arg1:string):Promise<void>;
 
+export function DiagnoseHostAmphetamine():Promise<hostmonitor.AmphetamineDebugReport>;
+
 export function DiagnoseHostStatus(arg1:string):Promise<hostmonitor.HostDiagnosis>;
 
 export function DiscardLegacyMCP(arg1:string):Promise<void>;
@@ -149,6 +151,8 @@ export function GetHookTemplates():Promise<Array<config.HookDef>>;
 export function GetHooksStats():Promise<hooks.Stats>;
 
 export function GetHostAlertSettings():Promise<config.HostAlertSettings>;
+
+export function GetHostAmphetamineStatus():Promise<hostmonitor.AmphetamineStatus>;
 
 export function GetHostCaffeinateStatus():Promise<hostmonitor.CaffeinateStatus>;
 
@@ -265,6 +269,8 @@ export function LookupVocabWord(arg1:string):Promise<memo.LookupResult>;
 export function MarkMemoDone(arg1:string,arg2:boolean):Promise<memo.Item>;
 
 export function OpenFile(arg1:string):Promise<void>;
+
+export function OpenHostAmphetamine(arg1:string):Promise<void>;
 
 export function OpenMemoAttachment(arg1:memo.Attachment):Promise<void>;
 
@@ -398,6 +404,10 @@ export function SetCodexModelConfig(arg1:string,arg2:string,arg3:boolean):Promis
 
 export function SetHookEnabled(arg1:string,arg2:string,arg3:boolean):Promise<void>;
 
+export function SetHostAmphetamineClosedDisplay(arg1:boolean):Promise<hostmonitor.AmphetamineStatus>;
+
+export function SetHostAmphetamineDisplaySleep(arg1:boolean):Promise<hostmonitor.AmphetamineStatus>;
+
 export function SetMCPDisabledTools(arg1:string,arg2:string,arg3:Array<string>):Promise<void>;
 
 export function SetMCPEnabled(arg1:string,arg2:string,arg3:boolean):Promise<void>;
@@ -410,7 +420,11 @@ export function SetVPNMode(arg1:string):Promise<void>;
 
 export function SpeakVocabWord(arg1:string):Promise<void>;
 
+export function StartHostAmphetamine(arg1:hostmonitor.AmphetamineStartOptions):Promise<hostmonitor.AmphetamineStatus>;
+
 export function StartHostCaffeinate(arg1:number,arg2:boolean):Promise<hostmonitor.CaffeinateStatus>;
+
+export function StopHostAmphetamine():Promise<hostmonitor.AmphetamineStatus>;
 
 export function StopHostCaffeinate():Promise<hostmonitor.CaffeinateStatus>;
 

@@ -56,6 +56,56 @@
             </div>
           </details>
 
+          <section id="host-amphetamine-card" class="settings-section host-panel host-amp-card">
+            <div class="section-header-row host-amp-header">
+              <h3>Amphetamine · 合盖不休眠</h3>
+              <span class="host-tag" :class="{ 'host-amp-warning-tag': hostAmphetamineUnknown }"
+                x-text="hostAmphetamineUnknown ? hostAmphetamineLabel : !hostAmphetamineLoaded ? '检测中' : !hostAmphetamine?.installed ? '未安装' : [hostAmphetamine.version ? 'v' + hostAmphetamine.version : '版本未知', hostAmphetamine.running ? '运行中' : '未启动'].join(' · ')"></span>
+              <button type="button" class="btn-sm" @click="hostLoadAmphetamine()" :disabled="hostAmphetamineLoading || hostAmphetamineBusy">刷新状态</button>
+            </div>
+            <template x-if="!hostAmphetamineUnknown && hostAmphetamineLoaded && hostAmphetamine && !hostAmphetamine.installed">
+              <div class="host-amp-section">
+                <p class="host-muted">Hatch 内置防休眠仅防空闲休眠；合盖不休眠需要免费的 Amphetamine 应用。</p>
+                <div class="host-row-actions"><button type="button" class="btn-sm active" @click="hostOpenAmphetamine('store')">前往 App Store 安装</button><button type="button" class="btn-sm" @click="hostLoadAmphetamine()">重新检测安装</button></div>
+                <p class="host-muted" x-show="hostAmphetamine.masAvailable">也可运行 <code>mas install 937984704</code></p>
+              </div>
+            </template>
+            <template x-if="hostAmphetamineUnknown || hostAmphetamine?.installed">
+              <div class="host-amp-section">
+                <p class="host-warning" role="status" x-show="hostAmphetamineUnknown" x-text="hostAmphetamineError"></p>
+                <div class="host-warning host-amp-permission" x-show="!hostAmphetamineUnknown && hostAmphetamine?.automationAuthorized === false">
+                  <span x-text="hostAmphetamine?.automationError || '需要允许 Hatch 控制 Amphetamine。'"></span>
+                  <div class="host-row-actions"><button type="button" class="btn-sm" @click="hostOpenAmphetamine('automation_settings')">打开自动化权限设置</button><button type="button" class="btn-sm" @click="hostLoadAmphetamine()">重新检测</button></div>
+                </div>
+                <div class="host-row-actions host-amp-controls">
+                  <label>时长 <select class="host-compact-select" x-model.number="hostAmphetamineDuration" :disabled="hostAmphetamineControlDisabled"><option value="0">持续至关闭</option><option value="30">30 分钟</option><option value="60">1 小时</option><option value="120">2 小时</option></select></label>
+                  <label class="host-display-option"><input type="checkbox" x-model="hostAmphetamineAllowDisplaySleep" :disabled="hostAmphetamineControlDisabled">允许屏幕休眠</label>
+                  <button type="button" class="btn-sm active" :disabled="hostAmphetamineControlDisabled"
+                    @click="hostAmphetamine?.sessionActive ? hostStopAmphetamine($event.detail) : hostStartAmphetamine($event.detail)"
+                    x-text="hostAmphetamineUnknown || hostAmphetamineExpired ? '会话待确认' : hostAmphetamine?.sessionActive ? '结束会话' : '开启合盖不休眠'"></button>
+                  <button type="button" class="btn-sm" :disabled="hostAmphetamineControlDisabled || !!hostAmphetamineToggleTitle"
+                    :title="hostAmphetamineToggleTitle" @click="hostToggleAmphetamineClosedDisplay($event.detail)"
+                    x-text="'合盖不休眠：' + (hostAmphetamineUnknown ? '未知' : hostAmphetamine?.closedDisplayEnabled ? '开' : '关')"></button>
+                  <button type="button" class="btn-sm" :disabled="hostAmphetamineControlDisabled || !!hostAmphetamineToggleTitle"
+                    :title="hostAmphetamineToggleTitle" @click="hostToggleAmphetamineDisplaySleep($event.detail)"
+                    x-text="'允许熄屏：' + (hostAmphetamineUnknown ? '未知' : hostAmphetamine?.displaySleepAllowed ? '开' : '关')"></button>
+                </div>
+                <template x-if="!hostAmphetamineUnknown && hostAmphetamine">
+                  <div class="host-amp-summary">
+                    <span x-text="hostAmphetamineExpired ? '会话待确认' : hostAmphetamine.sessionActive ? '会话活跃' : '会话未开启'"></span>
+                    <span x-text="'合盖模式：' + (hostAmphetamine.closedDisplayEnabled ? '开' : '关')"></span>
+                    <span x-text="'屏幕休眠：' + (hostAmphetamine.displaySleepAllowed ? '允许' : '不允许')"></span>
+                    <span x-text="'SleepDisabled：' + (hostAmphetamine.systemSleepDisabled == null ? '未知' : hostAmphetamine.systemSleepDisabled ? '1 · 已禁休眠' : '0 · 正常')"></span>
+                    <span x-text="'Power Protect：' + (hostAmphetamine.powerProtectInstalled ? '已检测' : '未安装')"></span>
+                  </div>
+                </template>
+                <ul class="host-warning host-amp-warnings" x-show="!hostAmphetamineUnknown && hostAmphetamine?.warnings?.length"><template x-for="(warning, i) in hostAmphetamine?.warnings || []" :key="i"><li x-text="warning"></li></template></ul>
+                <div class="host-row-actions host-amp-actions"><button type="button" class="btn-sm" @click="hostDiagnoseAmphetamine()" :disabled="hostAmphetamineDebugBusy" x-text="hostAmphetamineDebugBusy ? '正在自检…' : '一键自检调试'"></button><button type="button" class="btn-sm" @click="hostOpenAmphetamine('app')">打开 Amphetamine</button><button type="button" class="btn-sm" @click="hostOpenAmphetamine('automation_settings')">自动化权限设置</button><button type="button" class="btn-sm" @click="hostOpenAmphetamine('power_protect_docs')">Power Protect 说明</button></div>
+                <template x-if="hostAmphetamineDebug"><div class="host-amp-debug"><div class="section-header-row"><strong>自检结果</strong><button type="button" class="btn-sm" @click="hostAmphetamineDebugOpen = !hostAmphetamineDebugOpen" x-text="hostAmphetamineDebugOpen ? '收起' : '展开'"></button></div><div x-show="hostAmphetamineDebugOpen"><template x-for="check in hostAmphetamineDebug.checks || []" :key="check.id"><div class="host-amp-check"><span class="host-tag" :class="{ 'host-amp-warning-tag': check.level === 'warn' || check.level === 'error', 'host-tag-active': check.level === 'ok' }" x-text="check.level"></span><strong x-text="check.label"></strong><p x-text="check.detail"></p><small x-show="check.hint" x-text="check.hint"></small></div></template><details x-show="hostAmphetamineDebug.rawAssertions"><summary>原始 pmset -g assertions</summary><pre x-text="hostAmphetamineDebug.rawAssertions"></pre></details></div></div></template>
+              </div>
+            </template>
+          </section>
+
           <section class="settings-section host-panel">
             <h3>系统负载</h3>
             <div class="host-details">

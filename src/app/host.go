@@ -128,6 +128,41 @@ func (a *App) StopHostCaffeinate() hostmonitor.CaffeinateStatus {
 	return a.hostCaffeinate.Stop()
 }
 
+func (a *App) GetHostAmphetamineStatus() (hostmonitor.AmphetamineStatus, error) {
+	return hostmonitor.InspectAmphetamine()
+}
+
+func (a *App) StartHostAmphetamine(opts hostmonitor.AmphetamineStartOptions) (hostmonitor.AmphetamineStatus, error) {
+	return a.emitAmphetamineChange(hostmonitor.StartAmphetamine(opts))
+}
+
+func (a *App) StopHostAmphetamine() (hostmonitor.AmphetamineStatus, error) {
+	return a.emitAmphetamineChange(hostmonitor.StopAmphetamine())
+}
+
+func (a *App) SetHostAmphetamineClosedDisplay(enabled bool) (hostmonitor.AmphetamineStatus, error) {
+	return a.emitAmphetamineChange(hostmonitor.SetAmphetamineClosedDisplay(enabled))
+}
+
+func (a *App) SetHostAmphetamineDisplaySleep(allowed bool) (hostmonitor.AmphetamineStatus, error) {
+	return a.emitAmphetamineChange(hostmonitor.SetAmphetamineDisplaySleep(allowed))
+}
+
+func (a *App) DiagnoseHostAmphetamine() (hostmonitor.AmphetamineDebugReport, error) {
+	return hostmonitor.DiagnoseAmphetamine()
+}
+
+func (a *App) OpenHostAmphetamine(action string) error {
+	return hostmonitor.OpenAmphetamineAction(action)
+}
+
+func (a *App) emitAmphetamineChange(status hostmonitor.AmphetamineStatus, err error) (hostmonitor.AmphetamineStatus, error) {
+	if status.CheckedAt > 0 {
+		a.emit("host:amphetamine:changed", status)
+	}
+	return status, err
+}
+
 func (a *App) GetHostAlertSettings() config.HostAlertSettings {
 	a.mu.RLock()
 	defer a.mu.RUnlock()
