@@ -138,12 +138,12 @@ export function DeleteVocabEntry(arg1) {
   return window['go']['app']['App']['DeleteVocabEntry'](arg1);
 }
 
-export function DiagnoseHostAmphetamine() {
-  return window['go']['app']['App']['DiagnoseHostAmphetamine']();
-}
-
 export function DiagnoseHostStatus(arg1) {
   return window['go']['app']['App']['DiagnoseHostStatus'](arg1);
+}
+
+export function DiagnoseHostWake() {
+  return window['go']['app']['App']['DiagnoseHostWake']();
 }
 
 export function DiscardLegacyMCP(arg1) {
@@ -268,10 +268,6 @@ export function GetHooksStats() {
 
 export function GetHostAlertSettings() {
   return window['go']['app']['App']['GetHostAlertSettings']();
-}
-
-export function GetHostAmphetamineStatus() {
-  return window['go']['app']['App']['GetHostAmphetamineStatus']();
 }
 
 export function GetHostCaffeinateStatus() {
@@ -446,6 +442,10 @@ export function InstallAssistantCLI(arg1) {
   return window['go']['app']['App']['InstallAssistantCLI'](arg1);
 }
 
+export function InstallHostLidSleepHelper() {
+  return window['go']['app']['App']['InstallHostLidSleepHelper']();
+}
+
 export function KillHostProcess(arg1, arg2) {
   return window['go']['app']['App']['KillHostProcess'](arg1, arg2);
 }
@@ -504,10 +504,6 @@ export function MarkMemoDone(arg1, arg2) {
 
 export function OpenFile(arg1) {
   return window['go']['app']['App']['OpenFile'](arg1);
-}
-
-export function OpenHostAmphetamine(arg1) {
-  return window['go']['app']['App']['OpenHostAmphetamine'](arg1);
 }
 
 export function OpenMemoAttachment(arg1) {
@@ -596,6 +592,10 @@ export function RemoveSchedule(arg1) {
 
 export function ResolveSkillImportConflict(arg1, arg2, arg3) {
   return window['go']['app']['App']['ResolveSkillImportConflict'](arg1, arg2, arg3);
+}
+
+export function RestoreHostSystemSleep() {
+  return window['go']['app']['App']['RestoreHostSystemSleep']();
 }
 
 export function RevealFile(arg1) {
@@ -774,12 +774,12 @@ export function SetHookEnabled(arg1, arg2, arg3) {
   return window['go']['app']['App']['SetHookEnabled'](arg1, arg2, arg3);
 }
 
-export function SetHostAmphetamineClosedDisplay(arg1) {
-  return window['go']['app']['App']['SetHostAmphetamineClosedDisplay'](arg1);
+export function SetHostWakeDisplay(arg1) {
+  return window['go']['app']['App']['SetHostWakeDisplay'](arg1);
 }
 
-export function SetHostAmphetamineDisplaySleep(arg1) {
-  return window['go']['app']['App']['SetHostAmphetamineDisplaySleep'](arg1);
+export function SetHostWakeLidSleep(arg1) {
+  return window['go']['app']['App']['SetHostWakeLidSleep'](arg1);
 }
 
 export function SetMCPDisabledTools(arg1, arg2, arg3) {
@@ -806,16 +806,8 @@ export function SpeakVocabWord(arg1) {
   return window['go']['app']['App']['SpeakVocabWord'](arg1);
 }
 
-export function StartHostAmphetamine(arg1) {
-  return window['go']['app']['App']['StartHostAmphetamine'](arg1);
-}
-
-export function StartHostCaffeinate(arg1, arg2) {
-  return window['go']['app']['App']['StartHostCaffeinate'](arg1, arg2);
-}
-
-export function StopHostAmphetamine() {
-  return window['go']['app']['App']['StopHostAmphetamine']();
+export function StartHostWake(arg1) {
+  return window['go']['app']['App']['StartHostWake'](arg1);
 }
 
 export function StopHostCaffeinate() {
@@ -892,6 +884,10 @@ export function TestVPNRule(arg1, arg2) {
 
 export function TrashScriptFile(arg1) {
   return window['go']['app']['App']['TrashScriptFile'](arg1);
+}
+
+export function UninstallHostLidSleepHelper() {
+  return window['go']['app']['App']['UninstallHostLidSleepHelper']();
 }
 
 export function UpdateAntigravityCLI() {

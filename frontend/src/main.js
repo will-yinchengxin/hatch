@@ -216,12 +216,11 @@ window.hatchApp = function () {
 
     // ── Events ─────────────────────────────────────────────────────────
     setupEvents() {
-      EventsOff('executor:log', 'executor:done', 'executor:status', 'ai:trace', 'memo:reminder', 'host:storage:progress', 'host:caffeinate:changed', 'host:amphetamine:changed', 'host:alert');
+      EventsOff('executor:log', 'executor:done', 'executor:status', 'ai:trace', 'memo:reminder', 'host:storage:progress', 'host:caffeinate:changed', 'host:alert');
       EventsOn('host:storage:progress', progress => {
         if (this.hostStorageBusy) this.hostStorageProgress = progress;
       });
-      EventsOn('host:caffeinate:changed', status => this.hostCaffeinateChanged(status));
-      EventsOn('host:amphetamine:changed', status => this.hostAmphetamineChanged(status));
+      EventsOn('host:caffeinate:changed', status => this.hostApplyCaffeinate(status));
       EventsOn('host:alert', alert => {
         if (this.moduleOn('host')) this.showError(alert.message);
       });

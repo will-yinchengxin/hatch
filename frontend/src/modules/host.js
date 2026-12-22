@@ -3,8 +3,7 @@ import {
   BrowserOpenURL,
   CancelHostStorageScan,
   DiagnoseHostStatus,
-  DiagnoseHostAmphetamine, GetHostAmphetamineStatus, StartHostAmphetamine, StopHostAmphetamine,
-  SetHostAmphetamineClosedDisplay, SetHostAmphetamineDisplaySleep, OpenHostAmphetamine,
+  DiagnoseHostWake,
   GetHostAlertSettings,
   GetHostCaffeinateStatus,
   GetHostNetworkSummary,
@@ -12,17 +11,26 @@ import {
   GetHostPortsByProtocol,
   GetHostProcesses,
   GetHostSnapshot,
+  InstallHostLidSleepHelper,
   KillHostProcess,
   RevealHostPath,
   PreviewHostStorageCleanup,
+  RestoreHostSystemSleep,
   RunHostDiskBenchmark,
   RunHostNetworkBenchmark,
   ScanHostStorage,
   SaveHostAlertSettings,
-  StartHostCaffeinate,
+  SetHostWakeDisplay,
+  SetHostWakeLidSleep,
+  StartHostWake,
   StopHostCaffeinate,
   TestHostAlertNotification,
+  UninstallHostLidSleepHelper,
 } from '../api.js';
+
+function systemSleepConfirmed(status) {
+  return status?.systemSleepDisabled === false && !status.residualSleepDisabled;
+}
 
 const hostAlertRanges = [
   { key: 'cpuTempThresholdC', label: 'CPU 高温阈值（°C）', min: 60, max: 110, value: 90 },
@@ -84,30 +92,27 @@ export function hostState() {
     hostNetworkSummaryBusy: false,
     hostNetworkSummaryError: '',
     hostCaffeinate: { active: false },
-    hostCaffeinateEnd: '未开启',
-    hostCaffeinateDuration: 1800,
+    hostWakeEndReason: '',
+    hostWakeEndedAt: 0,
+    hostCaffeinateDuration: 0,
     hostKeepDisplay: false,
+    hostPreventLidSleep: true,
+    hostLowBatteryGuard: true,
+    hostLowBatteryPercent: 15,
     hostCaffeinateBusy: false,
-    hostCaffeinateRevision: 0,
+    hostCaffeinateLoading: false,
+    hostCaffeinateError: '',
+    hostCaffeinateGeneration: 0,
+    hostCaffeinateCheckedAt: 0,
+    hostCaffeinateRefreshedAt: 0,
     hostCaffeinateClock: 0,
     hostCaffeinateTimer: null,
-    hostAmphetamineLoaded: false,
-    hostAmphetamine: null,
-    hostAmphetamineBusy: false,
-    hostAmphetamineLoading: false,
-    hostAmphetamineUnknown: false,
-    hostAmphetamineError: '',
-    hostAmphetamineRevision: 0,
-    hostAmphetamineCheckedAt: 0,
-    hostAmphetamineRefreshedAt: 0,
-    hostAmphetamineClock: 0,
-    hostAmphetamineTimer: null,
-    hostAmphetamineExpiresAt: 0,
-    hostAmphetamineDuration: 0,
-    hostAmphetamineAllowDisplaySleep: true,
-    hostAmphetamineDebug: null,
-    hostAmphetamineDebugBusy: false,
-    hostAmphetamineDebugOpen: false,
+    hostCaffeinateExpiryCheckedAt: 0,
+    hostWakeResidualWarning: false,
+    hostWakeRestoreUnconfirmed: false,
+    hostWakeDebug: null,
+    hostWakeDebugBusy: false,
+    hostWakeDebugOpen: false,
     hostAlertRanges,
     hostAlertDraft: {
       enabled: false, memoryPressureAlert: false,
@@ -133,10 +138,9 @@ export function hostState() {
 
     async openHost(sub = this.hostSubTab, options) {
       if (!(await this.hostGo(sub, options))) return;
-      this.hostPageHidden = document.hidden;
+      this.hostPageHidden = !!globalThis.document?.hidden;
       this.hostLoadHardware();
       this.hostLoadCaffeinate();
-      this.hostLoadAmphetamine();
       this.refreshHost(true);
     },
 
@@ -166,7 +170,7 @@ export function hostState() {
     },
 
     hostCanSample() {
-      return this.tab === 'host' && !this.hostPaused && !document.hidden;
+      return this.tab === 'host' && !this.hostPaused && !globalThis.document?.hidden;
     },
 
     get hostSamplingStatus() {
@@ -178,14 +182,14 @@ export function hostState() {
     hostStopSampling() {
       clearTimeout(this.hostTimer);
       this.hostTimer = null;
-      this.hostStopAmphetamineClock();
+      this.hostStopCaffeinateClock();
     },
 
     hostSamplingChanged() {
-      this.hostPageHidden = document.hidden;
+      this.hostPageHidden = !!globalThis.document?.hidden;
       this.hostStopSampling();
       if (this.hostCanSample()) {
-        this.hostStartAmphetamineClock();
+        this.hostSyncCaffeinateClock();
         this.refreshHost();
       }
     },
@@ -193,7 +197,6 @@ export function hostState() {
     refreshHostPage() {
       this.hostLoadHardware(true);
       this.hostLoadCaffeinate();
-      this.hostLoadAmphetamine();
       this.refreshHost(true);
       if (this.hostSubTab === 'overview') {
         this.hostLoadProcesses();
@@ -237,256 +240,241 @@ export function hostState() {
       return this.moduleOn('vpn') && !!(this.hostNetworkSummary?.vpnActive || this.vpnStatus?.tunEnabled);
     },
 
-    get hostAmphetamineLabel() {
-      const s = this.hostAmphetamine;
-      if (this.hostAmphetamineUnknown) return 'Amphetamine · 状态未知';
-      if (!this.hostAmphetamineLoaded || !s) return 'Amphetamine 检测中';
-      if (!s.installed) return '未安装 Amphetamine';
-      if (s.automationAuthorized === false) return 'Amphetamine · 需自动化权限';
-      if (!s.sessionActive) return '合盖不休眠 · 未开启';
-      const seconds = s.sessionRemainingSec;
-      const remaining = this.hostAmphetamineExpiresAt - this.hostAmphetamineClock;
-      if (seconds === -3 || this.hostAmphetamineExpired) return 'Amphetamine · 会话待确认';
-      if (!s.closedDisplayEnabled) return 'Amphetamine 活跃 · 未开合盖';
-      const duration = s.sessionIsTrigger || seconds === -1 ? 'Trigger' : seconds === -2 ? '规则会话'
-        : seconds === 0 ? '持续' : seconds > 0 ? '剩 ' + Math.ceil(remaining / 60000) + ' 分钟' : '状态待确认';
-      return '合盖不休眠中 · ' + duration;
+    get hostWakeControlsLocked() {
+      return this.hostWakeRestoreLocked || !!this.hostCaffeinateError;
     },
-    get hostAmphetamineMainLabel() {
-      const s = this.hostAmphetamine;
-      if (this.hostAmphetamineUnknown || this.hostAmphetamineExpired) return '会话待确认';
-      if (!this.hostAmphetamineLoaded || !s) return '检测中';
-      if (!s.installed) return '安装 Amphetamine';
-      if (s.automationAuthorized === false) return '自动化授权';
-      return s.sessionActive && s.closedDisplayEnabled ? '结束会话' : '开启合盖不休眠';
+    get hostWakeRestoreLocked() {
+      return this.hostCaffeinateBusy || this.hostCaffeinateLoading;
     },
-    async hostAmphetamineMainAction(clickCount = 1) {
-      if (clickCount > 1 || this.hostAmphetamineMainDisabled) return;
-      const s = this.hostAmphetamine;
-      if (!s.installed) return this.hostOpenAmphetamine('store');
-      if (s.automationAuthorized === false) return this.hostOpenAmphetamine('automation_settings');
-      if (!s.sessionActive) return this.hostStartAmphetamine();
-      return s.closedDisplayEnabled ? this.hostStopAmphetamine() : this.hostToggleAmphetamineClosedDisplay();
+    get hostWakeSleepDisabled() {
+      return this.hostCaffeinateError ? null : this.hostCaffeinate.systemSleepDisabled;
     },
-    hostStopAmphetamineClock() {
-      clearInterval(this.hostAmphetamineTimer);
-      this.hostAmphetamineTimer = null;
+    get hostWakeShowRestore() {
+      return this.hostWakeSleepDisabled !== false || this.hostWakeResidualWarning;
     },
-    get hostAmphetamineExpired() {
-      return this.hostAmphetamineExpiresAt > 0 && this.hostAmphetamineClock >= this.hostAmphetamineExpiresAt;
-    },
-    hostStartAmphetamineClock() {
-      if (!this.hostAmphetamineExpiresAt || this.hostAmphetamineTimer != null || !this.hostCanSample()) return;
-      const tick = () => {
-        this.hostAmphetamineClock = Date.now();
-        if (this.hostAmphetamineClock < this.hostAmphetamineExpiresAt) return;
-        this.hostStopAmphetamineClock();
-        if (!this.hostAmphetamineBusy && this.hostCanSample()) this.hostLoadAmphetamine();
-      };
-      tick();
-      if (this.hostAmphetamineClock < this.hostAmphetamineExpiresAt) {
-        this.hostAmphetamineTimer = setInterval(tick, 30000);
+    get hostCaffeinateEnd() {
+      switch (this.hostWakeEndReason) {
+        case 'expired': return '已到期 · ' + new Date(this.hostWakeEndedAt).toTimeString().slice(0, 5);
+        case 'low_battery': return '低电量已自动结束';
+        case 'manual': return '已关闭';
+        case 'restored':
+          if (this.hostWakeRestoreUnconfirmed || this.hostWakeShowRestore) return '';
+          return '已恢复正常休眠';
+        default: return '';
       }
     },
-    hostAmphetamineChanged(status) {
-      this.hostApplyAmphetamine(status);
+    get hostWakeSessionLabel() {
+      const status = this.hostCaffeinate;
+      if (!status.active) return this.hostCaffeinateEnd || '未开启';
+      if (!status.expiresAt) return '持续';
+      const minutes = Math.ceil((status.expiresAt - this.hostCaffeinateClock) / 60000);
+      return minutes > 0 ? '剩 ' + minutes + ' 分钟' : '到期待确认';
     },
-    hostMarkAmphetamineUnknown(error) {
-      this.hostStopAmphetamineClock();
-      this.hostAmphetamineExpiresAt = 0;
-      this.hostAmphetamineUnknown = true;
-      this.hostAmphetamineError = String(error);
+    get hostWakeDisplayLabel() {
+      return this.hostCaffeinate.preventDisplay ? '保持亮屏' : '允许熄屏';
     },
-    hostApplyAmphetamine(status, { fromProbe = false, revision = this.hostAmphetamineRevision, checks } = {}) {
-      if (!status) return;
-      const checkedAt = this.hostAmphetamineCheckedAt;
-      if (status.checkedAt > 0 && status.checkedAt < checkedAt) return;
-      // Concurrent reads are ordered by their snapshot time. Undated replies need an unchanged revision.
-      if (revision !== this.hostAmphetamineRevision && !(status.checkedAt > checkedAt)) return;
-      // Even an inconclusive diagnostic must not be replaced by an older read.
-      if (status.checkedAt > 0) this.hostAmphetamineCheckedAt = status.checkedAt;
-      const processError = checks?.find(check => check.id === 'process' && check.level === 'warn');
-      const unavailable = status.installed === false || status.running === false || status.automationAuthorized === false;
-      if (processError || (!unavailable && (status.automationError || typeof status.sessionActive !== 'boolean'))) {
-        this.hostMarkAmphetamineUnknown(processError?.detail || status.automationError || '无法确认 Amphetamine 会话状态');
-        return;
-      }
-      this.hostStopAmphetamineClock();
-      this.hostAmphetamineRevision++;
-      this.hostAmphetamineUnknown = false;
-      this.hostAmphetamineError = '';
-      this.hostAmphetamine = status.sessionRemainingSec === -3 && status.sessionActive
-        ? { ...status, sessionActive: false } : status;
-      this.hostAmphetamineLoaded = true;
-      const now = Date.now();
-      this.hostAmphetamineRefreshedAt = now;
-      this.hostAmphetamineClock = now;
-      this.hostAmphetamineExpiresAt = status.sessionActive && status.sessionRemainingSec > 0
-        ? (status.checkedAt > 0 ? status.checkedAt : now) + status.sessionRemainingSec * 1000 : 0;
-      // A probe can itself return an expired snapshot. Never re-probe it recursively.
-      if (!this.hostAmphetamineExpired || (!fromProbe && !this.hostAmphetamineBusy)) this.hostStartAmphetamineClock();
+    get hostWakeLidLabel() {
+      const status = this.hostCaffeinate;
+      if (!status.active) return '合盖不休眠';
+      return '合盖不休眠：' + (status.preventLidSleep ? '开' : '关');
     },
-    async hostLoadAmphetamine() {
-      if (this.hostAmphetamineBusy || this.hostAmphetamineLoading) return;
-      const revision = this.hostAmphetamineRevision;
-      this.hostAmphetamineLoading = true;
-      this.hostAmphetamineRefreshedAt = Date.now();
-      try {
-        const status = await GetHostAmphetamineStatus();
-        if (!this.hostAmphetamineBusy) this.hostApplyAmphetamine(status, { fromProbe: true, revision });
-      } catch (error) {
-        if (revision === this.hostAmphetamineRevision) {
-          this.hostMarkAmphetamineUnknown(error);
-          this.showError('读取 Amphetamine 状态失败：' + error);
-        }
-      } finally {
-        this.hostAmphetamineLoading = false;
-      }
-    },
-    get hostAmphetamineLocked() {
-      return this.hostAmphetamineBusy || this.hostAmphetamineLoading || this.hostAmphetamineUnknown || this.hostAmphetamineExpired;
-    },
-    get hostAmphetamineMainDisabled() {
-      return !this.hostAmphetamineLoaded || this.hostAmphetamineLocked;
-    },
-    get hostAmphetamineControlDisabled() {
-      return this.hostAmphetamineLocked || this.hostAmphetamine?.automationAuthorized === false;
-    },
-    get hostAmphetamineToggleTitle() {
-      const s = this.hostAmphetamine;
-      if (this.hostAmphetamineLoading) return '正在刷新 Amphetamine 状态';
-      if (this.hostAmphetamineUnknown || this.hostAmphetamineExpired) return '请先重新检测会话状态';
-      if (s?.automationAuthorized === false) return '请先允许 Hatch 自动化控制 Amphetamine';
-      if (!s?.running) return '请先启动 Amphetamine';
-      if (!s.sessionActive) return '请先开启会话，避免修改 Amphetamine 默认偏好';
-      return '';
-    },
-    async hostAmphetamineControl(clicks, operation, message, warning) {
-      if (clicks > 1 || this.hostAmphetamineControlDisabled) return;
-      this.hostAmphetamineBusy = true;
-      const beforeCheckedAt = this.hostAmphetamineCheckedAt;
-      const revision = ++this.hostAmphetamineRevision;
-      let recheck = false;
-      try {
-        const status = await operation();
-        this.hostApplyAmphetamine(status, { revision });
-        recheck = this.hostAmphetamineExpired || this.hostAmphetamineUnknown || revision === this.hostAmphetamineRevision;
-        const problem = recheck ? 'Amphetamine 会话状态待确认，正在重新检测' : warning(this.hostAmphetamine);
-        if (problem) this.showError(problem);
-        else this.showSuccess(message);
-      } catch (error) {
-        // While busy, only a change event can have applied a snapshot.
-        const current = this.hostAmphetamine;
-        const confirmed = revision !== this.hostAmphetamineRevision && !this.hostAmphetamineUnknown &&
-          (current.installed === false || current.running === false || current.automationAuthorized === false ||
-           current.checkedAt > beforeCheckedAt);
-        recheck = !confirmed || this.hostAmphetamineExpired;
-        this.showError('Amphetamine 操作失败：' + error);
-      } finally {
-        this.hostAmphetamineBusy = false;
-      }
-      if (recheck) await this.hostLoadAmphetamine();
-    },
-    hostStartAmphetamine(clicks = 1) {
-      return this.hostAmphetamineControl(clicks, () => StartHostAmphetamine({
-        durationMinutes: Number(this.hostAmphetamineDuration),
-        allowDisplaySleep: this.hostAmphetamineAllowDisplaySleep,
-        closedDisplayMode: true,
-      }), '已开启合盖不休眠', s => !s.sessionActive || !s.closedDisplayEnabled ? '合盖不休眠未生效，请自检会话状态' : '');
-    },
-    hostStopAmphetamine(clicks = 1) {
-      return this.hostAmphetamineControl(clicks, StopHostAmphetamine, '已结束 Amphetamine 会话', s => {
-        if (!s.sessionActive) return '';
-        return s.sessionIsTrigger || s.sessionRemainingSec === -1
-          ? 'Trigger 可能已重启会话，请检查 Amphetamine 触发规则' : 'Amphetamine 会话仍在运行';
-      });
-    },
-    hostToggleAmphetamineClosedDisplay(clicks = 1) {
-      if (this.hostAmphetamineToggleTitle) return;
-      const enabled = !this.hostAmphetamine.closedDisplayEnabled;
-      return this.hostAmphetamineControl(clicks, () => SetHostAmphetamineClosedDisplay(enabled),
-        enabled ? '已开启合盖不休眠' : '已关闭合盖不休眠',
-        s => !s.sessionActive || s.closedDisplayEnabled !== enabled ? '合盖模式切换未生效，请检查会话状态' : '');
-    },
-    hostToggleAmphetamineDisplaySleep(clicks = 1) {
-      if (this.hostAmphetamineToggleTitle) return;
-      const allowed = !this.hostAmphetamine.displaySleepAllowed;
-      return this.hostAmphetamineControl(clicks, () => SetHostAmphetamineDisplaySleep(allowed), '已更新屏幕休眠设置',
-        s => !s.sessionActive || s.displaySleepAllowed !== allowed ? '屏幕休眠设置未生效，请检查会话状态' : '');
-    },
-    async hostOpenAmphetamine(action) {
-      try { await OpenHostAmphetamine(action); }
-      catch (error) { this.showError('打开 Amphetamine 快捷操作失败：' + error); }
-    },
-    async hostDiagnoseAmphetamine() {
-      if (this.hostAmphetamineDebugBusy) return;
-      this.hostAmphetamineDebugBusy = true;
-      this.hostAmphetamineDebugOpen = true;
-      const revision = this.hostAmphetamineRevision;
-      try {
-        const report = await DiagnoseHostAmphetamine();
-        this.hostAmphetamineDebug = report;
-        if (report?.status && !this.hostAmphetamineBusy) {
-          this.hostApplyAmphetamine(report.status, { revision, checks: report.checks });
-        }
-      }
-      catch (error) { this.showError('Amphetamine 自检失败：' + error); }
-      finally { this.hostAmphetamineDebugBusy = false; }
-    },
-    async hostQuickDiagnoseAmphetamine() {
-      if (!(await this.hostGo('overview'))) return;
-      const task = this.hostDiagnoseAmphetamine();
-      if (typeof document !== 'undefined') {
-        const scroll = () => document.getElementById?.('host-amphetamine-card')?.scrollIntoView?.({ behavior: 'smooth', block: 'start' });
-        if (typeof this.$nextTick === 'function') this.$nextTick(scroll); else scroll();
-      }
-      await task;
-    },
-
-    async hostLoadCaffeinate() {
-      if (this.hostCaffeinateBusy) return;
-      const revision = this.hostCaffeinateRevision;
-      try {
-        const status = await GetHostCaffeinateStatus();
-        if (status && revision === this.hostCaffeinateRevision && !this.hostCaffeinateBusy) this.hostApplyCaffeinate(status);
-      } catch (error) { this.showError('读取防休眠状态失败：' + error); }
-    },
-    hostCaffeinateChanged(status) {
-      this.hostCaffeinateRevision++;
-      this.hostApplyCaffeinate(status);
-    },
-    hostApplyCaffeinate(status) {
-      clearInterval(this.hostCaffeinateTimer);
-      this.hostCaffeinateTimer = null;
-      const previous = this.hostCaffeinate;
-      if (previous.active && !status.active) {
-        this.hostCaffeinateEnd = previous.expiresAt && Date.now() >= previous.expiresAt
-          ? '已到期 · ' + new Date(previous.expiresAt).toTimeString().slice(0, 5)
-          : '已关闭';
-      }
-      this.hostCaffeinate = status;
-      this.hostCaffeinateClock = Date.now();
-      if (status.active && status.expiresAt) {
-        this.hostCaffeinateTimer = setInterval(() => { this.hostCaffeinateClock = Date.now(); }, 30000);
-      }
+    get hostWakePowerLabel() {
+      const { lidClosed, onACPower, batteryPercent } = this.hostCaffeinate;
+      const lid = lidClosed == null ? '盖子未知' : lidClosed ? '合盖' : '开盖';
+      const power = onACPower == null ? '电源未知' : onACPower ? '外接电源' : '电池';
+      const battery = onACPower === false && batteryPercent != null ? ' ' + batteryPercent + '%' : '';
+      return lid + ' · ' + power + battery;
     },
     get hostCaffeinateLabel() {
-      if (!this.hostCaffeinate.expiresAt) return '防休眠中 · 持续';
-      const minutes = Math.max(0, Math.ceil((this.hostCaffeinate.expiresAt - this.hostCaffeinateClock) / 60000));
-      const end = new Date(this.hostCaffeinate.expiresAt).toTimeString().slice(0, 5);
-      return minutes ? '防休眠中 · 剩余 ' + minutes + ' 分钟 · ' + end + ' 到期' : '防休眠即将结束';
+      const status = this.hostCaffeinate;
+      if (this.hostWakeResidualWarning) {
+        return this.hostWakeSleepDisabled === true ? '系统 SleepDisabled=1（残留）' : '休眠残留未确认清除';
+      }
+      if (this.hostCaffeinateError) return '防休眠 · 状态未知';
+      if (!status.active) return this.hostCaffeinateEnd || '防休眠 · 未开启';
+      return ['防休眠中', this.hostWakeSessionLabel, status.preventLidSleep && '合盖不休眠',
+        status.preventDisplay ? '亮屏' : '允许熄屏'].filter(Boolean).join(' · ');
     },
-    async hostToggleCaffeinate(clickCount = 1) {
-      // A double click targets the same button even after its action reverses.
-      if (clickCount > 1 || this.hostCaffeinateBusy) return;
-      this.hostCaffeinateBusy = true;
-      const revision = ++this.hostCaffeinateRevision;
+
+    hostStopCaffeinateClock() {
+      clearInterval(this.hostCaffeinateTimer);
+      this.hostCaffeinateTimer = null;
+    },
+    hostSyncCaffeinateClock() {
+      const { active, expiresAt } = this.hostCaffeinate;
+      this.hostCaffeinateClock = Date.now();
+      if (!this.hostCanSample() || !active || !expiresAt || this.hostCaffeinateClock >= expiresAt) {
+        this.hostStopCaffeinateClock();
+        return this.hostCheckCaffeinateExpiry();
+      }
+      if (this.hostCaffeinateTimer == null) {
+        this.hostCaffeinateTimer = setInterval(() => this.hostSyncCaffeinateClock(), 30000);
+      }
+    },
+    hostCheckCaffeinateExpiry() {
+      const { active, expiresAt } = this.hostCaffeinate;
+      if (!active || !expiresAt || expiresAt > Date.now() || expiresAt === this.hostCaffeinateExpiryCheckedAt ||
+          this.hostCaffeinateBusy || this.hostCaffeinateLoading || !this.hostCanSample()) return;
+      this.hostCaffeinateExpiryCheckedAt = expiresAt;
+      return this.hostLoadCaffeinate();
+    },
+    hostApplyCaffeinate(status, generation = this.hostCaffeinateGeneration) {
+      if (typeof status?.active !== 'boolean') return false;
+      const previous = this.hostCaffeinate;
+      const checkedAt = status.checkedAt || 0;
+      if (previous.revision > 0) {
+        if (!(status.revision > previous.revision)) return false;
+      } else if (!(status.revision > 0)) {
+        // Legacy snapshots lack a backend revision. Guard undated replies against intervening events.
+        const latest = this.hostCaffeinateCheckedAt;
+        if (checkedAt && checkedAt < latest) return false;
+        if (generation !== this.hostCaffeinateGeneration && checkedAt <= latest) return false;
+        this.hostCaffeinateCheckedAt = Math.max(latest, checkedAt);
+      }
+      if (systemSleepConfirmed(status)) {
+        this.hostWakeResidualWarning = false;
+      } else if (status.residualSleepDisabled || (status.systemSleepDisabled === true && !status.preventLidSleep)) {
+        this.hostWakeResidualWarning = true;
+      }
+      const now = Date.now();
+      if (status.active) {
+        this.hostKeepDisplay = Boolean(status.preventDisplay);
+        this.hostPreventLidSleep = Boolean(status.preventLidSleep);
+        this.hostLowBatteryGuard = Boolean(status.lowBatteryGuard);
+        if (status.lowBatteryPercent) this.hostLowBatteryPercent = status.lowBatteryPercent;
+        this.hostWakeEndReason = '';
+      } else if (status.lastEndReason || previous.active) {
+        const expired = previous.expiresAt && previous.expiresAt <= now;
+        const reason = status.lastEndReason || (expired ? 'expired' : 'manual');
+        // Idle snapshots omit expiresAt. Repeated reads must preserve the first end time.
+        if (reason === 'expired' && this.hostWakeEndReason !== 'expired') {
+          this.hostWakeEndedAt = previous.expiresAt || checkedAt || now;
+        }
+        this.hostWakeEndReason = reason;
+      }
+      if (!status.active || status.expiresAt !== previous.expiresAt || status.startedAt !== previous.startedAt) {
+        this.hostCaffeinateExpiryCheckedAt = 0;
+      }
+      this.hostCaffeinate = status;
+      this.hostCaffeinateGeneration++;
+      this.hostCaffeinateError = '';
+      this.hostCaffeinateRefreshedAt = now;
+      this.hostSyncCaffeinateClock();
+      return true;
+    },
+    async hostLoadCaffeinate() {
+      if (this.hostCaffeinateBusy || this.hostCaffeinateLoading) return;
+      const generation = this.hostCaffeinateGeneration;
+      const startedAt = Date.now();
+      this.hostCaffeinateLoading = true;
+      this.hostCaffeinateRefreshedAt = startedAt;
       try {
-        const status = this.hostCaffeinate.active ? await StopHostCaffeinate()
-          : await StartHostCaffeinate(this.hostCaffeinateDuration, this.hostKeepDisplay);
-        if (revision === this.hostCaffeinateRevision) this.hostApplyCaffeinate(status);
-      } catch (error) { this.showError('防休眠操作失败：' + error); }
-      finally { this.hostCaffeinateBusy = false; }
+        this.hostApplyCaffeinate(await GetHostCaffeinateStatus(), generation);
+      } catch (error) {
+        if (generation === this.hostCaffeinateGeneration) {
+          this.hostCaffeinateError = '读取防休眠状态失败：' + error;
+          this.showError(this.hostCaffeinateError);
+        }
+      } finally {
+        const { active, expiresAt } = this.hostCaffeinate;
+        // A read started after this deadline already counts as its recheck.
+        if (active && expiresAt && expiresAt <= startedAt) this.hostCaffeinateExpiryCheckedAt = expiresAt;
+        this.hostCaffeinateLoading = false;
+        this.hostSyncCaffeinateClock();
+      }
+    },
+
+    async hostWakeControl(clicks, operation, { restoring = false } = {}) {
+      if (clicks > 1 || (restoring ? this.hostWakeRestoreLocked : this.hostWakeControlsLocked)) return;
+      this.hostCaffeinateBusy = true;
+      const generation = this.hostCaffeinateGeneration;
+      let failed = false;
+      try {
+        // A Wails event may carry an earlier "restored" reason before the command resolves.
+        if (restoring) this.hostWakeRestoreUnconfirmed = true;
+        const status = await operation();
+        this.hostApplyCaffeinate(status, generation);
+        if (restoring && !systemSleepConfirmed(status)) {
+          throw Error('未确认 SleepDisabled=0，请重试恢复正常休眠');
+        }
+        if (systemSleepConfirmed(status)) this.hostWakeRestoreUnconfirmed = false;
+      } catch (error) {
+        failed = true;
+        this.showError('防休眠操作失败：' + error);
+      } finally {
+        this.hostCaffeinateBusy = false;
+      }
+      if (failed) await this.hostLoadCaffeinate();
+      else await this.hostCheckCaffeinateExpiry();
+    },
+    hostStartWake(clicks = 1, preventLidSleep = this.hostPreventLidSleep) {
+      if (this.hostCaffeinate.active) return;
+      return this.hostWakeControl(clicks, () => StartHostWake({
+        durationSec: this.hostCaffeinateDuration,
+        preventDisplay: this.hostKeepDisplay,
+        preventLidSleep,
+        lowBatteryGuard: this.hostLowBatteryGuard,
+        lowBatteryPercent: this.hostLowBatteryPercent,
+      }));
+    },
+    hostToggleCaffeinate(clicks = 1) {
+      return this.hostCaffeinate.active
+        ? this.hostWakeControl(clicks, StopHostCaffeinate) : this.hostStartWake(clicks);
+    },
+    hostQuickWakeLidSleep(clicks = 1) {
+      return this.hostCaffeinate.active ? this.hostToggleWakeLidSleep(clicks) : this.hostStartWake(clicks, true);
+    },
+    hostToggleWakeLidSleep(clicks = 1) {
+      if (!this.hostCaffeinate.active) return;
+      return this.hostWakeControl(clicks, () => SetHostWakeLidSleep(!this.hostCaffeinate.preventLidSleep));
+    },
+    hostToggleWakeDisplay(clicks = 1) {
+      if (!this.hostCaffeinate.active) return;
+      return this.hostWakeControl(clicks, () => SetHostWakeDisplay(!this.hostCaffeinate.preventDisplay));
+    },
+    hostRestoreSystemSleep(clicks = 1) {
+      return this.hostWakeControl(clicks, RestoreHostSystemSleep, { restoring: true });
+    },
+    hostInstallLidSleepHelper(clicks = 1) {
+      return this.hostWakeControl(clicks, async () => {
+        const confirmed = await this.askConfirm(
+          '仅免密授权 /usr/bin/pmset -a disablesleep 0 和 /usr/bin/pmset -a disablesleep 1 两条命令。规则经 visudo -cf 校验后安装。',
+          { title: '配置免密授权', confirmText: '配置' },
+        );
+        if (confirmed && !this.hostCaffeinate.helperInstalled) return InstallHostLidSleepHelper();
+      });
+    },
+    hostUninstallLidSleepHelper(clicks = 1) {
+      return this.hostWakeControl(clicks, async () => {
+        const confirmed = await this.askConfirm(
+          '卸载 Hatch 的免密规则并恢复正常合盖休眠。下次启用合盖不休眠时会按需请求管理员授权。',
+          { title: '卸载免密授权', confirmText: '卸载' },
+        );
+        if (confirmed && this.hostCaffeinate.helperInstalled) return UninstallHostLidSleepHelper();
+      });
+    },
+    async hostDiagnoseWake(clicks = 1) {
+      if (clicks > 1 || this.hostWakeDebugBusy || this.hostCaffeinateBusy) return;
+      this.hostWakeDebugBusy = true;
+      this.hostWakeDebugOpen = true;
+      const generation = this.hostCaffeinateGeneration;
+      try {
+        const report = await DiagnoseHostWake();
+        if (this.hostApplyCaffeinate(report.status, generation)) this.hostWakeDebug = report;
+      } catch (error) {
+        this.showError('防休眠自检失败：' + error);
+      } finally {
+        this.hostWakeDebugBusy = false;
+      }
+    },
+    async hostQuickDiagnoseWake(clicks = 1) {
+      if (clicks > 1 || this.hostWakeDebugBusy || this.hostCaffeinateBusy || !(await this.hostGo('overview'))) return;
+      const task = this.hostDiagnoseWake();
+      const scroll = () => globalThis.document?.getElementById?.('host-wake-card')
+        ?.scrollIntoView?.({ behavior: 'smooth', block: 'start' });
+      if (typeof this.$nextTick === 'function') this.$nextTick(scroll);
+      else scroll();
+      await task;
     },
 
     get hostAlertsDirty() {
@@ -557,8 +545,8 @@ export function hostState() {
       if (this.hostLoading || (!force && !this.hostCanSample())) return;
       clearTimeout(this.hostTimer);
       this.hostTimer = null;
-      if (this.hostCanSample() && !this.hostAmphetamineBusy && !this.hostAmphetamineLoading &&
-          Date.now() - this.hostAmphetamineRefreshedAt >= 60000) this.hostLoadAmphetamine();
+      if (this.hostCanSample() && !this.hostCaffeinateBusy && !this.hostCaffeinateLoading &&
+          Date.now() - this.hostCaffeinateRefreshedAt >= 60000) this.hostLoadCaffeinate();
       this.hostLoading = true;
       try {
         const snapshot = await GetHostSnapshot();

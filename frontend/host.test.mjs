@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import { hostState } from './src/modules/host.js';
 
@@ -135,28 +136,6 @@ test('network metadata maps interfaces and respects the VPN module switch', asyn
   assert.equal(host.hostCanOpenVPN, true);
 });
 
-test('caffeinate transitions and ignores an older response after the exit event', async t => {
-  let resolveStart;
-  globalThis.window = { go: { app: { App: {
-    StartHostCaffeinate: () => new Promise(resolve => { resolveStart = resolve; }),
-    StopHostCaffeinate: async () => ({ active: false }),
-  } } } };
-  const host = hostState();
-  t.after(() => {
-    host.hostApplyCaffeinate({ active: false });
-    delete globalThis.window;
-  });
-  const start = host.hostToggleCaffeinate();
-  host.hostCaffeinateChanged({ active: false });
-  resolveStart({ active: true });
-  await start;
-  assert.equal(host.hostCaffeinate.active, false);
-  host.hostCaffeinateChanged({ active: true });
-  assert.match(host.hostCaffeinateLabel, /持续/);
-  await host.hostToggleCaffeinate();
-  assert.equal(host.hostCaffeinate.active, false);
-});
-
 test('alerts validate settings and diagnoses report provider failures', async t => {
   const save = t.mock.fn(async form => form);
   globalThis.window = { go: { app: { App: {
@@ -190,143 +169,20 @@ test('temperature trend distinguishes readings above 100 °C', () => {
   assert.equal(host.hostTrend('temperature'), 'M0.0 4.0 L120.0 2.0');
 });
 
-test('double click does not reverse sleep protection and expiry remains visible', async t => {
-  const host = hostState();
-  const start = t.mock.fn(async (seconds, display) => ({
-    active: true, preventDisplay: display, expiresAt: Date.now() + seconds * 1000,
-  }));
-  const stop = t.mock.fn(async () => ({ active: false }));
-  globalThis.window = { go: { app: { App: { StartHostCaffeinate: start, StopHostCaffeinate: stop } } } };
-  t.after(() => { host.hostApplyCaffeinate({ active: false }); delete globalThis.window; });
-  host.hostCaffeinateDuration = 7200;
-  host.hostKeepDisplay = true;
-  assert.equal(host.hostCaffeinateEnd, '未开启');
-  await host.hostToggleCaffeinate(1);
-  await host.hostToggleCaffeinate(2);
-  assert.deepEqual(start.mock.calls[0].arguments, [7200, true]);
-  assert.equal(stop.mock.callCount(), 0);
-  assert.match(host.hostCaffeinateLabel, /120 分钟 .*到期/);
-  t.mock.method(Date, 'now', () => host.hostCaffeinate.expiresAt);
-  host.hostCaffeinateChanged({ active: false });
-  assert.match(host.hostCaffeinateEnd, /已到期/);
-});
+const idleWake = { active: false, helperInstalled: false };
+const activeWake = { ...idleWake, active: true, preventDisplay: false, preventLidSleep: true };
 
-test('Amphetamine quick control covers installation, authorization and session labels', async t => {
-  const calls = [];
-  const active = { installed: true, running: true, sessionActive: true, closedDisplayEnabled: true, sessionRemainingSec: 0 };
-  globalThis.window = { go: { app: { App: {
-    OpenHostAmphetamine: async action => calls.push(action),
-    StartHostAmphetamine: async options => { calls.push(options); return active; },
-    StopHostAmphetamine: async () => ({ ...active, sessionActive: false }),
-  } } } };
-  t.after(() => { delete globalThis.window; });
-  const host = hostState(); host.showSuccess = () => {}; host.showError = assert.fail;
-  assert.equal(host.hostAmphetamineLabel, 'Amphetamine 检测中');
-  host.hostAmphetamineChanged({ installed: false });
-  assert.equal(host.hostAmphetamineLabel, '未安装 Amphetamine');
-  assert.equal(host.hostAmphetamineMainLabel, '安装 Amphetamine');
-  await host.hostAmphetamineMainAction(); assert.equal(calls[0], 'store');
-  host.hostAmphetamineChanged({ installed: true, automationAuthorized: false });
-  assert.equal(host.hostAmphetamineLabel, 'Amphetamine · 需自动化权限');
-  await host.hostAmphetamineMainAction(); assert.equal(calls[1], 'automation_settings');
-  host.hostAmphetamineChanged({ installed: true, sessionActive: false });
-  assert.equal(host.hostAmphetamineLabel, '合盖不休眠 · 未开启');
-  await host.hostAmphetamineMainAction();
-  assert.deepEqual(calls[2], { durationMinutes: 0, allowDisplaySleep: true, closedDisplayMode: true });
-  assert.equal(host.hostAmphetamineLabel, '合盖不休眠中 · 持续');
-  for (const [seconds, label] of [[3660, '剩 61 分钟'], [-1, 'Trigger'], [-2, '规则会话']]) {
-    host.hostAmphetamineChanged({ ...active, sessionRemainingSec: seconds });
-    assert.equal(host.hostAmphetamineLabel, '合盖不休眠中 · ' + label);
-  }
-  for (const sessionActive of [false, true]) {
-    host.hostAmphetamineChanged({ ...active, sessionActive, sessionRemainingSec: -3 });
-    assert.equal(host.hostAmphetamineLabel, '合盖不休眠 · 未开启');
-    assert.equal(host.hostAmphetamine.sessionActive, false);
-  }
-  host.hostAmphetamineChanged({ ...active, closedDisplayEnabled: false });
-  assert.equal(host.hostAmphetamineLabel, 'Amphetamine 活跃 · 未开合盖');
-  host.hostAmphetamineChanged(active); await host.hostAmphetamineMainAction();
-  assert.equal(host.hostAmphetamine.sessionActive, false);
-});
-
-test('Amphetamine toggles, quick diagnostics and event synchronization', async t => {
-  const calls = [];
-  const status = { installed: true, running: true, sessionActive: true, closedDisplayEnabled: true, displaySleepAllowed: true };
-  globalThis.window = { go: { app: { App: {
-    SetHostAmphetamineClosedDisplay: async value => { calls.push(['closed', value]); return { ...status, closedDisplayEnabled: value }; },
-    SetHostAmphetamineDisplaySleep: async value => { calls.push(['display', value]); return { ...status, displaySleepAllowed: value }; },
-    DiagnoseHostAmphetamine: async () => ({ checks: [{ id: 'install', level: 'ok' }] }),
-  } } } };
-  t.after(() => { delete globalThis.window; delete globalThis.document; });
-  const host = hostState(); host.showSuccess = () => {}; host.showError = assert.fail;
-  host.hostAmphetamineChanged(status);
-  await host.hostToggleAmphetamineClosedDisplay(); await host.hostToggleAmphetamineDisplaySleep();
-  assert.deepEqual(calls, [['closed', false], ['display', false]]);
-  host.hostSubTab = 'network'; host.canLeaveCurrentView = async () => true; host.scrollPageTop = () => {};
-  host.hostProcesses = []; host.hostAlertSettings = {};
-  let scrolled = false;
-  globalThis.document = { getElementById: id => ({ scrollIntoView: () => { scrolled = id === 'host-amphetamine-card'; } }) };
-  await host.hostQuickDiagnoseAmphetamine();
-  assert.equal(host.hostSubTab, 'overview'); assert.equal(scrolled, true);
-  assert.equal(host.hostAmphetamineDebugOpen, true); assert.equal(host.hostAmphetamineDebug.checks[0].level, 'ok');
-  delete globalThis.document; await host.hostQuickDiagnoseAmphetamine();
-  host.hostAmphetamineChanged({ ...status, sessionActive: false });
-  assert.equal(host.hostAmphetamine.sessionActive, false);
-});
-
-test('Amphetamine rejects stale loads and duplicate controls, and resets busy on failure', async t => {
-  let resolveLoad, resolveStart; let starts = 0;
-  globalThis.window = { go: { app: { App: {
-    GetHostAmphetamineStatus: () => new Promise(resolve => { resolveLoad = resolve; }),
-    StartHostAmphetamine: () => { starts++; return new Promise(resolve => { resolveStart = resolve; }); },
-    StopHostAmphetamine: async () => { throw Error('failure'); },
-  } } } };
-  t.after(() => { delete globalThis.window; });
-  const host = hostState(); const errors = []; host.showError = error => errors.push(error); host.showSuccess = () => {};
-  const old = host.hostLoadAmphetamine();
-  host.hostAmphetamineChanged({ installed: true, sessionActive: true });
-  resolveLoad({ installed: false }); await old;
-  assert.equal(host.hostAmphetamine.installed, true);
-  const load = host.hostLoadAmphetamine();
-  await host.hostStartAmphetamine();
-  assert.equal(starts, 0);
-  resolveLoad({ installed: true, sessionActive: false }); await load;
-  assert.equal(host.hostAmphetamine.installed, true);
-  const start = host.hostStartAmphetamine(); host.hostStartAmphetamine();
-  assert.equal(starts, 1);
-  host.hostAmphetamineChanged({ installed: true, sessionActive: false });
-  resolveStart({ installed: true, sessionActive: true }); await start;
-  assert.equal(host.hostAmphetamine.sessionActive, false);
-  const stop = host.hostStopAmphetamine();
-  await new Promise(resolve => setImmediate(resolve));
-  assert.equal(host.hostAmphetamineBusy, false);
-  assert.equal(host.hostAmphetamineLoading, true);
-  resolveLoad({ installed: true, automationAuthorized: false });
-  await stop;
-  assert.match(errors[0], /未生效/);
-  assert.match(errors[1], /failure/);
-  assert.equal(host.hostAmphetamineMainLabel, '自动化授权');
-});
-
-test('Amphetamine event listener is removed before registration', async () => {
-  const { readFile } = await import('node:fs/promises');
-  const source = await readFile(new URL('./src/main.js', import.meta.url), 'utf8');
-  const setup = source.slice(source.indexOf('    setupEvents() {'));
-  assert.ok(setup.indexOf("'host:amphetamine:changed'") < setup.indexOf("EventsOn('host:amphetamine:changed'"));
-  assert.match(setup, /EventsOff\([^;]*'host:amphetamine:changed'/);
-  assert.match(setup, /EventsOn\('host:amphetamine:changed', status => this\.hostAmphetamineChanged\(status\)\)/);
-});
-
-const activeSession = {
-  installed: true, running: true, sessionActive: true, sessionRemainingSec: 0,
-  closedDisplayEnabled: true, displaySleepAllowed: true, automationAuthorized: true,
-};
-
-function amphetamineHost(t, app) {
-  const host = hostState();
+function wakeHost(t, app) {
+  const host = Object.assign(hostState(), {
+    tab: 'host',
+    hostProcesses: [],
+    hostAlertSettings: {},
+    scrollPageTop: () => {},
+    canLeaveCurrentView: async () => true,
+    showError: t.mock.fn(),
+  });
   globalThis.window = { go: { app: { App: app } } };
-  host.showSuccess = t.mock.fn();
-  host.showError = t.mock.fn();
+  globalThis.document = { hidden: false };
   t.after(() => {
     host.hostStopSampling();
     delete globalThis.window;
@@ -335,379 +191,572 @@ function amphetamineHost(t, app) {
   return host;
 }
 
-test('refresh keeps header and overview controls locked until the newer probe finishes', async t => {
-  let finishLoad;
-  const write = t.mock.fn();
-  const host = amphetamineHost(t, {
-    GetHostAmphetamineStatus: () => new Promise(resolve => { finishLoad = resolve; }),
-    DiagnoseHostAmphetamine: async () => ({ status: { ...activeSession, checkedAt: 100001 } }),
-    StartHostAmphetamine: write, StopHostAmphetamine: write,
-    SetHostAmphetamineClosedDisplay: write, SetHostAmphetamineDisplaySleep: write,
+test('starts with native defaults, hot switches both policies, and stops', async t => {
+  let status;
+  const start = t.mock.fn(async options => (status = { ...activeWake, ...options }));
+  const display = t.mock.fn(async preventDisplay => (status = { ...status, preventDisplay }));
+  const lid = t.mock.fn(async preventLidSleep => (status = { ...status, preventLidSleep }));
+  const stop = t.mock.fn(async () => ({ ...idleWake, lastEndReason: 'manual' }));
+  const host = wakeHost(t, {
+    StartHostWake: start, SetHostWakeDisplay: display, SetHostWakeLidSleep: lid, StopHostCaffeinate: stop,
   });
-  host.hostAmphetamineChanged({ ...activeSession, checkedAt: 100000 });
-  const load = host.hostLoadAmphetamine();
-  assert.equal(host.hostAmphetamineMainDisabled, true);
-  await host.hostDiagnoseAmphetamine();
-  assert.equal(host.hostAmphetamine.checkedAt, 100001);
-  assert.equal(host.hostAmphetamineLoading, true);
-  assert.equal(host.hostAmphetamineMainDisabled, true);
-  assert.equal(host.hostAmphetamineControlDisabled, true);
-  await host.hostAmphetamineMainAction();
-  await host.hostStartAmphetamine();
-  await host.hostStopAmphetamine();
-  await host.hostToggleAmphetamineClosedDisplay();
-  await host.hostToggleAmphetamineDisplaySleep();
-  assert.equal(write.mock.callCount(), 0);
-  finishLoad({ ...activeSession, checkedAt: 100002, sessionActive: false });
-  await load;
-  assert.equal(host.hostAmphetamine.checkedAt, 100002);
-  assert.equal(host.hostAmphetamineMainLabel, '开启合盖不休眠');
-  assert.equal(host.hostAmphetamineLoading, false);
-  assert.equal(host.hostAmphetamineMainDisabled, false);
-  assert.equal(host.hostAmphetamineControlDisabled, false);
-});
 
-test('a control timeout retries once after unlocking and a failed probe blocks cached actions until recovery', async t => {
-  const load = t.mock.fn(async () => {
-    assert.equal(host.hostAmphetamineBusy, false);
-    throw Error('AppleScript 解析失败');
-  });
-  const stop = t.mock.fn(async () => { throw Error('控制超时'); });
-  const open = t.mock.fn();
-  const app = { StopHostAmphetamine: stop, GetHostAmphetamineStatus: load, OpenHostAmphetamine: open };
-  const host = amphetamineHost(t, app);
-  host.hostAmphetamineChanged({ ...activeSession, checkedAt: 100 });
-  await host.hostAmphetamineMainAction();
-  assert.equal(load.mock.callCount(), 1);
-  assert.equal(host.hostAmphetamineUnknown, true);
-  assert.match(host.hostAmphetamineError, /解析失败/);
-  assert.equal(host.hostAmphetamineLabel, 'Amphetamine · 状态未知');
-  assert.equal(host.hostAmphetamineMainDisabled, true);
-  assert.equal(host.hostAmphetamineControlDisabled, true);
-  assert.equal(host.hostAmphetamineLoading, false);
-  await host.hostAmphetamineMainAction();
-  await host.hostStopAmphetamine();
+  assert.equal(host.hostCaffeinateLabel, '防休眠 · 未开启');
+  await host.hostToggleWakeDisplay();
+  await host.hostToggleWakeLidSleep();
+  assert.equal(display.mock.callCount(), 0);
+  assert.equal(lid.mock.callCount(), 0);
+  await host.hostToggleCaffeinate(1);
+  assert.deepEqual(start.mock.calls[0].arguments, [{
+    durationSec: 0, preventDisplay: false, preventLidSleep: true,
+    lowBatteryGuard: true, lowBatteryPercent: 15,
+  }]);
+  assert.equal(host.hostCaffeinateLabel, '防休眠中 · 持续 · 合盖不休眠 · 允许熄屏');
+  assert.equal(host.hostKeepDisplay, false);
+  assert.equal(host.hostPreventLidSleep, true);
+
+  await host.hostToggleWakeDisplay(1);
+  assert.deepEqual(display.mock.calls[0].arguments, [true]);
+  assert.equal(host.hostWakeDisplayLabel, '保持亮屏');
+  assert.equal(host.hostKeepDisplay, true);
+  assert.equal(host.hostPreventLidSleep, true);
+  await host.hostToggleWakeLidSleep(1);
+  assert.deepEqual(lid.mock.calls[0].arguments, [false]);
+  assert.equal(host.hostWakeLidLabel, '合盖不休眠：关');
+  assert.equal(host.hostCaffeinateLabel, '防休眠中 · 持续 · 亮屏');
+  assert.equal(host.hostKeepDisplay, true);
+  assert.equal(host.hostPreventLidSleep, false);
+
+  await host.hostToggleWakeDisplay(1);
+  await host.hostQuickWakeLidSleep(1);
+  assert.deepEqual(display.mock.calls[1].arguments, [false]);
+  assert.deepEqual(lid.mock.calls[1].arguments, [true]);
+  assert.equal(host.hostKeepDisplay, false);
+  assert.equal(host.hostPreventLidSleep, true);
+
+  await host.hostToggleCaffeinate(1);
   assert.equal(stop.mock.callCount(), 1);
-  await host.hostOpenAmphetamine('app');
-  await host.hostOpenAmphetamine('automation_settings');
-  assert.deepEqual(open.mock.calls.map(call => call.arguments), [['app'], ['automation_settings']]);
-  host.hostAmphetamineChanged({ installed: false, checkedAt: 99 });
-  assert.equal(host.hostAmphetamineUnknown, true);
-  app.GetHostAmphetamineStatus = async () => ({ ...activeSession, checkedAt: 101 });
-  await host.hostLoadAmphetamine();
-  assert.equal(host.hostAmphetamineUnknown, false);
-  assert.equal(host.hostAmphetamineError, '');
-  assert.equal(host.hostAmphetamineMainDisabled, false);
+  assert.equal(host.hostCaffeinateLabel, '已关闭');
 });
 
-test('first probe failure and incomplete diagnostics remain unknown until a definite event or diagnosis', async t => {
-  const app = { GetHostAmphetamineStatus: async () => { throw Error('AppleScript 超时'); } };
-  const host = amphetamineHost(t, app);
-  await host.hostLoadAmphetamine();
-  assert.equal(host.hostAmphetamineLabel, 'Amphetamine · 状态未知');
-  assert.equal(host.hostAmphetamineMainDisabled, true);
-  assert.equal(host.hostAmphetamineControlDisabled, true);
-  app.DiagnoseHostAmphetamine = async () => ({
-    status: { installed: true, running: false, checkedAt: 100 },
-    checks: [{ id: 'process', level: 'warn', detail: '进程状态未知' }],
-  });
-  await host.hostDiagnoseAmphetamine();
-  assert.equal(host.hostAmphetamineUnknown, true);
-  assert.match(host.hostAmphetamineError, /进程状态未知/);
-  host.hostAmphetamineChanged({ ...activeSession, checkedAt: 99 });
-  assert.equal(host.hostAmphetamineUnknown, true);
-  host.hostAmphetamineChanged({ ...activeSession, checkedAt: 101 });
-  assert.equal(host.hostAmphetamineUnknown, false);
-  assert.equal(host.hostAmphetamineError, '');
-  app.DiagnoseHostAmphetamine = async () => ({
-    status: { installed: true, running: true, automationError: '查询超时', sessionActive: false, checkedAt: 102 },
-  });
-  await host.hostDiagnoseAmphetamine();
-  assert.equal(host.hostAmphetamineLabel, 'Amphetamine · 状态未知');
-  app.DiagnoseHostAmphetamine = async () => ({ status: { installed: true, running: false, checkedAt: 103 } });
-  await host.hostDiagnoseAmphetamine();
-  assert.equal(host.hostAmphetamineUnknown, false);
-  assert.equal(host.hostAmphetamineError, '');
-  assert.equal(host.hostAmphetamineLabel, '合盖不休眠 · 未开启');
+test('quick lid start mirrors the active lid policy while retaining the other start options', async t => {
+  const start = t.mock.fn(async options => ({ ...activeWake, ...options }));
+  const host = wakeHost(t, { StartHostWake: start });
+  host.hostCaffeinateDuration = 14400;
+  host.hostKeepDisplay = true;
+  host.hostPreventLidSleep = false;
+  host.hostLowBatteryGuard = false;
+  assert.equal(host.hostWakeLidLabel, '合盖不休眠');
+
+  await host.hostToggleCaffeinate(1);
+  assert.deepEqual(start.mock.calls[0].arguments, [{
+    durationSec: 14400, preventDisplay: true, preventLidSleep: false,
+    lowBatteryGuard: false, lowBatteryPercent: 15,
+  }]);
+  host.hostApplyCaffeinate(idleWake);
+  await host.hostQuickWakeLidSleep(1);
+  assert.deepEqual(start.mock.calls[1].arguments, [{ ...start.mock.calls[0].arguments[0], preventLidSleep: true }]);
+  assert.equal(host.hostPreventLidSleep, true);
+  assert.equal(host.hostWakeLidLabel, '合盖不休眠：开');
 });
 
-test('only definite events during a failed control suppress its recovery probe', async t => {
-  for (const [event, retries] of [
-    [{ installed: false, checkedAt: 200 }, 0],
-    [{ installed: true, running: false, checkedAt: 200 }, 0],
-    [{ ...activeSession, automationAuthorized: false, checkedAt: 200 }, 0],
-    [{ ...activeSession, sessionActive: false, checkedAt: 201 }, 0],
-    [{ ...activeSession, checkedAt: 200 }, 1],
-    [{ ...activeSession, checkedAt: 0 }, 1],
-    [{ installed: true, running: true, automationError: '超时', checkedAt: 201 }, 1],
-    [{ installed: true, running: true, checkedAt: 201 }, 1],
-  ]) {
-    const load = t.mock.fn(async () => ({ ...activeSession, checkedAt: 300 }));
-    const host = amphetamineHost(t, {
-      GetHostAmphetamineStatus: load,
-      StopHostAmphetamine: async () => {
-        host.hostAmphetamineChanged(event);
-        throw Error('控制失败');
-      },
-    });
-    host.hostAmphetamineChanged({ ...activeSession, checkedAt: 200 });
-    await host.hostStopAmphetamine();
-    assert.equal(load.mock.callCount(), retries, JSON.stringify(event));
-    assert.equal(host.hostAmphetamineUnknown, false);
-    if (retries) assert.equal(host.hostAmphetamine.checkedAt, 300);
-  }
+test('only accepted active snapshots synchronize wake options and the battery threshold', t => {
+  const host = wakeHost(t, {});
+  host.hostApplyCaffeinate({
+    ...activeWake, revision: 2, preventDisplay: true, preventLidSleep: false,
+    lowBatteryGuard: false, lowBatteryPercent: 20,
+  });
+  assert.equal(host.hostKeepDisplay, true);
+  assert.equal(host.hostPreventLidSleep, false);
+  assert.equal(host.hostLowBatteryGuard, false);
+  assert.equal(host.hostLowBatteryPercent, 20);
+
+  host.hostApplyCaffeinate({ ...activeWake, revision: 1, lowBatteryGuard: true, lowBatteryPercent: 15 });
+  assert.equal(host.hostKeepDisplay, true);
+  assert.equal(host.hostPreventLidSleep, false);
+  assert.equal(host.hostLowBatteryGuard, false);
+  assert.equal(host.hostLowBatteryPercent, 20);
+
+  host.hostApplyCaffeinate({ ...activeWake, revision: 3, lowBatteryGuard: true, lowBatteryPercent: 0 });
+  assert.equal(host.hostKeepDisplay, false);
+  assert.equal(host.hostPreventLidSleep, true);
+  assert.equal(host.hostLowBatteryGuard, true);
+  assert.equal(host.hostLowBatteryPercent, 20);
+
+  host.hostApplyCaffeinate({
+    ...idleWake, revision: 4, preventDisplay: true, preventLidSleep: false,
+    lowBatteryGuard: false, lowBatteryPercent: 15,
+  });
+  assert.equal(host.hostKeepDisplay, false);
+  assert.equal(host.hostPreventLidSleep, true);
+  assert.equal(host.hostLowBatteryGuard, true);
+  assert.equal(host.hostLowBatteryPercent, 20);
 });
 
-test('an expired control response rechecks once after unlocking and never claims success', async t => {
-  t.mock.timers.enable({ apis: ['Date'], now: 100000 });
-  const expired = { ...activeSession, checkedAt: 80000, sessionRemainingSec: 20 };
-  const load = t.mock.fn(async () => {
-    assert.equal(host.hostAmphetamineBusy, false);
-    return { ...activeSession, sessionActive: false, sessionRemainingSec: -3, checkedAt: 100001 };
+test('helper installation and removal require confirmation and serialize the prompt with writes', async t => {
+  const install = t.mock.fn(async () => ({ ...idleWake, helperInstalled: true }));
+  const uninstall = t.mock.fn(async () => ({ ...idleWake, lastEndReason: 'restored' }));
+  const host = wakeHost(t, { InstallHostLidSleepHelper: install, UninstallHostLidSleepHelper: uninstall });
+  let confirm;
+  host.askConfirm = t.mock.fn(() => new Promise(resolve => { confirm = resolve; }));
+
+  const installCanceled = host.hostInstallLidSleepHelper(1);
+  await host.hostInstallLidSleepHelper(1);
+  await host.hostToggleCaffeinate(1);
+  assert.equal(host.hostWakeControlsLocked, true);
+  assert.equal(host.askConfirm.mock.callCount(), 1);
+  assert.match(host.askConfirm.mock.calls[0].arguments[0], /\/usr\/bin\/pmset -a disablesleep 0.*\/usr\/bin\/pmset -a disablesleep 1.*visudo -cf/);
+  confirm(false);
+  await installCanceled;
+  assert.equal(install.mock.callCount(), 0);
+  assert.equal(host.hostWakeControlsLocked, false);
+
+  const installAccepted = host.hostInstallLidSleepHelper(1);
+  confirm(true);
+  await installAccepted;
+  assert.equal(install.mock.callCount(), 1);
+  assert.equal(host.hostCaffeinate.helperInstalled, true);
+  const removeCanceled = host.hostUninstallLidSleepHelper(1);
+  confirm(false);
+  await removeCanceled;
+  assert.equal(uninstall.mock.callCount(), 0);
+  assert.equal(host.hostCaffeinate.helperInstalled, true);
+  const removeAccepted = host.hostUninstallLidSleepHelper(1);
+  confirm(true);
+  await removeAccepted;
+  assert.equal(uninstall.mock.callCount(), 1);
+  assert.equal(host.hostCaffeinate.helperInstalled, false);
+});
+
+test('shows residual sleep as a warning and applies a one-click restore snapshot', async t => {
+  const restore = t.mock.fn(async () => ({
+    ...idleWake, systemSleepDisabled: false, residualSleepDisabled: false, lastEndReason: 'restored',
+  }));
+  const host = wakeHost(t, { RestoreHostSystemSleep: restore });
+  const residual = { systemSleepDisabled: true, residualSleepDisabled: true };
+  host.hostApplyCaffeinate({ ...activeWake, systemSleepDisabled: true, residualSleepDisabled: false });
+  assert.equal(host.hostWakeResidualWarning, false);
+  host.hostApplyCaffeinate({ ...activeWake, ...residual, preventLidSleep: false });
+  assert.equal(host.hostWakeResidualWarning, true);
+  host.hostApplyCaffeinate({ ...idleWake, ...residual });
+  assert.equal(host.hostCaffeinateLabel, '系统 SleepDisabled=1（残留）');
+  await host.hostRestoreSystemSleep(1);
+  await host.hostRestoreSystemSleep(2);
+  assert.equal(restore.mock.callCount(), 1);
+  assert.equal(host.hostCaffeinate.systemSleepDisabled, false);
+  assert.equal(host.hostWakeResidualWarning, false);
+  assert.equal(host.hostCaffeinateLabel, '已恢复正常休眠');
+});
+
+test('residual risk survives unknown reads and clears only on a newer confirmed zero without residuals', t => {
+  const host = wakeHost(t, {});
+  host.hostApplyCaffeinate({ ...idleWake, revision: 1, systemSleepDisabled: null });
+  assert.equal(host.hostWakeResidualWarning, false);
+  assert.equal(host.hostWakeShowRestore, true);
+  assert.equal(host.hostWakeRestoreLocked, false);
+  host.hostApplyCaffeinate({ ...idleWake, revision: 2, systemSleepDisabled: true, residualSleepDisabled: true });
+  assert.equal(host.hostCaffeinateLabel, '系统 SleepDisabled=1（残留）');
+  host.hostApplyCaffeinate({ ...idleWake, revision: 3, systemSleepDisabled: null, residualSleepDisabled: false });
+  assert.equal(host.hostWakeResidualWarning, true);
+  assert.equal(host.hostWakeShowRestore, true);
+  assert.match(host.hostCaffeinateLabel, /未确认/);
+  assert.doesNotMatch(host.hostCaffeinateLabel, /=1/);
+  host.hostApplyCaffeinate({ ...idleWake, revision: 2, systemSleepDisabled: false });
+  assert.equal(host.hostWakeResidualWarning, true);
+  host.hostApplyCaffeinate({ ...activeWake, revision: 4, systemSleepDisabled: true });
+  assert.equal(host.hostWakeResidualWarning, true);
+  host.hostApplyCaffeinate({ ...idleWake, revision: 5, systemSleepDisabled: false, residualSleepDisabled: true });
+  assert.equal(host.hostWakeResidualWarning, true);
+  assert.equal(host.hostWakeShowRestore, true);
+  host.hostApplyCaffeinate({ ...idleWake, revision: 6, systemSleepDisabled: false, residualSleepDisabled: false });
+  assert.equal(host.hostWakeResidualWarning, false);
+  assert.equal(host.hostWakeShowRestore, false);
+});
+
+test('an idle-only session can restore from the header without ending the session', async t => {
+  const session = { ...activeWake, preventLidSleep: false };
+  const restore = t.mock.fn(async () => ({ ...session, revision: 2, systemSleepDisabled: false }));
+  const host = wakeHost(t, { RestoreHostSystemSleep: restore });
+  host.hostApplyCaffeinate({ ...session, revision: 1, residualSleepDisabled: true });
+  assert.equal(host.hostWakeResidualWarning, true);
+  assert.equal(host.hostWakeRestoreLocked, false);
+  await host.hostRestoreSystemSleep(1);
+  assert.equal(restore.mock.callCount(), 1);
+  assert.equal(host.hostCaffeinate.active, true);
+  assert.equal(host.hostWakeResidualWarning, false);
+});
+
+test('a failed restore and failed recheck keep the warning and allow a retry while other writes stay locked', async t => {
+  const app = {
+    RestoreHostSystemSleep: async () => {
+      host.hostApplyCaffeinate({ ...idleWake, revision: 2, lastEndReason: 'restored', systemSleepDisabled: null });
+      throw Error('管理员取消授权');
+    },
+    GetHostCaffeinateStatus: async () => { throw Error('无法回读'); },
+  };
+  const host = wakeHost(t, app);
+  host.hostApplyCaffeinate({ ...idleWake, revision: 1, systemSleepDisabled: true, residualSleepDisabled: true });
+  await host.hostRestoreSystemSleep();
+  assert.match(host.showError.mock.calls[0].arguments[0], /管理员取消授权/);
+  assert.equal(host.hostWakeResidualWarning, true);
+  assert.equal(host.hostWakeShowRestore, true);
+  assert.equal(host.hostWakeControlsLocked, true);
+  assert.equal(host.hostWakeRestoreLocked, false);
+  assert.notEqual(host.hostCaffeinateEnd, '已恢复正常休眠');
+  app.RestoreHostSystemSleep = async () => ({
+    ...idleWake, revision: 3, systemSleepDisabled: false, lastEndReason: 'restored',
   });
-  const host = amphetamineHost(t, {
-    StartHostAmphetamine: async () => expired,
-    GetHostAmphetamineStatus: load,
+  await host.hostRestoreSystemSleep();
+  assert.equal(host.hostCaffeinateLabel, '已恢复正常休眠');
+  assert.equal(host.hostWakeShowRestore, false);
+});
+
+test('an unconfirmed restore never reports success even if a previous restored reason persists', async t => {
+  const unconfirmed = { ...idleWake, lastEndReason: 'restored', systemSleepDisabled: null };
+  const load = t.mock.fn(async () => ({ ...unconfirmed, revision: 3 }));
+  const host = wakeHost(t, {
+    RestoreHostSystemSleep: async () => ({ ...unconfirmed, revision: 2 }),
+    GetHostCaffeinateStatus: load,
   });
-  host.tab = 'host';
-  globalThis.document = { hidden: false };
-  host.hostAmphetamineChanged({ installed: true, running: false, checkedAt: 70000 });
-  await host.hostStartAmphetamine();
+  host.hostApplyCaffeinate({ ...unconfirmed, revision: 1, systemSleepDisabled: false });
+  assert.equal(host.hostCaffeinateLabel, '已恢复正常休眠');
+  await host.hostRestoreSystemSleep();
   assert.equal(load.mock.callCount(), 1);
-  assert.equal(host.showSuccess.mock.callCount(), 0);
-  assert.match(host.showError.mock.calls[0].arguments[0], /待确认/);
-  assert.equal(host.hostAmphetamineLabel, '合盖不休眠 · 未开启');
-  assert.equal(host.hostAmphetamineTimer, null);
-  assert.equal(host.hostAmphetamineControlDisabled, false);
+  assert.match(host.showError.mock.calls[0].arguments[0], /未确认.*SleepDisabled=0/);
+  assert.notEqual(host.hostCaffeinateEnd, '已恢复正常休眠');
+  assert.equal(host.hostWakeShowRestore, true);
+  host.hostApplyCaffeinate({ ...unconfirmed, revision: 4, systemSleepDisabled: true, residualSleepDisabled: true });
+  assert.notEqual(host.hostWakeSessionLabel, '已恢复正常休眠');
 });
 
-test('quick enable preserves timed and Trigger sessions and only ends them on explicit stop', async t => {
-  const start = t.mock.fn();
-  const stop = t.mock.fn(async () => ({ ...activeSession, sessionActive: false, sessionRemainingSec: -3 }));
-  const closed = t.mock.fn(async enabled => ({ ...host.hostAmphetamine, closedDisplayEnabled: enabled }));
-  const host = amphetamineHost(t, {
-    StartHostAmphetamine: start, StopHostAmphetamine: stop, SetHostAmphetamineClosedDisplay: closed,
+test('an early event with a previous restored reason cannot announce success before a command rejects', async t => {
+  const restored = { ...idleWake, lastEndReason: 'restored', systemSleepDisabled: false };
+  let rejectRestore;
+  const host = wakeHost(t, {
+    RestoreHostSystemSleep: () => new Promise((_resolve, reject) => { rejectRestore = reject; }),
+    GetHostCaffeinateStatus: async () => ({ ...restored, revision: 3 }),
   });
-  for (const seconds of [3660, -1]) {
-    host.hostAmphetamineChanged({ ...activeSession, sessionRemainingSec: seconds,
-      sessionIsTrigger: seconds === -1, closedDisplayEnabled: false });
-    assert.equal(host.hostAmphetamineMainLabel, '开启合盖不休眠');
-    await host.hostAmphetamineMainAction(1);
-    assert.equal(host.hostAmphetamine.sessionRemainingSec, seconds);
-    assert.equal(host.hostAmphetamine.sessionIsTrigger, seconds === -1);
-    assert.equal(host.hostAmphetamineMainLabel, '结束会话');
-    await host.hostAmphetamineMainAction(2);
-    assert.equal(host.hostAmphetamine.sessionActive, true);
-    await host.hostAmphetamineMainAction(1);
-    assert.equal(host.hostAmphetamine.sessionActive, false);
+  host.hostApplyCaffeinate({ ...idleWake, revision: 1, systemSleepDisabled: null });
+  const pending = host.hostRestoreSystemSleep();
+  host.hostApplyCaffeinate({ ...restored, revision: 2 });
+  const labelDuringCommand = host.hostCaffeinateLabel;
+  rejectRestore(Error('恢复命令失败'));
+  await pending;
+  assert.match(host.showError.mock.calls[0].arguments[0], /恢复命令失败/);
+  assert.notEqual(labelDuringCommand, '已恢复正常休眠');
+  assert.notEqual(host.hostCaffeinateLabel, '已恢复正常休眠');
+});
+
+test('backend revisions outrank equal timestamps, clock rollback and late unversioned replies', t => {
+  const host = wakeHost(t, {});
+  host.hostApplyCaffeinate({ ...idleWake, revision: 10, checkedAt: 500 });
+  host.hostApplyCaffeinate({ ...activeWake, revision: 11, checkedAt: 500 });
+  assert.equal(host.hostCaffeinate.active, true);
+  for (const revision of [10, 11, 0, undefined]) {
+    host.hostApplyCaffeinate({ ...idleWake, revision, checkedAt: 900 });
+    assert.equal(host.hostCaffeinate.revision, 11);
+    assert.equal(host.hostCaffeinate.active, true);
   }
-  assert.deepEqual(closed.mock.calls.map(call => call.arguments), [[true], [true]]);
-  assert.equal(start.mock.callCount(), 0);
-  assert.equal(stop.mock.callCount(), 2);
-  assert.equal(host.showError.mock.callCount(), 0);
+  host.hostApplyCaffeinate({ ...idleWake, revision: 12, checkedAt: 100, lastEndReason: 'manual' });
+  assert.equal(host.hostCaffeinateLabel, '已关闭');
+  assert.equal(host.hostCaffeinate.revision, 12);
 });
 
-test('Automation denial locks controls and inactive sessions cannot change global defaults', async t => {
-  const write = t.mock.fn();
-  const host = amphetamineHost(t, {
-    StartHostAmphetamine: write, StopHostAmphetamine: write,
-    SetHostAmphetamineClosedDisplay: write, SetHostAmphetamineDisplaySleep: write,
-  });
-  for (const [patch, title] of [
-    [{ running: false }, /启动/], [{ sessionActive: false }, /开启会话/],
-    [{ automationAuthorized: false }, /自动化/],
-  ]) {
-    host.hostAmphetamineChanged({ ...activeSession, ...patch });
-    assert.match(host.hostAmphetamineToggleTitle, title);
-    await host.hostToggleAmphetamineClosedDisplay();
-    await host.hostToggleAmphetamineDisplaySleep();
-  }
-  assert.equal(host.hostAmphetamineControlDisabled, true);
-  await host.hostStartAmphetamine();
-  await host.hostStopAmphetamine();
-  host.hostAmphetamineChanged(activeSession);
-  assert.equal(host.hostAmphetamineControlDisabled, false);
-  assert.equal(host.hostAmphetamineToggleTitle, '');
-  await host.hostStartAmphetamine(2);
-  await host.hostStopAmphetamine(2);
-  await host.hostToggleAmphetamineClosedDisplay(2);
-  await host.hostToggleAmphetamineDisplaySleep(2);
-  assert.equal(write.mock.callCount(), 0);
+test('diagnostic report and status must both win the same revision race', async t => {
+  let finish;
+  const host = wakeHost(t, { DiagnoseHostWake: () => new Promise(resolve => { finish = resolve; }) });
+  const first = { status: { ...idleWake, revision: 2, checkedAt: 400 }, checks: [], rawAssertions: 'first' };
+  const initial = host.hostDiagnoseWake();
+  finish(first);
+  await initial;
+  assert.equal(host.hostWakeDebug, first);
+  const slow = host.hostDiagnoseWake();
+  host.hostApplyCaffeinate({ ...activeWake, revision: 4, checkedAt: 200 });
+  finish({ status: { ...idleWake, revision: 3, checkedAt: 500 }, checks: [], rawAssertions: 'late' });
+  await slow;
+  assert.equal(host.hostWakeDebug, first);
+  assert.equal(host.hostCaffeinate.revision, 4);
+  const newer = host.hostDiagnoseWake();
+  const latest = { status: { ...idleWake, revision: 5, checkedAt: 100 }, checks: [], rawAssertions: 'new' };
+  finish(latest);
+  await newer;
+  assert.equal(host.hostWakeDebug, latest);
+  assert.equal(host.hostCaffeinate.revision, 5);
 });
 
-test('failed control reloads once after unlocking unless a current status event arrived', async t => {
-  const denied = { ...activeSession, automationAuthorized: false, checkedAt: 300 };
-  const load = t.mock.fn(async () => {
-    assert.equal(host.hostAmphetamineBusy, false);
-    return denied;
+test('diagnostic shortcut opens overview, scrolls after rendering and applies all five checks', async t => {
+  const checks = ['ok', 'warn', 'error', 'info', 'ok']
+    .map((level, id) => ({ id, level, label: '检查 ' + id, detail: '详情', hint: '提示' }));
+  const report = {
+    status: { ...activeWake, checkedAt: 102, lidClosed: false, onACPower: false, batteryPercent: 0 },
+    checks, rawAssertions: 'pmset output', checkedAt: 102,
+  };
+  const diagnose = t.mock.fn(async () => report);
+  const host = wakeHost(t, { DiagnoseHostWake: diagnose });
+  host.hostSubTab = 'network';
+  const scroll = t.mock.fn();
+  const nextTick = t.mock.fn(callback => {
+    assert.equal(host.hostSubTab, 'overview');
+    callback();
   });
-  const host = amphetamineHost(t, {
-    GetHostAmphetamineStatus: load,
-    StartHostAmphetamine: async () => {
-      host.hostAmphetamineChanged({ ...activeSession, checkedAt: 100 });
-      throw Error('-1743');
-    },
-    StopHostAmphetamine: async () => {
-      host.hostAmphetamineChanged({ ...denied, checkedAt: 500 });
-      throw Error('-1743');
-    },
-  });
-  host.hostAmphetamineChanged({ installed: true, running: false, checkedAt: 200 });
-  await host.hostStartAmphetamine();
-  assert.equal(host.hostAmphetamineMainLabel, '自动化授权');
-  assert.equal(load.mock.callCount(), 1);
-  host.hostAmphetamineChanged({ ...activeSession, checkedAt: 400 });
-  await host.hostStopAmphetamine();
-  assert.equal(host.hostAmphetamine.checkedAt, 500);
-  assert.equal(host.hostAmphetamineBusy, false);
-  assert.equal(host.showError.mock.callCount(), 2);
-  assert.equal(load.mock.callCount(), 1);
+  host.$nextTick = nextTick;
+  document.getElementById = id => id === 'host-wake-card' ? { scrollIntoView: scroll } : null;
+
+  await host.hostQuickDiagnoseWake(1);
+  await host.hostQuickDiagnoseWake(2);
+  assert.equal(diagnose.mock.callCount(), 1);
+  assert.equal(nextTick.mock.callCount(), 1);
+  assert.deepEqual(scroll.mock.calls[0].arguments, [{ behavior: 'smooth', block: 'start' }]);
+  assert.equal(host.hostWakeDebugOpen, true);
+  assert.deepEqual(host.hostWakeDebug, report);
+  assert.deepEqual(host.hostCaffeinate, report.status);
+  assert.equal(host.hostWakePowerLabel, '开盖 · 电池 0%');
+  host.hostApplyCaffeinate({ ...activeWake, checkedAt: 103, lidClosed: true, onACPower: true });
+  assert.equal(host.hostWakePowerLabel, '合盖 · 外接电源');
+
+  delete globalThis.document;
+  delete host.$nextTick;
+  host.hostWakeDebugOpen = false;
+  await host.hostQuickDiagnoseWake(1);
+  assert.equal(diagnose.mock.callCount(), 2);
+  assert.equal(host.hostWakeDebugOpen, true);
+  assert.equal(host.hostCaffeinate.checkedAt, 103);
 });
 
-test('control feedback reports an ineffective start and a Trigger restart', async t => {
-  const host = amphetamineHost(t, {
-    StartHostAmphetamine: async () => ({ ...activeSession, closedDisplayEnabled: false }),
-    StopHostAmphetamine: async () => ({ ...activeSession, sessionIsTrigger: true, sessionRemainingSec: -1 }),
-  });
-  await host.hostStartAmphetamine();
-  await host.hostStopAmphetamine();
-  assert.match(host.showError.mock.calls[0].arguments[0], /合盖不休眠未生效/);
-  assert.match(host.showError.mock.calls[1].arguments[0], /Trigger.*重启/);
-  assert.equal(host.showSuccess.mock.callCount(), 0);
+test('end reason labels are stable across idle refreshes and take priority over clock inference', t => {
+  let now = new Date(2026, 11, 22, 16, 30).getTime();
+  t.mock.method(Date, 'now', () => now);
+  const host = wakeHost(t, {});
+  host.hostPaused = true;
+  host.hostApplyCaffeinate({ ...activeWake, expiresAt: now });
+  host.hostApplyCaffeinate({ ...idleWake, lastEndReason: 'low_battery' });
+  assert.equal(host.hostCaffeinateLabel, '低电量已自动结束');
+  host.hostApplyCaffeinate({ ...activeWake, expiresAt: now });
+  host.hostApplyCaffeinate({ ...idleWake, lastEndReason: 'expired' });
+  assert.equal(host.hostCaffeinateLabel, '已到期 · 16:30');
+  now += 60_000;
+  host.hostApplyCaffeinate({ ...idleWake, lastEndReason: 'expired' });
+  assert.equal(host.hostCaffeinateLabel, '已到期 · 16:30');
 });
 
-test('a newer control response wins over an intermediate event, but not a later snapshot', async t => {
-  const host = amphetamineHost(t, {
-    StartHostAmphetamine: async () => {
-      host.hostAmphetamineChanged({ ...activeSession, sessionActive: false, checkedAt: 100 });
-      return { ...activeSession, checkedAt: 200 };
-    },
-    StopHostAmphetamine: async () => {
-      host.hostAmphetamineChanged({ ...activeSession, sessionIsTrigger: true, checkedAt: 400 });
-      return { ...activeSession, sessionActive: false, checkedAt: 300 };
-    },
-  });
-  await host.hostStartAmphetamine();
-  assert.equal(host.hostAmphetamine.checkedAt, 200);
-  assert.equal(host.showSuccess.mock.callCount(), 1);
-  await host.hostStopAmphetamine();
-  assert.equal(host.hostAmphetamine.checkedAt, 400);
-  assert.match(host.showError.mock.calls[0].arguments[0], /Trigger/);
+test('controls drop double clicks and overlapping writes even when a toggle action reverses', async t => {
+  let finishStart;
+  const start = t.mock.fn(() => new Promise(resolve => { finishStart = resolve; }));
+  const stop = t.mock.fn(async () => idleWake);
+  const lid = t.mock.fn(async value => ({ ...activeWake, preventLidSleep: value }));
+  const host = wakeHost(t, { StartHostWake: start, StopHostCaffeinate: stop, SetHostWakeLidSleep: lid });
+  const task = host.hostToggleCaffeinate(1);
+  await host.hostQuickWakeLidSleep(1);
+  assert.equal(start.mock.callCount(), 1);
+  assert.equal(host.hostCaffeinateBusy, true);
+  finishStart(activeWake);
+  await task;
+  await host.hostToggleCaffeinate(2);
+  assert.equal(stop.mock.callCount(), 0);
+  await host.hostQuickWakeLidSleep(1);
+  await host.hostToggleWakeLidSleep(2);
+  assert.equal(lid.mock.callCount(), 1);
+  assert.equal(host.hostCaffeinate.preventLidSleep, false);
+  await host.hostToggleCaffeinate(1);
+  await host.hostToggleCaffeinate(2);
+  assert.equal(stop.mock.callCount(), 1);
+  assert.equal(start.mock.callCount(), 1);
 });
 
-test('diagnostic status supersedes a slow probe and ignores older events and reports', async t => {
+test('status refresh blocks all writes until it completes even if an event or diagnostic arrives', async t => {
   let finishLoad;
-  const report = { status: { ...activeSession, checkedAt: 200 }, checks: [] };
-  const host = amphetamineHost(t, {
-    GetHostAmphetamineStatus: () => new Promise(resolve => { finishLoad = resolve; }),
-    DiagnoseHostAmphetamine: async () => report,
+  const write = t.mock.fn();
+  const host = wakeHost(t, {
+    GetHostCaffeinateStatus: () => new Promise(resolve => { finishLoad = resolve; }),
+    DiagnoseHostWake: async () => ({ status: { ...activeWake, checkedAt: 103 }, checks: [] }),
+    StartHostWake: write, StopHostCaffeinate: write, SetHostWakeDisplay: write, SetHostWakeLidSleep: write,
+    RestoreHostSystemSleep: write, InstallHostLidSleepHelper: write, UninstallHostLidSleepHelper: write,
   });
-  const load = host.hostLoadAmphetamine();
-  await host.hostDiagnoseAmphetamine();
-  assert.equal(host.hostAmphetamineLabel, '合盖不休眠中 · 持续');
-  finishLoad({ installed: false, checkedAt: 100 });
-  await load;
-  host.hostAmphetamineChanged({ installed: false, checkedAt: 150 });
-  assert.equal(host.hostAmphetamine.checkedAt, 200);
-  assert.equal(host.hostAmphetamineLoading, false);
-  host.hostAmphetamineChanged({ ...activeSession, sessionActive: false, checkedAt: 300 });
-  await host.hostDiagnoseAmphetamine();
-  assert.equal(host.hostAmphetamine.checkedAt, 300);
-  assert.equal(host.hostAmphetamine.sessionActive, false);
+  host.askConfirm = t.mock.fn();
+  host.hostApplyCaffeinate({ ...activeWake, checkedAt: 101 });
+  const refresh = host.hostLoadCaffeinate();
+  host.hostApplyCaffeinate({ ...idleWake, checkedAt: 102 });
+  assert.equal(host.hostWakeControlsLocked, true);
+  await host.hostStartWake();
+  await host.hostToggleCaffeinate();
+  await host.hostQuickWakeLidSleep();
+  await host.hostDiagnoseWake();
+  assert.equal(host.hostCaffeinate.checkedAt, 103);
+  assert.equal(host.hostWakeControlsLocked, true);
+  await host.hostToggleWakeDisplay();
+  await host.hostToggleWakeLidSleep();
+  await host.hostToggleCaffeinate();
+  await host.hostRestoreSystemSleep();
+  await host.hostInstallLidSleepHelper();
+  await host.hostUninstallLidSleepHelper();
+  assert.equal(write.mock.callCount(), 0);
+  assert.equal(host.askConfirm.mock.callCount(), 0);
+
+  finishLoad({ ...idleWake, checkedAt: 102 });
+  await refresh;
+  assert.equal(host.hostCaffeinate.checkedAt, 103);
+  assert.equal(host.hostWakeControlsLocked, false);
 });
 
-test('timed sessions count down from checkedAt across fast samples and recheck expiry only once', async t => {
-  t.mock.timers.enable({ apis: ['Date', 'setInterval', 'setTimeout'], now: 100000 });
-  const timed = { ...activeSession, checkedAt: 70000, sessionRemainingSec: 120 };
-  const load = t.mock.fn(async () => timed);
-  const host = amphetamineHost(t, {
-    GetHostAmphetamineStatus: load, GetHostSnapshot: async () => ({ timestamp: Date.now() }),
+test('administrator cancellation unlocks busy before rechecking and handles a failed recovery read', async t => {
+  let rejectLoad;
+  const stop = t.mock.fn(async () => { throw Error('管理员取消授权'); });
+  const load = t.mock.fn(() => {
+    assert.equal(host.hostCaffeinateBusy, false);
+    return new Promise((_resolve, reject) => { rejectLoad = reject; });
   });
-  globalThis.document = { hidden: false };
-  host.tab = 'host';
-  host.hostSubTab = 'storage';
-  // Drive samples explicitly so the one-minute probe cannot mask or duplicate the expiry check.
-  host.hostInterval = 300000;
-  host.hostAmphetamineChanged(timed);
-  assert.equal(host.hostAmphetamineLabel, '合盖不休眠中 · 剩 2 分钟');
-  for (let i = 0; i < 29; i++) {
-    t.mock.timers.tick(1000);
-    await host.refreshHost();
-  }
-  t.mock.timers.tick(1000);
-  assert.equal(host.hostAmphetamineLabel, '合盖不休眠中 · 剩 1 分钟');
+  const host = wakeHost(t, { StopHostCaffeinate: stop, GetHostCaffeinateStatus: load });
+  host.hostApplyCaffeinate({ ...activeWake, checkedAt: 1 });
+  const failed = host.hostToggleCaffeinate(1);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.match(host.showError.mock.calls[0].arguments[0], /管理员取消授权/);
+  assert.equal(load.mock.callCount(), 1);
+  assert.equal(host.hostCaffeinateLoading, true);
+  rejectLoad(Error('读取失败'));
+  await failed;
+  assert.equal(host.hostCaffeinateBusy, false);
+  assert.equal(host.hostCaffeinateLoading, false);
+  assert.equal(host.hostWakeControlsLocked, true);
+  assert.equal(host.hostCaffeinateLabel, '防休眠 · 状态未知');
+  await host.hostToggleCaffeinate();
+  assert.equal(stop.mock.callCount(), 1);
+
+  host.hostApplyCaffeinate({ ...idleWake, checkedAt: 2, lastEndReason: 'manual' });
+  assert.equal(host.hostCaffeinateLabel, '已关闭');
+  assert.equal(host.hostWakeControlsLocked, false);
+});
+
+test('newer events win over stale replies and checkedAt zero works without losing ordering', async t => {
+  let finishStart;
+  const host = wakeHost(t, { StartHostWake: () => new Promise(resolve => { finishStart = resolve; }) });
+  host.hostApplyCaffeinate({ ...idleWake, checkedAt: 100 });
+  const older = host.hostToggleCaffeinate();
+  host.hostApplyCaffeinate({ ...idleWake, checkedAt: 102, lastEndReason: 'low_battery' });
+  finishStart({ ...activeWake, checkedAt: 101 });
+  await older;
+  host.hostApplyCaffeinate({ ...activeWake, checkedAt: 99 });
+  assert.equal(host.hostCaffeinateLabel, '低电量已自动结束');
+  assert.equal(host.hostCaffeinate.checkedAt, 102);
+
+  const newer = host.hostToggleCaffeinate();
+  host.hostApplyCaffeinate({ ...idleWake, checkedAt: 103 });
+  finishStart({ ...activeWake, checkedAt: 104 });
+  await newer;
+  assert.equal(host.hostCaffeinate.checkedAt, 104);
+  host.hostApplyCaffeinate({ ...idleWake, checkedAt: 0 });
+  host.hostApplyCaffeinate({ ...activeWake, checkedAt: 103 });
+  assert.equal(host.hostCaffeinate.active, false);
+  const undated = host.hostToggleCaffeinate();
+  host.hostApplyCaffeinate(idleWake);
+  finishStart(activeWake);
+  await undated;
+  assert.equal(host.hostCaffeinate.active, false);
+});
+
+test('30-second countdown rechecks expiry once even when the read returns the same active session', async t => {
+  t.mock.timers.enable({ apis: ['Date', 'setInterval'], now: 100_000 });
+  const timed = { ...activeWake, startedAt: Date.now(), expiresAt: Date.now() + 90_000 };
+  const load = t.mock.fn(async () => timed);
+  const host = wakeHost(t, { GetHostCaffeinateStatus: load });
+  host.hostApplyCaffeinate(timed);
+  assert.equal(host.hostWakeSessionLabel, '剩 2 分钟');
+  t.mock.timers.tick(30_000);
+  assert.equal(host.hostWakeSessionLabel, '剩 1 分钟');
   assert.equal(load.mock.callCount(), 0);
-  t.mock.timers.tick(60000);
+  t.mock.timers.tick(60_000);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(host.hostWakeSessionLabel, '到期待确认');
+  assert.equal(host.hostCaffeinateTimer, null);
+  assert.equal(load.mock.callCount(), 1);
+  t.mock.timers.tick(90_000);
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(load.mock.callCount(), 1);
-  assert.match(host.hostAmphetamineLabel, /待确认/);
-  assert.equal(host.hostAmphetamineTimer, null);
-  t.mock.timers.tick(90000);
-  assert.equal(load.mock.callCount(), 1);
 });
 
-test('Amphetamine clock stops while hidden, paused or away and resumes with elapsed time', t => {
-  t.mock.timers.enable({ apis: ['Date', 'setInterval'], now: 100000 });
-  const host = amphetamineHost(t, {});
-  globalThis.document = { hidden: false };
-  host.tab = 'host';
+test('expiry during a control waits for unlock, then rechecks with the end reason', async t => {
+  t.mock.timers.enable({ apis: ['Date', 'setInterval'], now: 100_000 });
+  const timed = { ...activeWake, expiresAt: Date.now() + 30_000 };
+  let finishWrite;
+  const load = t.mock.fn(async () => {
+    assert.equal(host.hostCaffeinateBusy, false);
+    return { ...idleWake, lastEndReason: 'expired' };
+  });
+  const host = wakeHost(t, {
+    GetHostCaffeinateStatus: load,
+    SetHostWakeDisplay: () => new Promise(resolve => { finishWrite = resolve; }),
+  });
+  host.hostApplyCaffeinate(timed);
+  const toggle = host.hostToggleWakeDisplay();
+  t.mock.timers.tick(30_000);
+  assert.equal(host.hostCaffeinateTimer, null);
+  assert.equal(load.mock.callCount(), 0);
+  finishWrite({ ...timed, preventDisplay: true });
+  await toggle;
+  assert.equal(load.mock.callCount(), 1);
+  assert.equal(host.hostCaffeinateLabel, '已到期 · ' + new Date(timed.expiresAt).toTimeString().slice(0, 5));
+});
+
+test('expiry during an older read schedules one fresh read', async t => {
+  t.mock.timers.enable({ apis: ['Date', 'setInterval'], now: 100_000 });
+  const timed = { ...activeWake, expiresAt: Date.now() + 30_000 };
+  let finishLoad;
+  const load = t.mock.fn(async () => load.mock.callCount() === 0
+    ? new Promise(resolve => { finishLoad = resolve; }) : { ...idleWake, lastEndReason: 'expired' });
+  const host = wakeHost(t, { GetHostCaffeinateStatus: load });
+  host.hostApplyCaffeinate(timed);
+  const oldRead = host.hostLoadCaffeinate();
+  t.mock.timers.tick(30_000);
+  assert.equal(load.mock.callCount(), 1);
+  finishLoad(timed);
+  await oldRead;
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(load.mock.callCount(), 2);
+  assert.equal(host.hostCaffeinate.active, false);
+});
+
+test('countdown clears when hidden, paused or away and resumes from wall time', t => {
+  t.mock.timers.enable({ apis: ['Date', 'setInterval'], now: 100_000 });
+  const host = wakeHost(t, {});
   t.mock.method(host, 'refreshHost', () => {});
-  const timed = { ...activeSession, sessionRemainingSec: 180, checkedAt: Date.now() };
-  host.hostAmphetamineChanged(timed);
-  assert.notEqual(host.hostAmphetamineTimer, null);
+  const timed = { ...activeWake, expiresAt: Date.now() + 180_000 };
+  host.hostApplyCaffeinate(timed);
+  assert.notEqual(host.hostCaffeinateTimer, null);
   document.hidden = true;
   host.hostSamplingChanged();
-  assert.equal(host.hostAmphetamineTimer, null);
-  t.mock.timers.tick(60000);
+  assert.equal(host.hostCaffeinateTimer, null);
+  t.mock.timers.tick(60_000);
   document.hidden = false;
   host.hostSamplingChanged();
-  assert.equal(host.hostAmphetamineLabel, '合盖不休眠中 · 剩 2 分钟');
+  assert.equal(host.hostWakeSessionLabel, '剩 2 分钟');
   host.hostPaused = true;
   host.hostSamplingChanged();
-  assert.equal(host.hostAmphetamineTimer, null);
+  assert.equal(host.hostCaffeinateTimer, null);
   host.hostPaused = false;
   host.hostSamplingChanged();
-  assert.notEqual(host.hostAmphetamineTimer, null);
+  assert.notEqual(host.hostCaffeinateTimer, null);
   host.hostStopSampling();
   host.tab = 'ai';
-  host.hostAmphetamineChanged(timed);
-  assert.equal(host.hostAmphetamineTimer, null);
+  host.hostApplyCaffeinate(timed);
+  assert.equal(host.hostCaffeinateTimer, null);
 });
 
-test('an expired diagnostic snapshot prompts a single probe even when the probe returns the same data', async t => {
-  const expired = { ...activeSession, checkedAt: Date.now() - 60000, sessionRemainingSec: 10 };
-  const load = t.mock.fn(async () => expired);
-  const host = amphetamineHost(t, {
-    GetHostAmphetamineStatus: load, DiagnoseHostAmphetamine: async () => ({ status: expired }),
-  });
-  host.tab = 'host';
-  globalThis.document = { hidden: false };
-  await host.hostDiagnoseAmphetamine();
-  assert.equal(load.mock.callCount(), 1);
-  assert.equal(host.hostAmphetamineTimer, null);
-  assert.equal(host.hostAmphetamineLoading, false);
-  assert.match(host.hostAmphetamineLabel, /待确认/);
-});
-
-test('sampling probes external changes at most once per minute while visible and idle', async t => {
-  let now = 100000;
+test('automatic samples probe external changes every 60 seconds while visible and idle', async t => {
+  let now = 100_000;
   t.mock.method(Date, 'now', () => now);
-  const load = t.mock.fn(async () => activeSession);
-  const host = amphetamineHost(t, {
-    GetHostAmphetamineStatus: load, GetHostSnapshot: async () => ({ timestamp: now }),
+  const load = t.mock.fn(async () => ({ ...idleWake, systemSleepDisabled: true, residualSleepDisabled: true }));
+  const host = wakeHost(t, {
+    GetHostCaffeinateStatus: load, GetHostSnapshot: async () => ({ timestamp: now }),
   });
-  host.tab = 'host';
   host.hostSubTab = 'storage';
-  globalThis.document = { hidden: false };
-  host.hostAmphetamineChanged({ installed: true, sessionActive: false });
-  now += 59999;
+  host.hostApplyCaffeinate(idleWake);
+  now += 59_999;
   await host.refreshHost();
   assert.equal(load.mock.callCount(), 0);
   now++;
-  for (const field of ['hostPaused', 'hostAmphetamineBusy', 'hostAmphetamineLoading']) {
-    host[field] = true;
+  for (const flag of ['hostPaused', 'hostCaffeinateBusy', 'hostCaffeinateLoading']) {
+    host[flag] = true;
     await host.refreshHost(true);
-    host[field] = false;
+    host[flag] = false;
   }
   document.hidden = true;
   await host.refreshHost(true);
@@ -716,5 +765,75 @@ test('sampling probes external changes at most once per minute while visible and
   await host.refreshHost();
   await host.refreshHost();
   assert.equal(load.mock.callCount(), 1);
-  assert.equal(host.hostAmphetamineLabel, '合盖不休眠中 · 持续');
+  assert.equal(host.hostCaffeinateLabel, '系统 SleepDisabled=1（残留）');
+  now += 60_000;
+  await host.refreshHost();
+  assert.equal(load.mock.callCount(), 2);
+});
+
+test('setupEvents removes the previous listener and registers only the unified wake event', () => {
+  const source = readFileSync(new URL('./src/main.js', import.meta.url), 'utf8');
+  const setup = source.slice(source.indexOf('    setupEvents() {'));
+  const calls = [];
+  const EventsOff = (...events) => calls.push(['off', ...events]);
+  const EventsOn = (event, listener) => calls.push(['on', event, listener]);
+  const handler = Function('EventsOff', 'EventsOn', setup.slice(setup.indexOf('{') + 1, setup.indexOf('\n    },')));
+  const host = hostState();
+  handler.call(host, EventsOff, EventsOn);
+  const registrations = calls.filter(([, event]) => event?.startsWith('host:') && event.endsWith(':changed'));
+  assert.deepEqual(registrations.map(([action, event]) => [action, event]), [['on', 'host:caffeinate:changed']]);
+  assert.equal(calls[0][0], 'off');
+  assert.ok(calls[0].includes('host:caffeinate:changed'));
+  assert.equal(calls[0].filter(event => event.startsWith('host:') && event.endsWith(':changed')).length, 1);
+  registrations[0][2]({ ...activeWake, checkedAt: 10 });
+  registrations[0][2]({ ...idleWake, checkedAt: 9 });
+  assert.equal(host.hostCaffeinate.active, true);
+});
+
+test('header and overview control buttons bind click counts and render the diagnostic report', () => {
+  const read = name => readFileSync(new URL('./partials/' + name + '.html', import.meta.url), 'utf8');
+  const header = read('host');
+  const overview = read('host-overview');
+  assert.match(header, /class="host-control-group host-wake-quick"/);
+  assert.match(header, /class="btn-sm host-wake-restore" x-show="hostWakeResidualWarning"\s+:disabled="hostWakeRestoreLocked"/);
+  assert.match(header, /☕ 开启防休眠/);
+  assert.match(header, /按概览中的当前选项启动/);
+  assert.match(header, /本次启动时开启合盖不休眠/);
+  for (const action of ['hostRestoreSystemSleep', 'hostToggleCaffeinate', 'hostQuickWakeLidSleep', 'hostQuickDiagnoseWake']) {
+    assert.ok(header.includes('@click="' + action + '($event.detail)"'));
+  }
+  assert.match(overview, /id="host-wake-card"/);
+  assert.match(overview, /class="host-wake-residual" role="status" x-show="hostWakeResidualWarning"/);
+  assert.match(overview, /x-show="hostWakeShowRestore"\s+:disabled="hostWakeRestoreLocked"/);
+  for (const action of ['hostRestoreSystemSleep', 'hostToggleCaffeinate', 'hostToggleWakeLidSleep', 'hostToggleWakeDisplay',
+    'hostDiagnoseWake', 'hostInstallLidSleepHelper', 'hostUninstallLidSleepHelper']) {
+    assert.ok(overview.includes('@click="' + action + '($event.detail)"'));
+  }
+  assert.match(overview, /<details class="host-wake-debug" :open="hostWakeDebugOpen"/);
+  assert.match(overview, /x-for="check in hostWakeDebug.checks"/);
+  assert.match(overview, /<pre x-text="hostWakeDebug.rawAssertions"/);
+});
+
+test('wake card separates setup and runtime controls and explains what happens on lid close', () => {
+  const overview = readFileSync(new URL('./partials/host-overview.html', import.meta.url), 'utf8');
+  const setup = overview.match(/<div class="host-row-actions host-wake-controls" x-show="!hostCaffeinate\.active">([\s\S]*?)<\/div>/)?.[1];
+  assert.ok(setup, 'wake setup is shown only while idle');
+  assert.match(setup, /x-model\.number="hostCaffeinateDuration"/);
+  for (const option of ['hostKeepDisplay', 'hostPreventLidSleep', 'hostLowBatteryGuard']) {
+    assert.ok(setup.includes('x-model="' + option + '"'));
+  }
+  assert.match(setup, /<input\b[^>]*x-model="hostKeepDisplay"[^>]*title="[^"]*物理合盖时内置屏幕会熄灭[^"]*"/);
+
+  const toggles = [...overview.matchAll(/<button\b[^>]*@click="hostToggleWake(?:LidSleep|Display)\(\$event\.detail\)"[^>]*>/g)]
+    .map(([button]) => button);
+  assert.equal(toggles.length, 2);
+  for (const [index, property, label] of [[0, 'preventLidSleep', '合盖不休眠'], [1, 'preventDisplay', '保持亮屏']]) {
+    assert.ok(toggles[index].includes('x-show="hostCaffeinate.active"'));
+    assert.ok(toggles[index].includes(':class="{ active: hostCaffeinate.' + property + ' }"'));
+    assert.ok(toggles[index].includes(":aria-pressed=\"hostCaffeinate." + property + " ? 'true' : 'false'\""));
+    assert.ok(toggles[index].includes("x-text=\"'" + label + "：' + (hostCaffeinate." + property + " ? '已开启' : '已关闭')\""));
+    assert.ok(toggles[index].includes(':title="hostCaffeinate.' + property + ' ?'));
+  }
+  assert.ok(toggles[1].includes('物理合盖时内置屏幕会熄灭'));
+  assert.ok(overview.includes('<p class="host-muted">「保持亮屏」用于开盖或外接显示器防熄屏；物理合盖时内置屏幕会按 macOS 硬件机制熄灭，开启「合盖不休眠」后系统与后台任务会持续运行。</p>'));
 });

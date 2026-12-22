@@ -113,54 +113,44 @@ func (a *App) GetHostCaffeinateStatus() hostmonitor.CaffeinateStatus {
 	return a.hostCaffeinate.Status()
 }
 
-func (a *App) StartHostCaffeinate(durationSec int, preventDisplay bool) (hostmonitor.CaffeinateStatus, error) {
-	a.mu.RLock()
-	defer a.mu.RUnlock()
-	if a.shuttingDown {
-		return hostmonitor.CaffeinateStatus{}, fmt.Errorf("Hatch 正在退出")
-	}
-	return a.hostCaffeinate.Start(durationSec, preventDisplay, func(status hostmonitor.CaffeinateStatus) {
+func (a *App) StartHostWake(opts hostmonitor.WakeStartOptions) (hostmonitor.CaffeinateStatus, error) {
+	return a.hostCaffeinate.StartWake(opts, func(status hostmonitor.CaffeinateStatus) {
 		a.emit("host:caffeinate:changed", status)
 	})
 }
 
-func (a *App) StopHostCaffeinate() hostmonitor.CaffeinateStatus {
+func (a *App) StopHostCaffeinate() (hostmonitor.CaffeinateStatus, error) {
 	return a.hostCaffeinate.Stop()
 }
 
-func (a *App) GetHostAmphetamineStatus() (hostmonitor.AmphetamineStatus, error) {
-	return hostmonitor.InspectAmphetamine()
+func (a *App) SetHostWakeDisplay(preventDisplay bool) (hostmonitor.CaffeinateStatus, error) {
+	return a.hostCaffeinate.SetDisplay(preventDisplay)
 }
 
-func (a *App) StartHostAmphetamine(opts hostmonitor.AmphetamineStartOptions) (hostmonitor.AmphetamineStatus, error) {
-	return a.emitAmphetamineChange(hostmonitor.StartAmphetamine(opts))
+func (a *App) SetHostWakeLidSleep(preventLidSleep bool) (hostmonitor.CaffeinateStatus, error) {
+	return a.hostCaffeinate.SetLidSleep(preventLidSleep)
 }
 
-func (a *App) StopHostAmphetamine() (hostmonitor.AmphetamineStatus, error) {
-	return a.emitAmphetamineChange(hostmonitor.StopAmphetamine())
-}
-
-func (a *App) SetHostAmphetamineClosedDisplay(enabled bool) (hostmonitor.AmphetamineStatus, error) {
-	return a.emitAmphetamineChange(hostmonitor.SetAmphetamineClosedDisplay(enabled))
-}
-
-func (a *App) SetHostAmphetamineDisplaySleep(allowed bool) (hostmonitor.AmphetamineStatus, error) {
-	return a.emitAmphetamineChange(hostmonitor.SetAmphetamineDisplaySleep(allowed))
-}
-
-func (a *App) DiagnoseHostAmphetamine() (hostmonitor.AmphetamineDebugReport, error) {
-	return hostmonitor.DiagnoseAmphetamine()
-}
-
-func (a *App) OpenHostAmphetamine(action string) error {
-	return hostmonitor.OpenAmphetamineAction(action)
-}
-
-func (a *App) emitAmphetamineChange(status hostmonitor.AmphetamineStatus, err error) (hostmonitor.AmphetamineStatus, error) {
-	if status.CheckedAt > 0 {
-		a.emit("host:amphetamine:changed", status)
-	}
+// These system-wide operations can also run without a session callback.
+func (a *App) emitHostWake(status hostmonitor.CaffeinateStatus, err error) (hostmonitor.CaffeinateStatus, error) {
+	a.emit("host:caffeinate:changed", status)
 	return status, err
+}
+
+func (a *App) RestoreHostSystemSleep() (hostmonitor.CaffeinateStatus, error) {
+	return a.emitHostWake(a.hostCaffeinate.RestoreSystemSleep())
+}
+
+func (a *App) InstallHostLidSleepHelper() (hostmonitor.CaffeinateStatus, error) {
+	return a.emitHostWake(a.hostCaffeinate.InstallLidSleepHelper())
+}
+
+func (a *App) UninstallHostLidSleepHelper() (hostmonitor.CaffeinateStatus, error) {
+	return a.emitHostWake(a.hostCaffeinate.UninstallLidSleepHelper())
+}
+
+func (a *App) DiagnoseHostWake() hostmonitor.WakeDebugReport {
+	return a.hostCaffeinate.Diagnose()
 }
 
 func (a *App) GetHostAlertSettings() config.HostAlertSettings {

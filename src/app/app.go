@@ -140,7 +140,7 @@ func (a *App) shutdown(_ context.Context) {
 	}
 	a.mu.Unlock()
 	a.scheduleMu.Unlock()
-	a.hostCaffeinate.Stop()
+	a.hostCaffeinate.Shutdown()
 
 	a.memoReminderMu.Lock()
 	defer a.memoReminderMu.Unlock()

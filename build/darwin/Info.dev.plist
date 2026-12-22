@@ -21,8 +21,6 @@
         <string>10.13.0</string>
         <key>NSHighResolutionCapable</key>
         <string>true</string>
-        <key>NSAppleEventsUsageDescription</key>
-        <string>Hatch 需要通过自动化读取 Amphetamine 会话状态，并按你的操作切换合盖不休眠模式。</string>
         <key>NSHumanReadableCopyright</key>
         <string>{{.Info.Copyright}}</string>
         {{if .Info.FileAssociations}}

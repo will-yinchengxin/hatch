@@ -33,32 +33,21 @@
             <button type="button" class="btn-sm" @click="refreshHostPage()" :disabled="hostLoading"
               aria-label="刷新主机状态" title="刷新主机状态">↻</button>
           </div>
-          <div class="host-control-group">
-            <span class="host-tag" role="status" x-show="!hostCaffeinate.active" x-text="hostCaffeinateEnd"></span>
-            <select class="host-compact-select" aria-label="防休眠时长" x-model.number="hostCaffeinateDuration"
-              x-show="!hostCaffeinate.active" :disabled="hostCaffeinateBusy">
-              <option value="60">1 分钟</option>
-              <option value="1800">30 分钟</option>
-              <option value="3600">1 小时</option>
-              <option value="7200">2 小时</option>
-              <option value="0">持续至关闭</option>
-            </select>
-            <label class="host-display-option" x-show="!hostCaffeinate.active">
-              <input type="checkbox" x-model="hostKeepDisplay" :disabled="hostCaffeinateBusy">
-              保持亮屏
-            </label>
-            <span class="host-tag host-tag-active" role="status" x-show="hostCaffeinate.active"
-              x-text="hostCaffeinateLabel + (hostCaffeinate.preventDisplay ? ' · 亮屏' : '')"></span>
-            <button type="button" class="btn-sm" @click="hostToggleCaffeinate($event.detail)" :disabled="hostCaffeinateBusy"
+          <div class="host-control-group host-wake-quick">
+            <span class="host-tag" role="status"
+              :class="{ 'host-wake-warning-tag': hostWakeResidualWarning || hostCaffeinateError,
+                'host-tag-active': hostCaffeinate.active && !hostWakeResidualWarning && !hostCaffeinateError }"
+              x-text="hostCaffeinateLabel"></span>
+            <button type="button" class="btn-sm host-wake-restore" x-show="hostWakeResidualWarning"
+              :disabled="hostWakeRestoreLocked" @click="hostRestoreSystemSleep($event.detail)">恢复正常休眠</button>
+            <button type="button" class="btn-sm" :disabled="hostWakeControlsLocked" @click="hostToggleCaffeinate($event.detail)"
+              :title="hostCaffeinate.active ? '结束当前防休眠会话' : '按概览中的当前选项启动' + (hostPreventLidSleep ? '，包含合盖不休眠' : '，仅防止空闲休眠')"
               x-text="hostCaffeinate.active ? '关闭防休眠' : '☕ 开启防休眠'"></button>
-          </div>
-          <div class="host-control-group host-amp-quick">
-            <span class="host-tag" role="status" :title="hostAmphetamineError"
-              :class="{ 'host-tag-active': !hostAmphetamineUnknown && !hostAmphetamineExpired && hostAmphetamine?.sessionActive && hostAmphetamine?.closedDisplayEnabled && hostAmphetamine?.automationAuthorized !== false,
-                'host-amp-warning-tag': hostAmphetamineUnknown || hostAmphetamine?.automationAuthorized === false }" x-text="hostAmphetamineLabel"></span>
-            <button type="button" class="btn-sm" @click="hostAmphetamineMainAction($event.detail)" :disabled="hostAmphetamineMainDisabled" x-text="hostAmphetamineMainLabel"></button>
-            <button type="button" class="btn-sm" @click="hostAmphetamineUnknown || !hostAmphetamine?.installed ? hostLoadAmphetamine() : hostQuickDiagnoseAmphetamine()"
-              :disabled="hostAmphetamineLoading || hostAmphetamineDebugBusy" x-text="hostAmphetamineUnknown || !hostAmphetamine?.installed ? '重检' : '调试'"></button>
+            <button type="button" class="btn-sm" :disabled="hostWakeControlsLocked" @click="hostQuickWakeLidSleep($event.detail)"
+              :title="hostCaffeinate.active ? '切换当前会话的合盖策略' : '本次启动时开启合盖不休眠，沿用概览中的时长、亮屏和低电量选项'"
+              x-text="hostWakeLidLabel"></button>
+            <button type="button" class="btn-sm" :disabled="hostWakeDebugBusy || hostCaffeinateBusy"
+              @click="hostQuickDiagnoseWake($event.detail)">调试</button>
           </div>
         </div>
       </div>

@@ -56,53 +56,112 @@
             </div>
           </details>
 
-          <section id="host-amphetamine-card" class="settings-section host-panel host-amp-card">
-            <div class="section-header-row host-amp-header">
-              <h3>Amphetamine · 合盖不休眠</h3>
-              <span class="host-tag" :class="{ 'host-amp-warning-tag': hostAmphetamineUnknown }"
-                x-text="hostAmphetamineUnknown ? hostAmphetamineLabel : !hostAmphetamineLoaded ? '检测中' : !hostAmphetamine?.installed ? '未安装' : [hostAmphetamine.version ? 'v' + hostAmphetamine.version : '版本未知', hostAmphetamine.running ? '运行中' : '未启动'].join(' · ')"></span>
-              <button type="button" class="btn-sm" @click="hostLoadAmphetamine()" :disabled="hostAmphetamineLoading || hostAmphetamineBusy">刷新状态</button>
+          <section id="host-wake-card" class="settings-section host-panel host-wake-card">
+            <div class="section-header-row host-wake-header">
+              <h3>防休眠与合盖控制</h3>
+              <span class="host-tag" :class="{ 'host-tag-active': hostCaffeinate.active }"
+                x-text="hostCaffeinate.active ? (hostCaffeinate.preventLidSleep ? '运行中 · 合盖' : '运行中 · 仅空闲') : '未开启'"></span>
+              <span class="host-tag" :class="{ 'host-tag-active': hostCaffeinate.helperInstalled }"
+                x-text="hostCaffeinate.helperInstalled ? '免密已就绪' : '按需弹窗'"></span>
+              <button type="button" class="btn-sm" @click="hostLoadCaffeinate()" :disabled="hostCaffeinateLoading || hostCaffeinateBusy"
+                x-text="hostCaffeinateLoading ? '正在刷新…' : '刷新状态'"></button>
             </div>
-            <template x-if="!hostAmphetamineUnknown && hostAmphetamineLoaded && hostAmphetamine && !hostAmphetamine.installed">
-              <div class="host-amp-section">
-                <p class="host-muted">Hatch 内置防休眠仅防空闲休眠；合盖不休眠需要免费的 Amphetamine 应用。</p>
-                <div class="host-row-actions"><button type="button" class="btn-sm active" @click="hostOpenAmphetamine('store')">前往 App Store 安装</button><button type="button" class="btn-sm" @click="hostLoadAmphetamine()">重新检测安装</button></div>
-                <p class="host-muted" x-show="hostAmphetamine.masAvailable">也可运行 <code>mas install 937984704</code></p>
-              </div>
-            </template>
-            <template x-if="hostAmphetamineUnknown || hostAmphetamine?.installed">
-              <div class="host-amp-section">
-                <p class="host-warning" role="status" x-show="hostAmphetamineUnknown" x-text="hostAmphetamineError"></p>
-                <div class="host-warning host-amp-permission" x-show="!hostAmphetamineUnknown && hostAmphetamine?.automationAuthorized === false">
-                  <span x-text="hostAmphetamine?.automationError || '需要允许 Hatch 控制 Amphetamine。'"></span>
-                  <div class="host-row-actions"><button type="button" class="btn-sm" @click="hostOpenAmphetamine('automation_settings')">打开自动化权限设置</button><button type="button" class="btn-sm" @click="hostLoadAmphetamine()">重新检测</button></div>
-                </div>
-                <div class="host-row-actions host-amp-controls">
-                  <label>时长 <select class="host-compact-select" x-model.number="hostAmphetamineDuration" :disabled="hostAmphetamineControlDisabled"><option value="0">持续至关闭</option><option value="30">30 分钟</option><option value="60">1 小时</option><option value="120">2 小时</option></select></label>
-                  <label class="host-display-option"><input type="checkbox" x-model="hostAmphetamineAllowDisplaySleep" :disabled="hostAmphetamineControlDisabled">允许屏幕休眠</label>
-                  <button type="button" class="btn-sm active" :disabled="hostAmphetamineControlDisabled"
-                    @click="hostAmphetamine?.sessionActive ? hostStopAmphetamine($event.detail) : hostStartAmphetamine($event.detail)"
-                    x-text="hostAmphetamineUnknown || hostAmphetamineExpired ? '会话待确认' : hostAmphetamine?.sessionActive ? '结束会话' : '开启合盖不休眠'"></button>
-                  <button type="button" class="btn-sm" :disabled="hostAmphetamineControlDisabled || !!hostAmphetamineToggleTitle"
-                    :title="hostAmphetamineToggleTitle" @click="hostToggleAmphetamineClosedDisplay($event.detail)"
-                    x-text="'合盖不休眠：' + (hostAmphetamineUnknown ? '未知' : hostAmphetamine?.closedDisplayEnabled ? '开' : '关')"></button>
-                  <button type="button" class="btn-sm" :disabled="hostAmphetamineControlDisabled || !!hostAmphetamineToggleTitle"
-                    :title="hostAmphetamineToggleTitle" @click="hostToggleAmphetamineDisplaySleep($event.detail)"
-                    x-text="'允许熄屏：' + (hostAmphetamineUnknown ? '未知' : hostAmphetamine?.displaySleepAllowed ? '开' : '关')"></button>
-                </div>
-                <template x-if="!hostAmphetamineUnknown && hostAmphetamine">
-                  <div class="host-amp-summary">
-                    <span x-text="hostAmphetamineExpired ? '会话待确认' : hostAmphetamine.sessionActive ? '会话活跃' : '会话未开启'"></span>
-                    <span x-text="'合盖模式：' + (hostAmphetamine.closedDisplayEnabled ? '开' : '关')"></span>
-                    <span x-text="'屏幕休眠：' + (hostAmphetamine.displaySleepAllowed ? '允许' : '不允许')"></span>
-                    <span x-text="'SleepDisabled：' + (hostAmphetamine.systemSleepDisabled == null ? '未知' : hostAmphetamine.systemSleepDisabled ? '1 · 已禁休眠' : '0 · 正常')"></span>
-                    <span x-text="'Power Protect：' + (hostAmphetamine.powerProtectInstalled ? '已检测' : '未安装')"></span>
-                  </div>
-                </template>
-                <ul class="host-warning host-amp-warnings" x-show="!hostAmphetamineUnknown && hostAmphetamine?.warnings?.length"><template x-for="(warning, i) in hostAmphetamine?.warnings || []" :key="i"><li x-text="warning"></li></template></ul>
-                <div class="host-row-actions host-amp-actions"><button type="button" class="btn-sm" @click="hostDiagnoseAmphetamine()" :disabled="hostAmphetamineDebugBusy" x-text="hostAmphetamineDebugBusy ? '正在自检…' : '一键自检调试'"></button><button type="button" class="btn-sm" @click="hostOpenAmphetamine('app')">打开 Amphetamine</button><button type="button" class="btn-sm" @click="hostOpenAmphetamine('automation_settings')">自动化权限设置</button><button type="button" class="btn-sm" @click="hostOpenAmphetamine('power_protect_docs')">Power Protect 说明</button></div>
-                <template x-if="hostAmphetamineDebug"><div class="host-amp-debug"><div class="section-header-row"><strong>自检结果</strong><button type="button" class="btn-sm" @click="hostAmphetamineDebugOpen = !hostAmphetamineDebugOpen" x-text="hostAmphetamineDebugOpen ? '收起' : '展开'"></button></div><div x-show="hostAmphetamineDebugOpen"><template x-for="check in hostAmphetamineDebug.checks || []" :key="check.id"><div class="host-amp-check"><span class="host-tag" :class="{ 'host-amp-warning-tag': check.level === 'warn' || check.level === 'error', 'host-tag-active': check.level === 'ok' }" x-text="check.level"></span><strong x-text="check.label"></strong><p x-text="check.detail"></p><small x-show="check.hint" x-text="check.hint"></small></div></template><details x-show="hostAmphetamineDebug.rawAssertions"><summary>原始 pmset -g assertions</summary><pre x-text="hostAmphetamineDebug.rawAssertions"></pre></details></div></div></template>
-              </div>
+
+            <p class="host-warning host-wake-error" role="status" x-show="hostCaffeinateError" x-text="hostCaffeinateError"></p>
+            <div class="host-wake-residual" role="status" x-show="hostWakeResidualWarning">
+              <p><strong x-text="hostWakeSleepDisabled === true ? '系统 SleepDisabled 仍为 1。' : '尚未确认休眠残留已清除。'"></strong>
+                合盖后 Mac 可能继续运行，导致发热和耗电。</p>
+              <button type="button" class="btn-sm host-wake-restore" :disabled="hostWakeRestoreLocked"
+                @click="hostRestoreSystemSleep($event.detail)">一键恢复正常休眠</button>
+            </div>
+
+            <div class="host-row-actions host-wake-controls" x-show="!hostCaffeinate.active">
+              <label class="host-wake-option">时长
+                <select class="host-compact-select" x-model.number="hostCaffeinateDuration"
+                  :disabled="hostWakeControlsLocked">
+                  <option value="0">持续至关闭</option>
+                  <option value="1800">30 分钟</option>
+                  <option value="3600">1 小时</option>
+                  <option value="7200">2 小时</option>
+                  <option value="14400">4 小时</option>
+                  <option value="60">1 分钟</option>
+                </select>
+              </label>
+              <label class="host-wake-option">
+                <input type="checkbox" x-model="hostKeepDisplay" :disabled="hostWakeControlsLocked"
+                  title="防止开盖或外接显示器熄屏。物理合盖时内置屏幕会熄灭。">保持亮屏
+              </label>
+              <label class="host-wake-option"><input type="checkbox" x-model="hostPreventLidSleep"
+                :disabled="hostWakeControlsLocked">合盖不休眠</label>
+              <label class="host-wake-option">
+                <input type="checkbox" x-model="hostLowBatteryGuard" :disabled="hostWakeControlsLocked">
+                <span x-text="'低电量自动关闭（≤' + hostLowBatteryPercent + '%）'"></span>
+              </label>
+            </div>
+
+            <div class="host-row-actions host-wake-controls">
+              <button type="button" class="btn-sm active" :disabled="hostWakeControlsLocked"
+                @click="hostToggleCaffeinate($event.detail)" x-text="hostCaffeinate.active ? '关闭防休眠' : '开启防休眠'"></button>
+              <button type="button" class="btn-sm" x-show="hostCaffeinate.active" :disabled="hostWakeControlsLocked"
+                :class="{ active: hostCaffeinate.preventLidSleep }" :aria-pressed="hostCaffeinate.preventLidSleep ? 'true' : 'false'"
+                :title="hostCaffeinate.preventLidSleep ? '点击恢复正常合盖休眠' : '点击开启合盖不休眠，合盖后继续运行后台任务'"
+                @click="hostToggleWakeLidSleep($event.detail)"
+                x-text="'合盖不休眠：' + (hostCaffeinate.preventLidSleep ? '已开启' : '已关闭')"></button>
+              <button type="button" class="btn-sm" x-show="hostCaffeinate.active" :disabled="hostWakeControlsLocked"
+                :class="{ active: hostCaffeinate.preventDisplay }" :aria-pressed="hostCaffeinate.preventDisplay ? 'true' : 'false'"
+                :title="hostCaffeinate.preventDisplay ? '点击允许开盖或外接显示器熄屏。物理合盖时内置屏幕会熄灭。' : '点击防止开盖或外接显示器熄屏。物理合盖时内置屏幕会熄灭。'"
+                @click="hostToggleWakeDisplay($event.detail)"
+                x-text="'保持亮屏：' + (hostCaffeinate.preventDisplay ? '已开启' : '已关闭')"></button>
+            </div>
+            <p class="host-muted">「保持亮屏」用于开盖或外接显示器防熄屏；物理合盖时内置屏幕会按 macOS 硬件机制熄灭，开启「合盖不休眠」后系统与后台任务会持续运行。</p>
+
+            <dl class="host-wake-summary">
+              <div><dt>会话</dt><dd x-text="hostCaffeinate.active ? '运行中 · ' + hostWakeSessionLabel : hostWakeSessionLabel"></dd></div>
+              <div><dt>合盖不休眠</dt><dd x-text="hostCaffeinate.active && hostCaffeinate.preventLidSleep ? '开' : '关'"></dd></div>
+              <div><dt>屏幕策略</dt><dd x-text="hostWakeDisplayLabel"></dd></div>
+              <div><dt>系统 SleepDisabled</dt><dd x-text="hostWakeSleepDisabled == null ? '未知' : hostWakeSleepDisabled ? '1 · 已禁休眠' : '0 · 正常'"></dd></div>
+              <div><dt>盖子与电源</dt><dd x-text="hostWakePowerLabel"></dd></div>
+              <div><dt>免密授权</dt><dd x-text="hostCaffeinate.helperInstalled ? '已就绪（定时/低电量/退出可自动恢复）' : '未配置（按需弹窗授权）'"></dd></div>
+            </dl>
+
+            <ul class="host-warning host-wake-warnings" x-show="hostCaffeinate.warnings?.length">
+              <template x-for="(warning, index) in hostCaffeinate.warnings || []" :key="index">
+                <li x-text="warning"></li>
+              </template>
+            </ul>
+
+            <div class="host-row-actions host-wake-actions">
+              <button type="button" class="btn-sm" @click="hostDiagnoseWake($event.detail)" :disabled="hostWakeDebugBusy || hostCaffeinateBusy"
+                x-text="hostWakeDebugBusy ? '正在自检…' : '一键自检调试'"></button>
+              <button type="button" class="btn-sm" x-show="!hostCaffeinate.helperInstalled" :disabled="hostWakeControlsLocked"
+                @click="hostInstallLidSleepHelper($event.detail)">配置免密授权</button>
+              <button type="button" class="btn-sm" x-show="hostCaffeinate.helperInstalled" :disabled="hostWakeControlsLocked"
+                @click="hostUninstallLidSleepHelper($event.detail)">卸载免密授权</button>
+              <button type="button" class="btn-sm host-wake-restore" x-show="hostWakeShowRestore"
+                :disabled="hostWakeRestoreLocked" @click="hostRestoreSystemSleep($event.detail)">恢复正常休眠</button>
+            </div>
+
+            <template x-if="hostWakeDebug">
+              <details class="host-wake-debug" :open="hostWakeDebugOpen" @toggle="hostWakeDebugOpen = $event.target.open">
+                <summary>自检结果</summary>
+                <ul class="host-wake-checks">
+                  <template x-for="check in hostWakeDebug.checks" :key="check.id">
+                    <li>
+                      <span class="host-tag" :class="{
+                        'host-tag-active': check.level === 'ok',
+                        'host-wake-warning-tag': check.level === 'warn' || check.level === 'error',
+                      }" x-text="check.level"></span>
+                      <strong x-text="check.label"></strong>
+                      <p x-text="check.detail"></p>
+                      <small x-show="check.hint" x-text="check.hint"></small>
+                    </li>
+                  </template>
+                </ul>
+                <details x-show="hostWakeDebug.rawAssertions">
+                  <summary>原始 pmset -g assertions</summary>
+                  <pre x-text="hostWakeDebug.rawAssertions"></pre>
+                </details>
+              </details>
             </template>
           </section>
 
