@@ -3,7 +3,7 @@
 ##  Usage: make <target>
 ## ─────────────────────────────────────────────────────────────────────────────
 
-VERSION   ?= 0.1.0
+VERSION   ?= 1.0.0
 PLATFORM  := darwin/arm64
 WAILS     := $(shell go env GOPATH)/bin/wails
 # Backend (Go module + wails.json) lives in src/, frontend in frontend/;
