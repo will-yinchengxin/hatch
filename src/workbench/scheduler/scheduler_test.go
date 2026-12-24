@@ -1,6 +1,7 @@
 package scheduler
 
 import (
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -65,5 +66,105 @@ func TestScheduleRuns(t *testing.T) {
 	case <-ch:
 	case <-time.After(3 * time.Second):
 		t.Fatal("job did not fire within 3s")
+	}
+}
+
+func TestActualDeadlineAndOverlapBudget(t *testing.T) {
+	s := NewWithLimit(2)
+	defer s.Stop()
+	var calls atomic.Int32
+	hold := make(chan struct{})
+	defer close(hold)
+	entered := make(chan struct{}, 2)
+	run := func() { calls.Add(1); entered <- struct{}{}; <-hold }
+	if err := s.Schedule("one", "@every 1s", run); err != nil {
+		t.Fatal(err)
+	}
+	when, _ := s.NextRun("one")
+	if again, _ := s.NextRun("one"); !again.Equal(when) {
+		t.Fatal("deadline drift")
+	}
+	select {
+	case <-entered:
+	case <-time.After(4 * time.Second):
+		t.Fatal("job not started")
+	}
+	// Let one deadline overlap while a second slot is still free.
+	time.Sleep(1200 * time.Millisecond)
+	if calls.Load() != 1 {
+		t.Fatal("same script overlapped")
+	}
+	for _, id := range []string{"two", "three"} {
+		if err := s.Schedule(id, "@every 1s", run); err != nil {
+			t.Fatal(err)
+		}
+	}
+	time.Sleep(1200 * time.Millisecond)
+	if next, _ := s.NextRun("one"); !next.After(when.Add(time.Second)) || calls.Load() != 2 {
+		t.Fatalf("budget violated %d %v", calls.Load(), next)
+	}
+}
+
+func TestDailyPendingCoalescesAndCancels(t *testing.T) {
+	for _, stop := range []bool{false, true} {
+		s := NewWithLimit(1)
+		entered := make(chan struct{})
+		release := make(chan struct{})
+		fired := make(chan string, 3)
+		for _, id := range []string{"active", "removed", "daily"} {
+			if err := s.Schedule(id, "@every 24h", func() {
+				if id == "active" {
+					close(entered)
+					<-release
+				}
+				fired <- id
+			}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		s.mu.Lock()
+		s.due("active")
+		s.due("removed")
+		s.due("daily")
+		s.due("daily")
+		s.due("active")
+		n := len(s.pending)
+		s.mu.Unlock()
+		<-entered
+		s.Remove("removed")
+		if stop {
+			s.Stop()
+		}
+		close(release)
+		if n != 2 || <-fired != "active" {
+			t.Fatal("pending count", n)
+		}
+		if !stop {
+			select {
+			case id := <-fired:
+				if id != "daily" {
+					t.Fatal(id)
+				}
+			case <-time.After(time.Second):
+				t.Fatal("lost daily trigger")
+			}
+		}
+		deadline := time.Now().Add(time.Second)
+		for {
+			s.mu.Lock()
+			idle := len(s.active) == 0 && len(s.pending) == 0
+			s.mu.Unlock()
+			if idle {
+				break
+			}
+			if time.Now().After(deadline) {
+				t.Fatal("did not drain")
+			}
+			time.Sleep(time.Millisecond)
+		}
+		if len(fired) != 0 {
+			t.Fatal("duplicate or cancelled job fired")
+		}
+		s.Stop()
 	}
 }

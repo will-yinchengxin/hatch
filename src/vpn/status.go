@@ -1,6 +1,7 @@
 package vpn
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/url"
@@ -9,6 +10,8 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
+	"time"
 
 	"gopkg.in/yaml.v3"
 )
@@ -73,15 +76,33 @@ func (r coreProxiesResponse) delayOf(name string) int {
 
 // ─── Status ──────────────────────────────────────────────────────────────────
 
-// GetVPNStatus reads verge.yaml + profiles.yaml to surface proxy/TUN state and active node.
+// ReadStatus combines Verge metadata with a single batch of live core responses.
 func (m Manager) ReadStatus() Status {
 	dir, err := m.DataDir()
 	if err != nil {
 		return Status{}
 	}
+	profiles, _ := os.ReadFile(filepath.Join(dir, "profiles.yaml"))
+	status, _ := m.readStatusSnapshot(dir, profiles)
+	return status
+}
 
+func (m Manager) readStatusSnapshot(dir string, profiles []byte) (Status, bool) {
+	status := readStatusMetadata(dir, profiles)
+	live := m.collectLiveStatus()
+	applyLiveStatus(&status, live, profiles)
+	applyCoreConfig(&status, dir, live.configs)
+	// Detect TUN virtual interface (Clash uses 198.18.0.0/15 subnet)
+	if status.TUNEnabled {
+		if iface, ip := detectTUNInterface(); iface != "" {
+			status.TUNInterface = iface + ": " + ip
+		}
+	}
+	return status, live.versionOK
+}
+
+func readStatusMetadata(dir string, data []byte) Status {
 	var status Status
-
 	// Parse verge.yaml for proxy/TUN flags
 	if data, err := os.ReadFile(filepath.Join(dir, "verge.yaml")); err == nil {
 		var verge struct {
@@ -95,7 +116,7 @@ func (m Manager) ReadStatus() Status {
 	}
 
 	// Parse profiles.yaml for traffic stats (upload/download/total/expire)
-	if data, err := os.ReadFile(filepath.Join(dir, "profiles.yaml")); err == nil {
+	if data != nil {
 		var raw struct {
 			Current string `yaml:"current"`
 			Items   []struct {
@@ -121,81 +142,126 @@ func (m Manager) ReadStatus() Status {
 		}
 	}
 
-	// Live proxy selections: query Clash core API via Unix socket.
-	// Falls back to profiles.yaml selected[] if API is unavailable.
-	if apiData, err := m.queryAPI("/proxies"); err == nil {
-		var result coreProxiesResponse
-		if json.Unmarshal(apiData, &result) == nil {
-			groupType := map[string]string{"Selector": "select", "URLTest": "url-test", "Fallback": "fallback", "LoadBalance": "load-balance"}
-			for name, p := range result.Proxies {
-				if groupType[p.Type] == "" || name == "GLOBAL" {
-					continue
+	return status
+}
+
+type liveStatusResponses struct {
+	proxies, configs, version, connections []byte
+	versionOK                              bool
+}
+
+func (m Manager) collectLiveStatus() liveStatusResponses {
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	var responses liveStatusResponses
+	requests := []struct {
+		path string
+		body *[]byte
+	}{
+		{"/proxies", &responses.proxies}, {"/configs", &responses.configs},
+		{"/version", &responses.version}, {"/connections", &responses.connections},
+	}
+	var wg sync.WaitGroup
+	for _, req := range requests {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if data, err := m.requestContext(ctx, "GET", req.path, nil); err == nil {
+				*req.body = data
+				if req.path == "/version" {
+					responses.versionOK = true
 				}
-				status.ProxyGroups = append(status.ProxyGroups, ProxyGroup{
-					Name:  name,
-					Node:  p.Now,
-					Delay: result.delayOf(p.Now),
-					Type:  groupType[p.Type],
-				})
 			}
-			// Sort: real server selections first, then meta (DIRECT/chain), alpha within each tier
-			isRealNode := func(node string) bool {
-				return result.Proxies[node].kind() == "node"
+		}()
+	}
+	wg.Wait()
+	return responses
+}
+
+func applyLiveStatus(status *Status, live liveStatusResponses, profiles []byte) {
+	if live.proxies == nil {
+		readCachedProxyGroups(status, profiles)
+		return
+	}
+	readLiveProxyGroups(status, live.proxies)
+	readCoreLive(status, live.version, live.connections)
+}
+
+func readLiveProxyGroups(status *Status, apiData []byte) {
+	var result coreProxiesResponse
+	if json.Unmarshal(apiData, &result) == nil {
+		groupType := map[string]string{"Selector": "select", "URLTest": "url-test", "Fallback": "fallback", "LoadBalance": "load-balance"}
+		for name, p := range result.Proxies {
+			if groupType[p.Type] == "" || name == "GLOBAL" {
+				continue
 			}
-			// Manual (select) groups come first: the first one is "the" current node.
-			sort.Slice(status.ProxyGroups, func(i, j int) bool {
-				iSel, jSel := status.ProxyGroups[i].Type == "select", status.ProxyGroups[j].Type == "select"
-				if iSel != jSel {
-					return iSel
-				}
-				iReal := isRealNode(status.ProxyGroups[i].Node)
-				jReal := isRealNode(status.ProxyGroups[j].Node)
-				if iReal != jReal {
-					return iReal
-				}
-				return status.ProxyGroups[i].Name < status.ProxyGroups[j].Name
+			status.ProxyGroups = append(status.ProxyGroups, ProxyGroup{
+				Name:  name,
+				Node:  p.Now,
+				Delay: result.delayOf(p.Now),
+				Type:  groupType[p.Type],
 			})
-			if len(status.ProxyGroups) > 0 {
-				status.CurrentGroup = status.ProxyGroups[0].Name
-				status.CurrentNode = status.ProxyGroups[0].Node
-				status.NodeDelay = status.ProxyGroups[0].Delay
-			}
 		}
-		m.readCoreLive(&status)
-	} else {
-		// Fallback: read from profiles.yaml selected[] (may be stale)
-		if data, err := os.ReadFile(filepath.Join(dir, "profiles.yaml")); err == nil {
-			var raw struct {
-				Current string `yaml:"current"`
-				Items   []struct {
-					UID      string `yaml:"uid"`
-					Selected []struct {
-						Name string `yaml:"name"`
-						Now  string `yaml:"now"`
-					} `yaml:"selected"`
-				} `yaml:"items"`
+		// Sort: real server selections first, then meta (DIRECT/chain), alpha within each tier
+		isRealNode := func(node string) bool {
+			return result.Proxies[node].kind() == "node"
+		}
+		// Manual (select) groups come first: the first one is "the" current node.
+		sort.Slice(status.ProxyGroups, func(i, j int) bool {
+			iSel, jSel := status.ProxyGroups[i].Type == "select", status.ProxyGroups[j].Type == "select"
+			if iSel != jSel {
+				return iSel
 			}
-			if yaml.Unmarshal(data, &raw) == nil {
-				for _, item := range raw.Items {
-					if item.UID == raw.Current {
-						for _, sel := range item.Selected {
-							status.ProxyGroups = append(status.ProxyGroups, ProxyGroup{
-								Name: sel.Name, Node: sel.Now,
-							})
-						}
-						if len(item.Selected) > 0 {
-							status.CurrentGroup = item.Selected[0].Name
-							status.CurrentNode = item.Selected[0].Now
-						}
-						break
+			iReal := isRealNode(status.ProxyGroups[i].Node)
+			jReal := isRealNode(status.ProxyGroups[j].Node)
+			if iReal != jReal {
+				return iReal
+			}
+			return status.ProxyGroups[i].Name < status.ProxyGroups[j].Name
+		})
+		if len(status.ProxyGroups) > 0 {
+			status.CurrentGroup = status.ProxyGroups[0].Name
+			status.CurrentNode = status.ProxyGroups[0].Node
+			status.NodeDelay = status.ProxyGroups[0].Delay
+		}
+	}
+}
+
+func readCachedProxyGroups(status *Status, data []byte) {
+	// Fallback: read from profiles.yaml selected[] (may be stale)
+	if data != nil {
+		var raw struct {
+			Current string `yaml:"current"`
+			Items   []struct {
+				UID      string `yaml:"uid"`
+				Selected []struct {
+					Name string `yaml:"name"`
+					Now  string `yaml:"now"`
+				} `yaml:"selected"`
+			} `yaml:"items"`
+		}
+		if yaml.Unmarshal(data, &raw) == nil {
+			for _, item := range raw.Items {
+				if item.UID == raw.Current {
+					for _, sel := range item.Selected {
+						status.ProxyGroups = append(status.ProxyGroups, ProxyGroup{
+							Name: sel.Name, Node: sel.Now,
+						})
 					}
+					if len(item.Selected) > 0 {
+						status.CurrentGroup = item.Selected[0].Name
+						status.CurrentNode = item.Selected[0].Now
+					}
+					break
 				}
 			}
 		}
 	}
+}
 
+func applyCoreConfig(status *Status, dir string, data []byte) {
 	// Live TUN excluded routes from Clash API
-	if apiData, err := m.queryAPI("/configs"); err == nil {
+	if apiData := data; apiData != nil {
 		var result struct {
 			Mode string `json:"mode"`
 			TUN  struct {
@@ -232,19 +298,11 @@ func (m Manager) ReadStatus() Status {
 		}
 	}
 
-	// Detect TUN virtual interface (Clash uses 198.18.0.0/15 subnet)
-	if status.TUNEnabled {
-		if iface, ip := detectTUNInterface(); iface != "" {
-			status.TUNInterface = iface + ": " + ip
-		}
-	}
-
-	return status
 }
 
 // readCoreLive fills core version, connection count and session traffic.
-func (m Manager) readCoreLive(status *Status) {
-	if data, err := m.queryAPI("/version"); err == nil {
+func readCoreLive(status *Status, version, connections []byte) {
+	if data := version; data != nil {
 		var v struct {
 			Version string `json:"version"`
 		}
@@ -253,7 +311,7 @@ func (m Manager) readCoreLive(status *Status) {
 			status.CoreVersion = v.Version
 		}
 	}
-	if data, err := m.queryAPI("/connections"); err == nil {
+	if data := connections; data != nil {
 		var c struct {
 			UploadTotal   int64             `json:"uploadTotal"`
 			DownloadTotal int64             `json:"downloadTotal"`

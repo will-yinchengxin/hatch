@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"os"
 	"regexp"
+	"slices"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -110,4 +112,24 @@ func TerminateProcess(pid int, startToken string) error {
 		return fmt.Errorf("无法向进程发送结束请求: %w", err)
 	}
 	return nil
+}
+
+type ProcessInfo = Process
+
+// TopProcesses takes ownership of rows. Break CPU ties by RSS, then PID.
+func TopProcesses(rows []Process, limit int) []ProcessInfo {
+	if limit <= 0 {
+		limit = 20
+	}
+	sort.Slice(rows, func(i, j int) bool {
+		a, b := rows[i], rows[j]
+		if a.CPU != b.CPU {
+			return a.CPU > b.CPU
+		}
+		if a.Memory != b.Memory {
+			return a.Memory > b.Memory
+		}
+		return a.PID < b.PID
+	})
+	return slices.Clone(rows[:min(limit, len(rows))])
 }

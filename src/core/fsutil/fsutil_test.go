@@ -33,3 +33,56 @@ func TestReadTextFile(t *testing.T) {
 		t.Fatalf("truncated file: %+v", tf)
 	}
 }
+
+func TestWriteWithBackupSymlinkAndMode(t *testing.T) {
+	dir := t.TempDir()
+	target := filepath.Join(dir, "target")
+	link := filepath.Join(dir, "link")
+	if err := os.WriteFile(target, []byte("old"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("target", link); err != nil {
+		t.Fatal(err)
+	}
+	old, _ := os.Stat(target)
+	if err := WriteWithBackup(link, []byte("new"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	now, _ := os.Stat(target)
+	if now.Mode().Perm() != 0600 || os.SameFile(old, now) {
+		t.Fatal("not an atomic, mode-preserving replacement")
+	}
+	if _, err := os.Readlink(link); err != nil {
+		t.Fatal(err)
+	}
+	backups, _ := filepath.Glob(link + ".hatch-backup-*")
+	if len(backups) != 1 {
+		t.Fatal(backups)
+	}
+	if b, _ := os.ReadFile(backups[0]); string(b) != "old" {
+		t.Fatal("backup mismatch")
+	}
+	if b, _ := os.ReadFile(link); string(b) != "new" {
+		t.Fatal("target mismatch")
+	}
+}
+
+func TestCopyDirRejectsNestedLinks(t *testing.T) {
+	outside := t.TempDir()
+	file := filepath.Join(outside, "private")
+	if err := os.WriteFile(file, []byte("secret"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, target := range []string{file, outside} {
+		src, dst := t.TempDir(), t.TempDir()
+		if err := os.Symlink(target, filepath.Join(src, "entry")); err != nil {
+			t.Fatal(err)
+		}
+		if err := CopyDir(src, dst); err == nil {
+			t.Fatal("copied link", target)
+		}
+		if _, err := os.Lstat(filepath.Join(dst, "entry")); !os.IsNotExist(err) {
+			t.Fatal("leaked content", err)
+		}
+	}
+}

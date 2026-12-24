@@ -9,8 +9,11 @@ import {
   SuggestHookEdit,
   SuggestHookFromDescription,
 } from '../api.js';
+import { createKeyedLoader } from '../lib/ipc-guard.js';
 
 export function hooksState() {
+  const reads = createKeyedLoader();
+  let loading = 0;
   return {
     // Hooks management
     hooks: [],
@@ -33,25 +36,35 @@ export function hooksState() {
     hookAIBusy: false,
 
     // ── Hooks management ──────────────────────────────────────────────
-    async loadHooks() {
-      this.hooksLoading = true;
+    async loadHooksStats() {
       try {
-        const [hooks, stats, support, templates] = await Promise.all([
-          ListHooks(),
-          GetHooksStats(),
-          GetHookEventSupport(),
-          GetHookTemplates(),
-        ]);
-        this.hooks = hooks || [];
-        this.hooksStats = stats || { total: 0, claude: 0, codex: 0 };
-        this.hookEventSupport = support || [];
-        this.hookTemplates = templates || [];
+        const stats = await reads.load('stats', GetHooksStats, { ttl: 250 });
+        if (stats) this.hooksStats = stats;
+      } catch (_) {}
+    },
+
+    async loadHooks({ afterWrite = false } = {}) {
+      if (afterWrite) reads.clear();
+      this.hooksLoading = ++loading > 0;
+      try {
+        const result = await reads.load('hooks', () => Promise.all([
+          ListHooks(), GetHookEventSupport(), GetHookTemplates(),
+        ]), { ttl: 250 });
+        if (result) {
+          const [hooks, support, templates] = result;
+          this.hooks = hooks || [];
+          this.hookEventSupport = support || [];
+          this.hookTemplates = templates || [];
+        }
+        await this.loadHooksStats();
       } catch (e) {
         this.showError(`加载 Hooks 失败: ${e}`);
       } finally {
-        this.hooksLoading = false;
+        this.hooksLoading = --loading > 0;
       }
     },
+
+    clearHookReads() { reads.clear(); },
 
     hookEventSupports(event, target) {
       const info = (this.hookEventSupport || []).find(e => e.event === event);
@@ -159,6 +172,7 @@ export function hooksState() {
         const hook = this.hookFromForm();
         const existing = this.hooks.find(h => h.id === hook.id);
         await SaveHook(hook);
+        this.clearHookReads();
         // Re-read the saved id (backend may generate one for new hooks).
         const saved = (await ListHooks()).find(h =>
           h.id === hook.id || (hook.id === '' && h.name === hook.name));
@@ -166,13 +180,15 @@ export function hooksState() {
         const resynced = [];
         if (existing?.enabledInClaude && this.hookEventSupports(hook.event, 'claude')) {
           await SetHookEnabled(id, 'claude', true);
+          this.clearHookReads();
           resynced.push('Claude Code');
         }
         if (existing?.enabledInCodex && this.hookEventSupports(hook.event, 'codex')) {
           await SetHookEnabled(id, 'codex', true);
+          this.clearHookReads();
           resynced.push('Codex');
         }
-        await this.loadHooks();
+        await this.loadHooks({ afterWrite: true });
         this.resetHookEditor();
         const note = resynced.length ? `，已同步到 ${resynced.join(' / ')}` : '';
         this.showSuccess(`Hook「${hook.name || id}」已保存${note}`);
@@ -187,7 +203,7 @@ export function hooksState() {
       if (!(await this.askConfirm(`删除 Hook「${id}」？已同步到 Claude / Codex 的条目也会一并移除。`))) return;
       try {
         await DeleteHook(id);
-        await this.loadHooks();
+        await this.loadHooks({ afterWrite: true });
         this.showSuccess(`Hook「${id}」已删除`);
       } catch (e) {
         this.showError(`删除 Hook 失败: ${e}`);
@@ -199,6 +215,7 @@ export function hooksState() {
       this.hookSyncBusy = { ...this.hookSyncBusy, [key]: true };
       try {
         await SetHookEnabled(id, target, enabled);
+        this.clearHookReads();
         const idx = this.hooks.findIndex(h => h.id === id);
         if (idx >= 0) {
           const h = { ...this.hooks[idx] };
@@ -206,11 +223,11 @@ export function hooksState() {
           else h.enabledInCodex = enabled;
           this.hooks = [...this.hooks.slice(0, idx), h, ...this.hooks.slice(idx + 1)];
         }
-        await GetHooksStats().then(st => this.hooksStats = st).catch(() => {});
+        await this.loadHooksStats();
         const label = this.hookTargetLabel(target);
         this.showSuccess(enabled ? `Hook「${id}」已写入 ${label} 配置` : `Hook「${id}」已从 ${label} 配置移除`);
       } catch (e) {
-        await this.loadHooks();
+        await this.loadHooks({ afterWrite: true });
         this.showError(`同步 Hook 失败: ${e}`);
       } finally {
         const b = { ...this.hookSyncBusy };

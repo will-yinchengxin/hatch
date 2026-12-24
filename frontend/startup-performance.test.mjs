@@ -1,0 +1,901 @@
+import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
+import test from 'node:test';
+import { byteLength, createByteLRU, createKeyedLoader } from './src/lib/ipc-guard.js';
+import { aiState } from './src/modules/ai.js';
+import { hooksState } from './src/modules/hooks.js';
+import { hostState } from './src/modules/host.js';
+import { mcpState } from './src/modules/mcp.js';
+import { memoState } from './src/modules/memo.js';
+import { skillsState } from './src/modules/skills.js';
+import { vpnState } from './src/modules/vpn.js';
+import { workbenchState } from './src/modules/workbench.js';
+
+const turn = () => new Promise(resolve => setImmediate(resolve));
+
+test('signature watermark stays decorative and below overlays', async () => {
+  const [shell, layout, tokens, dialogs, confirm] = await Promise.all(
+    ['partials/shell.html', 'src/styles/layout.css', 'src/styles/tokens.css',
+      'src/styles/dialogs.css', 'src/styles/confirm.css']
+      .map(path => readFile(new URL(path, import.meta.url), 'utf8')),
+  );
+  const watermark = shell.match(/<div class="app-signature-watermark"[^>]*>[\s\S]*?<\/div>/)?.[0];
+  assert.ok(watermark);
+  assert.match(watermark, /aria-hidden="true"/);
+  assert.doesNotMatch(watermark, /\sstyle\s*=/i);
+  const rules = layout.match(/\.app-signature-watermark\s*\{([^}]*)\}/)?.[1];
+  assert.ok(rules);
+  assert.match(rules, /pointer-events:\s*none\s*;/);
+  const z = Number(rules.match(/z-index:\s*(\d+)\s*;/)?.[1]);
+  assert.ok(Number.isFinite(z) && z > 0);
+  for (const name of ['toast', 'modal', 'confirm']) {
+    const overlayZ = Number(tokens.match(new RegExp(`--z-${name}:\\s*(\\d+)\\s*;`))?.[1]);
+    assert.ok(Number.isFinite(overlayZ) && z < overlayZ);
+  }
+  assert.match(layout, /\.toast-stack\s*\{[^}]*z-index:\s*var\(--z-toast\)/);
+  assert.match(dialogs, /\.modal-backdrop\s*\{[^}]*z-index:\s*var\(--z-modal\)/);
+  assert.match(confirm, /\.confirm-backdrop\s*\{[^}]*z-index:\s*var\(--z-confirm\)/);
+});
+
+function deferred() {
+  let resolve;
+  let reject;
+  const promise = new Promise((ok, fail) => { resolve = ok; reject = fail; });
+  return { promise, resolve, reject };
+}
+
+function bridge(t, api) {
+  const listeners = new Map();
+  const trace = [];
+  globalThis.window = Object.assign(new EventTarget(), {
+    go: { app: { App: api } },
+    location: { search: '' },
+    scrollTo() {},
+    runtime: {
+      EventsOnMultiple(name, handler) {
+        trace.push(['on', name]);
+        listeners.set(name, handler);
+      },
+      EventsOff(...names) {
+        trace.push(['off', ...names]);
+        for (const name of names) listeners.delete(name);
+      },
+    },
+  });
+  globalThis.document = Object.assign(new EventTarget(), { hidden: false });
+  t.after(() => { delete globalThis.window; delete globalThis.document; });
+  return { listeners, trace };
+}
+
+async function rootState() {
+  const url = new URL('./src/main.js', import.meta.url);
+  const source = (await readFile(url, 'utf8'))
+    .replace(/^import .*\.css';\n/gm, '')
+    .replace("import Alpine from 'alpinejs';", '')
+    .replace('Alpine.start();', '')
+    .replace('window.hatchApp = function () {', 'export default function hatchApp() {')
+    .replace(/from '(\.\/[^']+)'/g, (_, path) => `from '${new URL(path, url)}'`);
+  const { default: hatchApp } = await import(`data:text/javascript,${encodeURIComponent(source)}`);
+  const root = hatchApp();
+  root.$watch = () => {};
+  root.$nextTick = callback => callback();
+  return root;
+}
+
+function localDay() {
+  const now = new Date();
+  const pad = number => String(number).padStart(2, '0');
+  return `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
+}
+
+test('IPC shares in-flight reads, honors TTL and discards invalidated values and errors', async () => {
+  const loader = createKeyedLoader();
+  const pending = deferred();
+  const first = loader.load('memo:one', () => pending.promise);
+  assert.equal(loader.load('memo:one', assert.fail), first);
+  await turn();
+  loader.invalidatePrefix('memo:');
+  const fresh = loader.load('memo:one', () => 'new', { ttl: 1000 });
+  pending.reject(new Error('obsolete'));
+  assert.equal(await first, undefined);
+  assert.equal(await fresh, 'new');
+  assert.equal(await loader.load('memo:one', assert.fail), 'new');
+  loader.invalidate('memo:one');
+  assert.equal(await loader.load('memo:one', () => 'updated'), 'updated');
+});
+
+test('startup subscribes before reading configuration and renders before background reads finish', async t => {
+  const slow = deferred();
+  const order = [];
+  const { listeners, trace } = bridge(t, {
+    GetModuleSettings: async () => {
+      order.push('modules');
+      assert.ok(listeners.has('executor:log'));
+      assert.equal(trace[0][0], 'off');
+      listeners.get('ai:trace')({ id: 1, op: 'early', at: '12:00:00' });
+      return { vpn: false };
+    },
+    GetConfig: async () => { order.push('config'); return { directories: [], exports: [] }; },
+    ListRecentRunsSorted: () => slow.promise,
+    ScanAll: () => { order.push('scan'); return slow.promise; },
+    CheckZshrc: () => slow.promise,
+    GetAutoLaunchEnabled: () => slow.promise,
+  });
+  const root = await rootState();
+  root.loadAntigravityUsage = root.loadDataPaths = root.loadAIHeroStats = () => {};
+  root.aiGo = sub => { order.push(sub); };
+  await root.init();
+  await turn();
+  assert.deepEqual(order, ['config', 'modules', 'overview', 'scan']);
+  assert.equal(root.aiTraces[0].op, 'early');
+  assert.equal(root.loading, false);
+  assert.equal(root.wbInitialScanning, true);
+  slow.resolve([]);
+  await turn();
+  assert.equal(root.wbInitialScanning, false);
+  root.destroy();
+});
+
+test('service polling is single-flight, prefers newer events, and stops or slows with visibility', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const queries = [];
+  bridge(t, {
+    GetAllServiceStatuses: () => {
+      const reply = deferred();
+      queries.push(reply);
+      return reply.promise;
+    },
+  });
+  const wb = workbenchState();
+  wb.tab = 'scripts';
+  wb.modules = { workbench: true };
+  wb.syncServicePolling(true);
+  await turn();
+  assert.equal(queries.length, 0);
+  wb.allScripts = [{ path: 'service', type: 'service' }];
+  const settled = wb.syncServicePolling(true);
+  const shared = wb.refreshStatuses();
+  assert.equal(shared, settled);
+  await turn();
+  t.mock.timers.tick(3000);
+  assert.equal(queries.length, 1);
+  wb.onScriptStatus({ id: 'service', status: 'running' });
+  queries[0].resolve({ service: 'stopped' });
+  await turn();
+  assert.equal(wb.statuses.service, 'running');
+  assert.equal(queries.length, 2);
+  queries[1].resolve({ service: 'running' });
+  await settled;
+
+  wb.tab = 'ai';
+  wb.syncServicePolling();
+  t.mock.timers.tick(14999);
+  await turn();
+  assert.equal(queries.length, 2);
+  t.mock.timers.tick(1);
+  await turn();
+  assert.equal(queries.length, 3);
+  document.hidden = true;
+  wb.syncServicePolling();
+  queries[2].resolve({ service: 'stopped' });
+  t.mock.timers.tick(60000);
+  await turn();
+  assert.equal(wb.statuses.service, 'running');
+  assert.equal(queries.length, 3);
+  document.hidden = false;
+  const restored = wb.syncServicePolling(true);
+  await turn();
+  assert.equal(queries.length, 4);
+  queries[3].resolve({ service: 'running' });
+  await restored;
+  wb.modules.workbench = false;
+  wb.syncServicePolling();
+  t.mock.timers.tick(60000);
+  await turn();
+  assert.equal(queries.length, 4);
+  wb.destroyWorkbench();
+});
+
+test('trace pages merge live rows by identity and details are fetched only on expansion', async t => {
+  const first = deferred();
+  const detail = deferred();
+  const day = localDay();
+  const op = 'generate';
+  const at = '12:00:00';
+  const live = { id: 2, at, op, model: 'model', userPrompt: 'payload', rawResponse: 'response' };
+  const persisted = { id: day + ':12:2', at, op, model: 'model' };
+  const older = { id: day + ':0:1', at, op, model: 'old' };
+  const pages = [];
+  const details = [];
+  bridge(t, {
+    GetAITraceSummaries: (limit, cursor) => {
+      pages.push([limit, cursor]);
+      return cursor ? { items: [older], hasMore: false } : first.promise;
+    },
+    GetAITraceDetail: id => { details.push(id); return detail.promise; },
+  });
+  const state = aiState();
+  const initial = state.loadAITraces();
+  state.mergeLiveTrace(live);
+  assert.equal(state.aiTraces[0].userPrompt, undefined);
+  first.resolve({ items: [persisted], hasMore: true, nextCursor: persisted.id });
+  await initial;
+  assert.deepEqual(state.aiTraces.map(row => row.id), [persisted.id]);
+  await state.loadMoreAITraces();
+  assert.deepEqual(pages, [[50, ''], [50, persisted.id]]);
+  assert.deepEqual(details, []);
+  const open = state.toggleAITrace(persisted.id);
+  await turn();
+  state.closeAITraceDetail();
+  const reopen = state.toggleAITrace(persisted.id);
+  detail.resolve(live);
+  await Promise.all([open, reopen]);
+  assert.deepEqual(details, [persisted.id]);
+  assert.equal(state.aiTraceDetail.rawResponse, 'response');
+  await state.toggleAITrace(persisted.id);
+  await state.toggleAITrace(persisted.id, true);
+  assert.deepEqual(details, [persisted.id]);
+  for (let id = 3; id <= 58; id++) state.mergeLiveTrace({ ...live, id });
+  assert.equal(state.aiTraces.length, 58);
+  assert.equal(state.aiTraces.at(-1).id, older.id);
+});
+
+test('data-page trace cleanup drops cached detail, cursors and pending page and detail reads', async t => {
+  const page = deferred();
+  const detail = deferred();
+  const cached = { id: localDay() + ':10:2' };
+  const pending = { id: localDay() + ':0:1' };
+  let reads = 0;
+  let cleanups = 0;
+  const detailReads = [];
+  bridge(t, {
+    GetAITraceSummaries: () => {
+      if (++reads === 1) return { items: [cached, pending], hasMore: true, nextCursor: pending.id };
+      if (reads === 2) return page.promise;
+      return { items: [] };
+    },
+    GetAITraceDetail: id => {
+      detailReads.push(id);
+      return id === cached.id ? { rawResponse: 'cached sensitive detail' } : detail.promise;
+    },
+    CleanupDataDir: key => {
+      assert.equal(key, 'traces');
+      cleanups++;
+      return '已清理';
+    },
+    GetAppDataInventory: () => [],
+    GetRetentionPolicy: () => ({}),
+  });
+  const state = await rootState();
+  state.askConfirm = async () => true;
+  state.showSuccess = () => {};
+  state.showError = assert.fail;
+  await state.loadAITraces();
+  await state.toggleAITrace(cached.id);
+  assert.equal(state.aiTraceDetail.rawResponse, 'cached sensitive detail');
+  const open = state.toggleAITrace(pending.id, true);
+  const load = state.loadMoreAITraces();
+  await turn();
+  assert.deepEqual(detailReads, [cached.id, pending.id]);
+  await state.cleanupDataDir({ key: 'traces', cleanable: true, label: '调用日志', fileCount: 1, totalBytes: 1024 });
+  assert.equal(cleanups, 1);
+  page.resolve({ items: [cached], hasMore: true, nextCursor: cached.id });
+  detail.resolve({ rawResponse: 'obsolete detail' });
+  await Promise.all([load, open]);
+  await state.loadMoreAITraces();
+  await state.toggleAITrace(cached.id);
+  await state.toggleAITrace(pending.id, true);
+  assert.deepEqual(state.aiTraces, []);
+  assert.equal(state.aiTraceDetail, null);
+  assert.equal(state.aiTraceID, null);
+  assert.equal(state.quickAITraceID, null);
+  assert.equal(state.aiTraceCursor, '');
+  assert.equal(state.aiTracePageBusy, false);
+  assert.equal(state.aiTraceDetailBusy, false);
+  assert.deepEqual(detailReads, [cached.id, pending.id]);
+  assert.equal(reads, 2);
+  // Reuse the IDs to verify the earlier response and cache were both discarded.
+  state.aiTraces = [cached];
+  window.go.app.App.GetAITraceDetail = () => null;
+  await state.toggleAITrace(cached.id);
+  assert.equal(state.aiTraceDetail, null);
+});
+
+test('refreshing the trace head replaces previous pages and live rows, even for an empty head', async t => {
+  const newest = { id: localDay() + ':10:2', op: 'newest' };
+  const oldest = { id: localDay() + ':0:1', op: 'oldest' };
+  let head = { items: [newest], hasMore: true, nextCursor: newest.id };
+  let older = { items: [oldest], hasMore: false };
+  bridge(t, {
+    GetAITraceSummaries: (limit, cursor) => cursor ? older : head,
+    GetAITraceDetail: () => ({ rawResponse: 'old detail' }),
+    CleanupDataDir: key => assert.equal(key, 'traces'),
+    GetAITraceStorageInfo: () => ({ files: [] }),
+  });
+  const state = aiState();
+  state.askConfirm = async () => true;
+  state.showSuccess = () => {};
+  state.showError = assert.fail;
+  await state.loadAITraces();
+  await state.loadMoreAITraces();
+  await state.toggleAITrace(oldest.id);
+  state.mergeLiveTrace({ id: 3, at: '12:00:00', op: 'live', rawResponse: 'local detail' });
+  assert.equal(state.aiTraces.length, 3);
+  await state.loadAITraces();
+  assert.deepEqual(state.aiTraces, [newest]);
+  assert.equal(state.aiTraceCursor, newest.id);
+  assert.equal(state.aiTraceDetail, null);
+
+  const pending = deferred();
+  older = pending.promise;
+  const stale = state.loadMoreAITraces();
+  await turn();
+  head = { items: [], hasMore: false };
+  await state.loadAITraces();
+  pending.resolve({ items: [oldest], hasMore: false });
+  await stale;
+  assert.deepEqual(state.aiTraces, []);
+  assert.equal(state.aiTraceCursor, '');
+
+  state.mergeLiveTrace({ id: 4, op: 'live' });
+  await state.clearAITracesLog();
+  assert.deepEqual(state.aiTraces, []);
+});
+
+test('byte LRU evicts least-recently-used UTF-8 strings and rejects oversized values', () => {
+  const cache = createByteLRU(6);
+  cache.set('old', '图');
+  cache.set('middle', '字');
+  assert.equal(cache.get('old'), '图');
+  cache.set('new', '像');
+  assert.equal(cache.get('middle'), undefined);
+  assert.deepEqual(cache.stats(), { size: 2, bytes: 6, maxBytes: 6 });
+  cache.set('too-large', '太阳照');
+  assert.equal(cache.get('too-large'), undefined);
+  cache.delete('old');
+  assert.equal(cache.stats().bytes, 3);
+  cache.clear();
+  assert.equal(cache.stats().bytes, 0);
+});
+
+test('Memo fetches mounted thumbnails once and invalidates in-flight and cached images on removal', async t => {
+  const reply = deferred();
+  const attachment = { id: 'one', kind: 'image' };
+  const other = { id: 'two', kind: 'image' };
+  const row = { id: 'memo', title: 'todo', attachments: [attachment, other] };
+  const calls = [];
+  bridge(t, {
+    ListMemos: async () => [row],
+    ListVocabEntries: async () => [],
+    GetMemoSettings: assert.fail,
+    GetMemoAttachmentThumbnail: (att, size) => {
+      calls.push([att.id, size]);
+      return att === attachment ? reply.promise : 'cached-url';
+    },
+    DeleteMemoAttachment: async () => ({ ...row, attachments: [other] }),
+    DeleteMemo: async () => {},
+  });
+  const state = memoState();
+  state.askConfirm = async () => true;
+  state.showError = assert.fail;
+  state.showSuccess = () => {};
+  await state.loadMemoModule();
+  state.memoDraft = { ...row };
+  assert.deepEqual(calls, []);
+  const first = state.loadMemoThumbnail(attachment);
+  const same = state.loadMemoThumbnail(attachment);
+  await state.loadMemoThumbnail(other);
+  assert.deepEqual(calls, [['one', 320], ['two', 320]]);
+  assert.equal(state.memoThumbnail(other), 'cached-url');
+  await state.removeMemoAttachment(attachment);
+  reply.resolve('obsolete-url');
+  await Promise.all([first, same]);
+  assert.equal(state.memoThumbnail(attachment), undefined);
+  await state.deleteMemoItem(state.memos[0]);
+  assert.equal(state.memoThumbnail(other), undefined);
+});
+
+test('Memo reminder refresh only reads todos and a stale list cannot undo the newest write', async t => {
+  const older = deferred();
+  let reads = 0;
+  bridge(t, {
+    ListMemos: () => ++reads === 1 ? older.promise : [{ id: 'memo', status: 'todo' }],
+    ListVocabEntries: assert.fail,
+    GetMemoSettings: assert.fail,
+    MarkMemoDone: async () => ({ id: 'memo', status: 'done' }),
+  });
+  const state = memoState();
+  state.tab = 'memo';
+  state.showError = assert.fail;
+  const stale = state.loadMemoTodos();
+  await turn();
+  await state.onMemoReminder();
+  await state.toggleMemoDone({ id: 'memo', status: 'todo' });
+  older.resolve([{ id: 'memo', status: 'todo' }]);
+  await stale;
+  assert.deepEqual(state.memos, [{ id: 'memo', status: 'done' }]);
+  assert.equal(reads, 2);
+});
+
+test('hot logs batch, cap per-script and global bytes, and follow only the visible tail', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  bridge(t, {});
+  const wb = workbenchState();
+  wb.tab = 'scripts';
+  wb.wbSelected = 'active';
+  const panel = { scrollHeight: 100, scrollTop: 40, clientHeight: 50 };
+  document.getElementById = () => panel;
+  let follows = 0;
+  wb.$nextTick = fn => { follows++; fn(); };
+  for (let i = 0; i < 520; i++) wb.queueScriptLog({ id: 'active', line: String(i), stream: 'stdout' });
+  assert.deepEqual(wb.logLines('active'), []);
+  t.mock.timers.tick(40);
+  assert.equal(wb.logLines('active').length, 500);
+  assert.equal(wb.logLines('active')[0].line, '20');
+  assert.equal(follows, 1);
+  panel.scrollTop = 0;
+  wb.queueScriptLog({ id: 'active', line: 'no follow', stream: 'stderr' });
+  t.mock.timers.tick(40);
+  assert.equal(follows, 1);
+  const long = '图'.repeat(80000);
+  for (let i = 0; i < 16; i++) {
+    wb.queueScriptLog({ id: 'path-' + i, line: long, stream: 'stdout' });
+    wb.queueScriptLog({ id: 'path-' + i, line: long, stream: 'stderr' });
+  }
+  t.mock.timers.tick(40);
+  const sizes = Object.values(wb.scriptLogs).map(rows => rows.reduce((sum, row) => sum + byteLength(row.line) + 1, 0));
+  assert.ok(sizes.every(bytes => bytes <= 256 * 1024));
+  assert.ok(sizes.reduce((sum, bytes) => sum + bytes, 0) <= 2 * 1024 * 1024);
+  assert.deepEqual(wb.logLines('path-0'), []);
+  wb.destroyWorkbench();
+});
+
+test('history chunks append by offset and a late response cannot cross runs or script paths', async t => {
+  const replies = [];
+  bridge(t, {
+    ListRuns: async () => [{ id: 'same' }, { id: 'other' }],
+    GetRunLogChunk: (...args) => {
+      const reply = deferred();
+      replies.push({ args, ...reply });
+      return reply.promise;
+    },
+  });
+  const wb = workbenchState();
+  await wb.openHistory({ path: '/a' });
+  const a = wb.viewHistoryLog({ id: 'same' });
+  const b = wb.viewHistoryLog({ id: 'other' });
+  await wb.openHistory({ path: '/b' });
+  const c = wb.viewHistoryLog({ id: 'same' });
+  replies[2].resolve({ content: '正', nextOffset: 3, eof: false });
+  await c;
+  const more = wb.loadHistoryLogChunk();
+  replies[0].resolve({ content: 'obsolete a', nextOffset: 10, eof: true });
+  replies[1].resolve({ content: 'obsolete b', nextOffset: 10, eof: true });
+  replies[3].resolve({ content: '确', nextOffset: 6, eof: true });
+  await Promise.all([a, b, more]);
+  assert.deepEqual(replies.map(reply => reply.args), [
+    ['/a', 'same', 0, 65536], ['/a', 'other', 0, 65536],
+    ['/b', 'same', 0, 65536], ['/b', 'same', 3, 65536],
+  ]);
+  assert.equal(wb.historyLogText, '正确');
+  assert.equal(wb.historyLogMore, false);
+});
+
+test('VPN visibility, refresh and auto-polling share one connection read', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const replies = [];
+  bridge(t, {
+    GetVPNConnections: () => {
+      const reply = deferred();
+      replies.push(reply);
+      return reply.promise;
+    },
+  });
+  const vpn = vpnState();
+  vpn.tab = 'vpn';
+  vpn.vpnSubTab = 'connections';
+  const initial = vpn.pollVPNConnections();
+  await turn();
+  assert.equal(vpn.pollVPNConnections(), initial);
+  document.hidden = true;
+  vpn.stopVPNConnectionPolling();
+  assert.equal(vpn.pollVPNConnections(), undefined);
+  document.hidden = false;
+  const resumed = vpn.pollVPNConnections();
+  assert.equal(resumed, initial);
+  replies[0].resolve([{ id: 'stale' }]);
+  await turn();
+  assert.equal(replies.length, 2);
+  assert.deepEqual(vpn.vpnConnections.rows, []);
+  replies[1].resolve([{ id: 'new', metadata: { host: 'example.test' }, chains: ['Proxy'] }]);
+  await resumed;
+  assert.deepEqual(vpn.vpnConnections.rows.map(row => row.id), ['new']);
+  vpn.setVPNConnectionSearch('no match');
+  assert.equal(vpn.vpnConnectionRows().length, 1);
+  t.mock.timers.tick(150);
+  assert.equal(vpn.vpnConnectionRows().length, 0);
+  vpn.vpnSubTab = 'overview';
+  vpn.stopVPNConnectionPolling();
+  t.mock.timers.tick(6000);
+  await turn();
+  assert.equal(replies.length, 2);
+});
+
+test('Host uses Top-N by default and searches the full process list when filtering', async t => {
+  const calls = [];
+  const match = { name: 'wanted', pid: 311, cpu: 0, rss: 300 };
+  bridge(t, {
+    GetHostProcessesTop: limit => { calls.push(limit); return [{ name: 'top', pid: 1, cpu: 10, rss: 10 }]; },
+    GetHostProcesses: () => { calls.push('full'); return [match]; },
+  });
+  const host = hostState();
+  await host.hostLoadProcesses();
+  assert.deepEqual(calls, [30]);
+  assert.equal(host.hostFilteredProcesses[0].name, 'top');
+  host.hostProcessSearch = 'wanted';
+  await host.hostProcessFiltersChanged();
+  assert.deepEqual(calls, [30, 'full']);
+  assert.deepEqual(host.hostFilteredProcesses, [match]);
+});
+
+test('MCP bulk test calls the batch API once and patches each eligible location', async t => {
+  const keys = [];
+  bridge(t, {
+    ProbeMCPBatch: values => {
+      keys.push(values);
+      return {
+        'server|claude:user': { status: 'ok' },
+        'server|codex:user': { status: 'failed' },
+      };
+    },
+    ProbeMCP: assert.fail,
+  });
+  const mcp = mcpState();
+  mcp.skillClients = skillsState().skillClients;
+  mcp.mcpInventory = {
+    rows: [{
+      name: 'server',
+      entries: [
+        { locationKey: 'claude:user', location: { client: 'claude' }, enabled: true },
+        { locationKey: 'codex:user', location: { client: 'codex' }, enabled: true },
+        { locationKey: 'claude:read-only', location: { client: 'claude' }, enabled: true, readOnly: true },
+      ],
+    }],
+  };
+  let message;
+  mcp.showError = value => { message = value; };
+  await mcp.probeAllMCP();
+  assert.deepEqual(keys, [['server|claude:user', 'server|codex:user']]);
+  assert.deepEqual(mcp.mcpInventory.rows[0].entries.map(row => row.probe?.status), ['ok', 'failed', undefined]);
+  assert.match(message, /1 项未通过/);
+});
+
+test('navigation and header reads share Skills, Hooks and VPN snapshots', async t => {
+  const calls = [];
+  const get = (name, result) => () => { calls.push(name); return result; };
+  bridge(t, {
+    GetSkills: get('skills', [{ inClaude: true, inCodex: true }]),
+    GetHooksStats: get('hook-stats', { total: 7 }),
+    ListHooks: get('hooks', []),
+    GetHookEventSupport: get('support', []),
+    GetHookTemplates: get('templates', []),
+    GetVPNStatus: get('status', { mode: 'rule' }),
+    GetVPNHealthReport: get('health', { checks: [] }),
+  });
+  const s = skillsState();
+  await Promise.all([s.loadSkills(), s.loadSkills()]);
+  assert.equal(s.skillsStats.both, 1);
+  const h = hooksState();
+  await Promise.all([h.loadHooksStats(), h.loadHooks(), h.loadHooks()]);
+  assert.equal(h.hooksStats.total, 7);
+  const vpn = vpnState();
+  await Promise.all([vpn.loadVPNStatus(), vpn.loadVPNStatus(), vpn.loadVPNHealth(), vpn.loadVPNHealth()]);
+  assert.equal(vpn.vpnStatus.mode, 'rule');
+  for (const name of new Set(calls)) assert.equal(calls.filter(call => call === name).length, 1, name);
+});
+
+test('single Skill sync refreshes the list and reports write and refresh failures separately', async t => {
+  let synced = false;
+  let failWrite = false;
+  let failRead = false;
+  const writes = [];
+  let reads = 0;
+  bridge(t, {
+    GetSkills: () => {
+      reads++;
+      if (failRead) throw new Error('list unavailable');
+      return [{ name: 'fixture', inCodex: synced }];
+    },
+    SetSkillSync: (name, target, enabled) => {
+      writes.push([name, target, enabled]);
+      if (failWrite) throw new Error('write denied');
+      synced = enabled;
+    },
+  });
+  const state = skillsState();
+  const messages = [];
+  state.showSuccess = message => messages.push(['success', message]);
+  state.showError = message => messages.push(['error', message]);
+  state.askConfirm = async () => true;
+  const codex = state.skillClients.find(client => client.id === 'codex');
+  await state.loadSkills();
+  await state.toggleSkillSync('fixture', codex, { checked: true });
+  assert.deepEqual(writes, [['fixture', 'codex', true]]);
+  assert.equal(reads, 2);
+  assert.equal(state.skillsStats.codex, 1);
+  assert.deepEqual(messages.map(([type]) => type), ['success']);
+
+  failRead = true;
+  await state.toggleSkillSync('fixture', codex, { checked: false });
+  assert.equal(state.skills[0].inCodex, false);
+  assert.match(messages.at(-2)[1], /已从/);
+  assert.match(messages.at(-1)[1], /^加载 Skills 失败.*list unavailable/);
+  failWrite = true;
+  await state.toggleSkillSync('fixture', codex, { checked: true });
+  assert.match(messages.at(-1)[1], /^同步失败.*write denied/);
+  assert.equal(reads, 3);
+  assert.deepEqual(state.skillSyncBusy, {});
+});
+
+test('VPN backup export invalidates a pending health read and reports refresh errors after success', async t => {
+  const staleHealth = deferred();
+  let healthReads = 0;
+  let exports = 0;
+  const path = '/fixture/backup.zip';
+  bridge(t, {
+    ExportVPNBackup: () => ({ path, numFiles: ++exports }),
+    ListVPNBackups: () => [{ path }],
+    GetVPNHealthReport: () => {
+      healthReads++;
+      if (healthReads === 1) return staleHealth.promise;
+      if (healthReads === 2) return { summary: 'new' };
+      throw new Error('health unavailable');
+    },
+  });
+  const vpn = vpnState();
+  const success = [];
+  const errors = [];
+  vpn.showSuccess = message => success.push(message);
+  vpn.showError = message => errors.push(message);
+  const previous = vpn.loadVPNHealth();
+  await turn();
+  await vpn.exportVPNBackup();
+  staleHealth.resolve({ summary: 'old' });
+  await previous;
+  assert.deepEqual(vpn.vpnBackups, [{ path }]);
+  assert.equal(vpn.vpnHealthReport.summary, 'new');
+  assert.equal(healthReads, 2);
+  assert.deepEqual(errors, []);
+  await vpn.exportVPNBackup();
+  assert.equal(success.length, 2);
+  assert.match(errors[0], /^刷新 VPN 体检失败.*health unavailable/);
+  assert.equal(vpn.vpnBackupBusy, false);
+});
+
+test('VPN cross-tab backup entry loads the overview once and stale child replies cannot overwrite it', async t => {
+  const calls = {};
+  const read = key => () => {
+    const reply = deferred();
+    (calls[key] ||= []).push(reply);
+    return reply.promise;
+  };
+  bridge(t, {
+    GetVPNProfiles: read('profiles'),
+    GetVPNSettings: read('settings'),
+    GetVPNAppDir: read('dir'),
+    ListVPNBackups: read('backups'),
+    GetVPNHealthReport: () => ({}),
+    GetVPNStatus: () => ({}),
+    GetVPNCurrentIP: () => ({}),
+    GetVPNBroadbandAddress: () => ({}),
+    GetVPNLocalNetwork: () => ({}),
+  });
+  const root = await rootState();
+  root.showError = assert.fail;
+  const overviews = t.mock.method(root, 'loadVPNOverview');
+  assert.equal(await root.openTab('vpn', 'backup'), true);
+  await turn();
+  assert.equal(overviews.mock.callCount(), 1);
+  for (const key of Object.keys(calls)) assert.equal(calls[key].length, 1, key);
+  const latest = root.loadVPNOverview();
+  await turn();
+  function resolve(index, name) {
+    calls.profiles[index].resolve([{ name, isCurrent: true }]);
+    calls.settings[index].resolve({ appDir: '/' + name, backupDir: '/' + name + '/backups' });
+    calls.dir[index].resolve('/' + name);
+    calls.backups[index].resolve([{ path: '/' + name + '.zip' }]);
+  }
+  resolve(1, 'fresh');
+  await latest;
+  resolve(0, 'stale');
+  await turn();
+  assert.equal(root.vpnCurrentProfile.name, 'fresh');
+  assert.equal(root.vpnAppDir, '/fresh');
+  assert.equal(root.vpnBackupDir, '/fresh/backups');
+  assert.equal(root.vpnSettingsForm.appDir, '/fresh');
+  assert.deepEqual(root.vpnBackups, [{ path: '/fresh.zip' }]);
+  assert.equal(root.vpnHealthLoading, false);
+});
+
+test('Workbench scan warnings survive event re-registration and valid scripts render before teardown', async t => {
+  const event = 'workbench:scan-warning';
+  const row = { path: '/ok/fixture.sh', type: 'oneshot' };
+  const { listeners, trace } = bridge(t, {
+    GetConfig: () => ({}),
+    GetModuleSettings: () => ({}),
+    ScanAll() {
+      listeners.get(event)([{ directory: '/missing', error: '目录不可读' }, { error: '磁盘已满' }]);
+      return [row];
+    },
+  });
+  const root = await rootState();
+  for (const name of ['aiGo', 'loadAIHeroStats', 'startWorkbench', 'loadConfigExtras',
+    'loadAntigravityUsage', 'loadDataPaths', 'loadVPNStatus']) root[name] = () => {};
+  await root.init();
+  root.setupEvents();
+  assert.deepEqual(trace.filter(entry => entry.includes(event)).map(([action]) => action),
+    ['off', 'on', 'off', 'on']);
+  await root.scanAll();
+  assert.deepEqual(root.allScripts, [row]);
+  assert.equal(root.toasts.length, 1);
+  assert.equal(root.toasts[0].type, 'warning');
+  assert.match(root.toasts[0].message, /\/missing：目录不可读.*脚本缓存：磁盘已满/);
+  root.destroy();
+  assert.equal(listeners.has(event), false);
+  assert.equal(trace.at(-1)[0], 'off');
+  assert.ok(trace.at(-1).includes(event));
+});
+
+test('Hook enable, disable, save and delete invalidate list and stats before reading again', async t => {
+  t.mock.timers.enable({ apis: ['Date'] });
+  const saveLookup = deferred();
+  let rows = [{ id: 'fixture', name: 'fixture', event: 'Stop', command: 'before' }];
+  let holdSaveLookup = false;
+  let listReads = 0;
+  let statsReads = 0;
+  bridge(t, {
+    ListHooks: () => {
+      listReads++;
+      if (holdSaveLookup) {
+        holdSaveLookup = false;
+        return saveLookup.promise;
+      }
+      return rows;
+    },
+    GetHookEventSupport: () => [{ event: 'Stop', claude: true }],
+    GetHookTemplates: () => [],
+    GetHooksStats: () => {
+      statsReads++;
+      return { total: rows.length, claude: rows.filter(row => row.enabledInClaude).length };
+    },
+    SetHookEnabled: (id, target, enabled) => {
+      assert.deepEqual([id, target], ['fixture', 'claude']);
+      rows = [{ ...rows[0], enabledInClaude: enabled }];
+    },
+    SaveHook: hook => {
+      rows = [{ ...hook, enabledInClaude: rows[0].enabledInClaude }];
+      holdSaveLookup = true;
+    },
+    DeleteHook: () => { rows = []; },
+  });
+  const state = hooksState();
+  state.askConfirm = async () => true;
+  state.showError = assert.fail;
+  state.showSuccess = () => {};
+  await state.loadHooks();
+  await state.loadHooks();
+  assert.deepEqual([listReads, statsReads], [1, 1]);
+  for (const enabled of [true, false, true]) {
+    await state.toggleHookSync('fixture', 'claude', enabled);
+    await state.loadHooks();
+    assert.equal(state.hooks[0].enabledInClaude, enabled);
+    assert.equal(state.hooksStats.claude, Number(enabled));
+  }
+  assert.deepEqual([listReads, statsReads], [4, 4]);
+  await state.openHookEditor(state.hooks[0]);
+  state.hookForm.command = 'after';
+  const save = state.saveHook();
+  await turn();
+  await state.loadHooks();
+  assert.equal(state.hooks[0].command, 'after');
+  assert.deepEqual([listReads, statsReads], [6, 5]);
+  saveLookup.resolve(rows);
+  await save;
+  assert.equal(state.hooksStats.claude, 1);
+  await state.deleteHook('fixture');
+  assert.deepEqual(state.hooks, []);
+  assert.equal(state.hooksStats.total, 0);
+  assert.deepEqual([listReads, statsReads], [8, 7]);
+});
+
+test('Host termination invalidates pending Top and Full reads and refreshes both process views', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const target = { pid: 42, name: 'fixture', startToken: 'start', cpu: 1 };
+  const survivor = { pid: 43, name: 'survivor', cpu: 2 };
+  const oldTop = deferred();
+  const oldFull = deferred();
+  let topReads = 0;
+  let fullReads = 0;
+  bridge(t, {
+    GetHostProcessesTop: () => [[], [target], oldTop.promise, [survivor]][++topReads],
+    GetHostProcesses: () => [[], [target], oldFull.promise, [survivor]][++fullReads],
+    KillHostProcess: (...args) => assert.deepEqual(args, [42, 'start']),
+  });
+  const host = hostState();
+  host.askConfirm = async () => true;
+  host.showSuccess = () => {};
+  host.showError = assert.fail;
+  await host.hostLoadProcesses();
+  await host.hostLoadProcesses({ full: true });
+  const pending = [host.hostLoadProcesses(), host.hostLoadProcesses({ full: true })];
+  await turn();
+  const ending = host.hostTerminate(target);
+  await turn();
+  assert.deepEqual(host.hostFilteredProcesses, []);
+  host.hostProcessSort = 'rss';
+  assert.deepEqual(host.hostFilteredProcesses, []);
+  await host.hostLoadProcesses();
+  assert.deepEqual([topReads, fullReads], [2, 2]);
+  t.mock.timers.tick(500);
+  await ending;
+  oldTop.resolve([target]);
+  oldFull.resolve([target]);
+  await Promise.all(pending);
+  assert.deepEqual([topReads, fullReads], [3, 3]);
+  assert.deepEqual(host.hostFilteredProcesses, [survivor]);
+  host.hostProcessSort = 'cpu';
+  assert.deepEqual(host.hostFilteredProcesses, [survivor]);
+});
+
+test('root destroy removes bridge and native listeners and cancels polling, logs and toasts', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'setInterval'] });
+  let moduleReads = 0;
+  let statusReads = 0;
+  let vpnReads = 0;
+  const { listeners, trace } = bridge(t, {
+    GetConfig: async () => ({}),
+    GetModuleSettings: async () => { moduleReads++; return {}; },
+    GetAllServiceStatuses: async () => { statusReads++; return { service: 'running' }; },
+    GetVPNConnections: async () => { vpnReads++; return []; },
+  });
+  const addWindow = t.mock.method(window, 'addEventListener');
+  const removeWindow = t.mock.method(window, 'removeEventListener');
+  const addDocument = t.mock.method(document, 'addEventListener');
+  const removeDocument = t.mock.method(document, 'removeEventListener');
+  const root = await rootState();
+  for (const name of ['aiGo', 'loadAIHeroStats', 'startWorkbench', 'loadConfigExtras',
+    'loadAntigravityUsage', 'loadDataPaths', 'loadVPNStatus']) root[name] = () => {};
+  await root.init();
+  await root.init();
+  assert.equal(addWindow.mock.callCount(), 5);
+  assert.equal(addDocument.mock.callCount(), 1);
+  assert.equal(trace.filter(entry => entry[0] === 'on').length, listeners.size);
+  root.tab = 'scripts';
+  root.allScripts = [{ type: 'service', path: 'service' }];
+  await root.syncServicePolling(true);
+  root.tab = 'vpn';
+  root.vpnSubTab = 'connections';
+  await root.pollVPNConnections();
+  root.showSuccess('toast');
+  listeners.get('executor:log')({ id: 'service', line: 'pending', stream: 'stdout' });
+  root.hostTimer = setTimeout(assert.fail, 100);
+  root.hostCaffeinateTimer = setInterval(assert.fail, 100);
+  root.destroy();
+  for (const call of addWindow.mock.calls) {
+    assert.ok(removeWindow.mock.calls.some(removed =>
+      call.arguments.every((arg, index) => arg === removed.arguments[index])));
+  }
+  assert.equal(removeDocument.mock.calls[0].arguments[1], addDocument.mock.calls[0].arguments[1]);
+  assert.equal(listeners.size, 0);
+  window.dispatchEvent(new Event('focus'));
+  document.dispatchEvent(new Event('visibilitychange'));
+  t.mock.timers.tick(60000);
+  await turn();
+  assert.deepEqual([moduleReads, statusReads, vpnReads], [1, 1, 1]);
+  assert.deepEqual(root.toasts, []);
+  assert.deepEqual(root.scriptLogs, {});
+  await root.init();
+  assert.equal(moduleReads, 2);
+  root.destroy();
+  assert.equal(listeners.size, 0);
+});

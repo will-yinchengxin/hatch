@@ -2,6 +2,7 @@ package mcp
 
 import (
 	"bufio"
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -9,7 +10,9 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"hatch/core/config"
 )
@@ -414,5 +417,76 @@ func TestProbeStdioAndHTTP(t *testing.T) {
 	h.Spec.Headers["Authorization"] = "Bearer bad"
 	if res := Probe(h); res.Status != "auth_required" {
 		t.Fatalf("auth probe = %+v", res)
+	}
+}
+
+func TestProbeBackpressureAndSSELimit(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	tr, err := startStdio(ctx, Spec{Command: "/usr/bin/yes"}, map[string]string{"HOME": home, "ZDOTDIR": home}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tr.close()
+	select {
+	case <-tr.lines:
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	closed := make(chan struct{})
+	go func() { tr.close(); close(closed) }()
+	select {
+	case <-closed:
+	case <-time.After(3 * time.Second):
+		t.Fatal("blocked queue")
+	}
+	if tr.cmd.ProcessState == nil {
+		t.Fatal("not reaped")
+	}
+	select {
+	case <-tr.readerDone:
+	default:
+		t.Fatal("reader leaked")
+	}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		line := []byte("data: " + strings.Repeat("x", 64<<10) + "\n")
+		for range 260 {
+			if _, err := w.Write(line); err != nil {
+				return
+			}
+		}
+	}))
+	defer server.Close()
+	h := &httpTransport{url: server.URL}
+	if _, err := h.call(context.Background(), 1, "initialize", nil); err == nil || !strings.Contains(err.Error(), "SSE event exceeds") {
+		t.Fatalf("limit: %v", err)
+	}
+}
+
+func TestLoginEnvironmentSingleFlight(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("ZDOTDIR", home)
+	InvalidateLoginEnv()
+	defer InvalidateLoginEnv()
+	if err := os.WriteFile(filepath.Join(home, ".zshrc"), []byte("echo ready >> \"$HOME/count\"\nexport HATCH_TEST_ENV=mock\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	var wg sync.WaitGroup
+	for i := 0; i < 10; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if loginEnv()["HATCH_TEST_ENV"] != "mock" {
+				t.Error("missing environment")
+			}
+		}()
+	}
+	wg.Wait()
+	if data, err := os.ReadFile(filepath.Join(home, "count")); err != nil || string(data) != "ready\n" || loginTTL != 5*time.Minute {
+		t.Fatal("multiple launches", string(data), err)
 	}
 }

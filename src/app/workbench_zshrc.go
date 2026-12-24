@@ -2,9 +2,14 @@ package app
 
 import (
 	"fmt"
+	"maps"
 	"os"
 	"strings"
 
+	"hatch/ai/mcp"
+	"hatch/core/config"
+	"hatch/core/fsutil"
+	"hatch/core/macos"
 	"hatch/workbench/zshrc"
 )
 
@@ -47,34 +52,39 @@ func (a *App) ParseZshrc() ([]zshrc.Entry, error) {
 		return nil, err
 	}
 	a.mu.RLock()
-	ann := a.cfg.ZshrcAnnotations
+	ann := maps.Clone(a.cfg.ZshrcAnnotations)
 	a.mu.RUnlock()
 	return zshrc.ParseContent(content, ann), nil
 }
 
 // SaveZshrcAnnotation persists a user note for a zshrc entry key ("" deletes it).
 func (a *App) SaveZshrcAnnotation(key, note string) error {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	if a.cfg.ZshrcAnnotations == nil {
-		a.cfg.ZshrcAnnotations = make(map[string]string)
-	}
-	if note == "" {
-		delete(a.cfg.ZshrcAnnotations, key)
-	} else {
-		a.cfg.ZshrcAnnotations[key] = note
-	}
-	return a.cfg.Save()
+	return a.updateConfig(func(cfg *config.Config) error {
+		if cfg.ZshrcAnnotations == nil {
+			cfg.ZshrcAnnotations = make(map[string]string)
+		}
+		if note == "" {
+			delete(cfg.ZshrcAnnotations, key)
+		} else {
+			cfg.ZshrcAnnotations[key] = note
+		}
+		return nil
+	})
 }
 
 // ApplyZshrcOrganization backs up ~/.zshrc and writes the user-approved content
 // (typically from SuggestZshrcOrganization).
 func (a *App) ApplyZshrcOrganization(content string) (ZshrcApplyResult, error) {
+	defer macos.InvalidateCLICache()
+	defer mcp.InvalidateLoginEnv()
 	if strings.TrimSpace(content) == "" {
 		return ZshrcApplyResult{}, fmt.Errorf("整理内容为空")
 	}
 	p, err := zshrc.ZshrcPath()
 	if err != nil {
+		return ZshrcApplyResult{}, err
+	}
+	if _, err := organizationSource(p); err != nil {
 		return ZshrcApplyResult{}, err
 	}
 	backup, err := zshrc.Backup(p)
@@ -94,6 +104,17 @@ func (a *App) ListAliasInventory() []zshrc.Group {
 		return nil
 	}
 	return zshrc.GroupByType(entries)
+}
+
+func organizationSource(p string) (string, error) {
+	src, err := fsutil.ReadTextFile(p, 24000)
+	if err != nil {
+		return "", err
+	}
+	if src.Truncated || src.Binary {
+		return "", fmt.Errorf(".zshrc 超过 24000 字节或不是 UTF-8 文本，无法安全全量替换")
+	}
+	return src.Content, nil
 }
 
 func readZshrc() (string, error) {

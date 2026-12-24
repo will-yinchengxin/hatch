@@ -1,7 +1,9 @@
 package app
 
 import (
+	"context"
 	"fmt"
+	"log/slog"
 	"strings"
 
 	"hatch/ai/llm"
@@ -29,7 +31,11 @@ func (a *App) GetConfig() *config.Config {
 // can show exactly what's on disk and offer cleanup.
 func (a *App) GetAppDataInventory() []datadir.Entry {
 	paths := a.GetAppDataPaths()
-	return datadir.Inventory(datadir.Locations{
+	ctx := a.ctx
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return datadir.InventoryContext(ctx, datadir.Locations{
 		HatchDir:  fsutil.AppDataPath(),
 		TraceDir:  paths.TraceLogDir,
 		RunsDir:   executor.HistoryRoot(),
@@ -43,10 +49,12 @@ func (a *App) GetAppDataInventory() []datadir.Entry {
 func (a *App) CleanupDataDir(key string) (string, error) {
 	switch key {
 	case "traces":
-		a.ClearAITraces()
+		if err := a.clearTraces(); err != nil {
+			return "", err
+		}
 		return "AI 调用日志已全部清理。", nil
 	case "runs":
-		return datadir.CleanRunHistory(executor.HistoryRoot()), nil
+		return executor.CleanHistory(), nil
 	case "pids":
 		return datadir.CleanStalePIDs(), nil
 	case "memo-files":
@@ -96,12 +104,12 @@ func (a *App) GetRetentionPolicy() RetentionView {
 
 // SaveRetentionPolicy persists new retention values and immediately applies them.
 func (a *App) SaveRetentionPolicy(traceDays, runsDays, runsKeepPerName int) error {
-	a.mu.Lock()
-	a.cfg.AI.TraceRetainDays = traceDays
-	a.cfg.Retention.RunsRetainDays = runsDays
-	a.cfg.Retention.RunsKeepPerName = runsKeepPerName
-	err := a.cfg.Save()
-	a.mu.Unlock()
+	err := a.updateConfig(func(cfg *config.Config) error {
+		cfg.AI.TraceRetainDays = traceDays
+		cfg.Retention.RunsRetainDays = runsDays
+		cfg.Retention.RunsKeepPerName = runsKeepPerName
+		return nil
+	})
 	if err != nil {
 		return err
 	}
@@ -112,9 +120,21 @@ func (a *App) SaveRetentionPolicy(traceDays, runsDays, runsKeepPerName int) erro
 // ApplyRetention prunes AI traces, run history and (when enabled) memo
 // attachments. Called on startup, hourly and after SaveRetentionPolicy.
 func (a *App) ApplyRetention() {
+	a.retentionMu.Lock()
+	defer a.retentionMu.Unlock()
+	a.mu.RLock()
+	blocked := a.recoveryRequired || a.cfg.ReadOnlyError() != nil
+	a.mu.RUnlock()
+	if blocked {
+		return
+	} // Never prune using defaults from a failed load.
 	v := a.GetRetentionPolicy()
-	if dir, err := a.traceDir(); err == nil {
-		llm.PruneTraces(dir, v.TraceRetainDays)
+	dir, err := a.traceDir()
+	if err == nil {
+		err = llm.PruneTraces(dir, v.TraceRetainDays)
+	}
+	if err != nil {
+		slog.Warn("trace retention", "error", err)
 	}
 	executor.PruneHistoryOlderThan(v.RunsRetainDays)
 	executor.PruneAllHistory(v.RunsKeepPerName)
@@ -154,11 +174,11 @@ func (a *App) GetAppDataPaths() AppDataPaths {
 
 // SaveAppDataPaths saves custom directory overrides (empty string = reset to default).
 func (a *App) SaveAppDataPaths(traceLogDir, skillsDir string) error {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	a.cfg.TraceLogDir = strings.TrimSpace(traceLogDir)
-	a.cfg.SkillsDir = strings.TrimSpace(skillsDir)
-	return a.cfg.Save()
+	return a.updateConfig(func(cfg *config.Config) error {
+		cfg.TraceLogDir = strings.TrimSpace(traceLogDir)
+		cfg.SkillsDir = strings.TrimSpace(skillsDir)
+		return nil
+	})
 }
 
 // ─── Auto launch ─────────────────────────────────────────────────────────────
@@ -170,12 +190,11 @@ func (a *App) GetAutoLaunchEnabled() bool {
 
 // SetAutoLaunchEnabled enables or disables Hatch auto-launch at login.
 func (a *App) SetAutoLaunchEnabled(enabled bool) error {
-	if err := autostart.SetEnabled(enabled); err != nil {
-		return err
-	}
-	a.mu.Lock()
-	a.cfg.AutoLaunch = enabled
-	err := a.cfg.Save()
-	a.mu.Unlock()
-	return err
+	return a.updateExternal(func(cfg *config.Config, tx *externalEdit) error {
+		if err := tx.changeEntry(autostart.Path(), func() error { return autostart.SetEnabled(enabled) }); err != nil {
+			return err
+		}
+		cfg.AutoLaunch = enabled
+		return nil
+	})
 }

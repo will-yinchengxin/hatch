@@ -1,13 +1,18 @@
 package vpn
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
+	"net/http/httptrace"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"gopkg.in/yaml.v3"
 )
@@ -397,5 +402,299 @@ func TestSubscriptions(t *testing.T) {
 	}
 	if u, _ := m.SubscriptionURL("SUB"); !strings.Contains(u, "token=secret") {
 		t.Fatal("url")
+	}
+}
+
+func TestRuleSourcesAndCompensation(t *testing.T) {
+	for _, name := range []string{"profiles/sub.yaml", "clash-verge.yaml", "verge.yaml"} {
+		m, dir := setupClashDir(t, "/nonexistent/hatch-test.sock")
+		if err := os.WriteFile(filepath.Join(dir, name), []byte("broken: ["), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := m.ReadRules(); err == nil {
+			t.Fatal("ignored malformed", name)
+		}
+		if _, err := m.SaveRules(RulesDraft{}); err == nil {
+			t.Fatal("saved malformed", name)
+		}
+	}
+	root := t.TempDir()
+	path := filepath.Join(root, "first")
+	if err := os.WriteFile(path, []byte("before"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := commitRules([]ruleWrite{{path: path, data: []byte("after")}, {path: filepath.Join(root, "absent", "runtime"), data: []byte("new")}}); err == nil {
+		t.Fatal("runtime failure swallowed")
+	}
+	if b, _ := os.ReadFile(path); string(b) != "before" {
+		t.Fatal("first write not rolled back")
+	}
+}
+
+func TestRuleRuntimeFailureRestoresCore(t *testing.T) {
+	var calls atomic.Int32
+	var runtimePath atomic.Value
+	socket := serveFakeCore(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPut {
+			var req struct{ Payload string }
+			if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+				t.Error(err)
+			}
+			if calls.Add(1) == 1 {
+				path := runtimePath.Load().(string)
+				if err := os.Remove(path); err != nil {
+					t.Error(err)
+				}
+				if err := os.Symlink("missing", path); err != nil {
+					t.Error(err)
+				}
+			} else if strings.Contains(req.Payload, "replacement.test") {
+				t.Error("wrong rollback payload")
+			}
+		}
+		w.WriteHeader(http.StatusNoContent)
+	})
+	m, dir := setupClashDir(t, socket)
+	runtimePath.Store(filepath.Join(dir, "clash-verge.yaml"))
+	st, err := m.ReadRules()
+	if err != nil {
+		t.Fatal(err)
+	}
+	st.Draft.Prepend = []RuleItem{{Type: "DOMAIN", Value: "replacement.test", Target: "DIRECT"}}
+	if res, err := m.SaveRules(st.Draft); err == nil || res.Saved || res.Applied || calls.Load() != 2 {
+		t.Fatalf("expected core rollback: %+v %v %d", res, err, calls.Load())
+	}
+	if b, _ := os.ReadFile(filepath.Join(dir, "profiles", "rules.yaml")); string(b) != testRulesFile {
+		t.Fatal("rules not restored")
+	}
+}
+
+func TestVPNResponseLimit(t *testing.T) {
+	socket := serveFakeCore(t, func(w http.ResponseWriter, r *http.Request) {
+		chunk := make([]byte, 1<<20)
+		for range 33 {
+			if _, err := w.Write(chunk); err != nil {
+				return
+			}
+		}
+	})
+	m := Manager{sockets: []string{socket}}
+	if _, err := m.requestAPI("GET", "/test", nil, 15*time.Second); err == nil || !strings.Contains(err.Error(), "exceeds") {
+		t.Fatalf("limit: %v", err)
+	}
+}
+
+var endpointHosts = []string{"github.com", "api.anthropic.com", "api.openai.com", "www.google.com", "registry.npmjs.org", "pypi.org"}
+
+func TestEndpointSnapshotMatchesSixAfterRemoval(t *testing.T) {
+	m, dir := setupClashDir(t, filepath.Join(t.TempDir(), "unused.sock"))
+	var snapshot ruleSnapshot
+	st, err := m.readRules(&snapshot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var want []RuleMatch
+	for _, host := range endpointHosts {
+		r, err := m.TestRule(host, st.Draft)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want = append(want, r)
+	}
+	if err := os.Remove(filepath.Join(dir, "profiles", "sub.yaml")); err != nil {
+		t.Fatal(err)
+	}
+	for i, host := range endpointHosts {
+		got := snapshot.match(host)
+		if !got.Matched || got.Rule != want[i].Rule || got.Target != want[i].Target || got.UncertainCount != want[i].UncertainCount {
+			t.Fatalf("snapshot mismatch: %+v", got)
+		}
+	}
+}
+
+func BenchmarkVPNCheckEndpointsBatchMatch(b *testing.B) {
+	d := RulesDraft{Prepend: []RuleItem{{Type: "DOMAIN", Value: "old.com", Target: "DIRECT"}}}
+	snapshot := newRuleSnapshot(d, []string{"GEOIP,CN,DIRECT", "MATCH,Proxy"})
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		for _, host := range endpointHosts {
+			if snapshot.match(host).Target != "Proxy" {
+				b.Fatal("target")
+			}
+		}
+	}
+}
+
+func TestSocketReuseAndReconnect(t *testing.T) {
+	var fail atomic.Bool
+	socket := serveFakeCore(t, func(w http.ResponseWriter, r *http.Request) {
+		if fail.Swap(false) {
+			conn, _, err := w.(http.Hijacker).Hijack()
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			conn.Close()
+			return
+		}
+		if r.Header.Get("Authorization") != "Bearer fixture" {
+			t.Error("missing authorization")
+		}
+		_, _ = io.WriteString(w, "{}")
+	})
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "clash-verge.yaml"), []byte("secret: fixture\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	m := Manager{AppDir: dir, sockets: []string{socket}}
+	var reused atomic.Bool
+	ctx := httptrace.WithClientTrace(context.Background(), &httptrace.ClientTrace{GotConn: func(i httptrace.GotConnInfo) {
+		if i.Reused {
+			reused.Store(true)
+		}
+	}})
+	for i := 0; i < 2; i++ {
+		if _, err := m.requestContext(ctx, "GET", "/version", nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if !reused.Load() {
+		t.Fatal("no connection reuse")
+	}
+	first, err := m.coreEndpoint(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	first.client.CloseIdleConnections()
+	fail.Store(true)
+	if _, err := m.queryAPI("/version"); err != nil {
+		t.Fatal(err)
+	}
+	if current, err := m.coreEndpoint(ctx, nil); err != nil || first == current {
+		t.Fatal("failed connection not invalidated")
+	}
+}
+
+func TestStatusConcurrentQueries(t *testing.T) {
+	var count atomic.Int32
+	ready := make(chan struct{})
+	socket := serveFakeCore(t, func(w http.ResponseWriter, r *http.Request) {
+		if count.Add(1) == 4 {
+			close(ready)
+		}
+		select {
+		case <-ready:
+		case <-time.After(2 * time.Second):
+			t.Error("serialized requests")
+		}
+		_, _ = io.WriteString(w, "{\"version\":\"fixture\",\"mode\":\"Rule\",\"connections\":[{}]}")
+	})
+	m := Manager{AppDir: t.TempDir(), sockets: []string{socket}}
+	got := m.ReadStatus()
+	if count.Load() != 4 || got.CoreVersion != "fixture" || got.Mode != "rule" || got.Connections != 1 {
+		t.Fatalf("bad status %+v", got)
+	}
+}
+
+func TestSocketTrustAndCredentialRotation(t *testing.T) {
+	var calls atomic.Int32
+	socket := serveFakeCore(t, func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		io.WriteString(w, r.Header.Get("Authorization"))
+	})
+	dir := t.TempDir()
+	cfg := filepath.Join(dir, "clash-verge.yaml")
+	write := func(secret string) {
+		if err := os.WriteFile(cfg, []byte("secret: "+secret+"\n"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("one")
+	alias := filepath.Join(filepath.Dir(socket), "alias")
+	if err := os.Symlink(socket, alias); err != nil {
+		t.Fatal(err)
+	}
+	m := Manager{AppDir: dir, sockets: []string{alias}}
+	if _, err := m.queryAPI("/version"); err == nil || calls.Load() != 0 {
+		t.Fatal("untrusted socket reached")
+	}
+	m.sockets = []string{socket}
+	if b, err := m.queryAPI("/version"); err != nil || string(b) != "Bearer one" {
+		t.Fatal(err)
+	}
+	old, err := m.coreEndpoint(context.Background(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	write("two")
+	if b, err := m.queryAPI("/version"); err != nil || string(b) != "Bearer two" {
+		t.Fatal("stale secret", err)
+	}
+	if current, err := m.coreEndpoint(context.Background(), nil); err != nil || old == current {
+		t.Fatal("stale endpoint", err)
+	}
+	if err := os.Chmod(filepath.Dir(socket), 0777); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.queryAPI("/version"); err == nil || calls.Load() != 2 {
+		t.Fatal("reused untrusted transport")
+	}
+}
+
+func TestUntrustedSocketBlocksAPIAndReload(t *testing.T) {
+	var calls atomic.Int32
+	socket := serveFakeCore(t, func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		w.WriteHeader(http.StatusNoContent)
+	})
+	alias := filepath.Join(filepath.Dir(socket), "alias")
+	if err := os.Symlink(socket, alias); err != nil {
+		t.Fatal(err)
+	}
+	m, dir := setupClashDir(t, alias)
+	m.sockets = append(m.sockets, filepath.Join(dir, "missing.sock"))
+	if ep, err := m.coreEndpoint(context.Background(), nil); ep != nil || !errors.Is(err, errUntrustedSocket) {
+		t.Fatalf("unsafe discovery: %v %v", ep, err)
+	}
+	if _, err := m.queryAPI("/version"); !errors.Is(err, errUntrustedSocket) {
+		t.Fatal(err)
+	}
+	doc, _, _, err := readRuntime(filepath.Join(dir, "clash-verge.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if applied, _, err := m.applyRuntime(doc); applied || !errors.Is(err, errUntrustedSocket) {
+		t.Fatal("unsafe reload", applied, err)
+	}
+	if calls.Load() != 0 {
+		t.Fatal("sent a request to an untrusted socket")
+	}
+}
+
+func TestReloadUsesAuthenticatedPinnedEndpoint(t *testing.T) {
+	var calls atomic.Int32
+	socket := serveFakeCore(t, func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		if r.Header.Get("Authorization") != "Bearer fixture" {
+			t.Error("missing reload credentials")
+		}
+		w.WriteHeader(http.StatusNoContent)
+	})
+	m, dir := setupClashDir(t, socket)
+	if err := os.WriteFile(filepath.Join(dir, "clash-verge.yaml"), []byte("secret: fixture\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	ep, err := m.coreEndpoint(context.Background(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := ep.reloadCore([]byte("mode: rule")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(filepath.Dir(socket), 0777); err != nil {
+		t.Fatal(err)
+	}
+	if err := ep.reloadCore([]byte("mode: global")); !errors.Is(err, errUntrustedSocket) || calls.Load() != 1 {
+		t.Fatal("reused an unsafe connection", err)
 	}
 }

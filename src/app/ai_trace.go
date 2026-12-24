@@ -1,29 +1,73 @@
 package app
 
 import (
+	"context"
+	"log/slog"
 	"os"
+	"time"
 
 	"hatch/ai/llm"
+	"hatch/core/fsutil"
 )
 
 // ─── AI · 调用日志 ───────────────────────────────────────────────────────────
 
+// Serialize append/clear ordering without making shutdown acquire the gate.
+func (a *App) enterTrace(ctx context.Context) error {
+	a.tracesMu.Lock()
+	if a.traceGate == nil {
+		a.traceGate = make(chan struct{}, 1)
+	}
+	gate := a.traceGate
+	a.tracesMu.Unlock()
+	select {
+	case gate <- struct{}{}:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func (a *App) flushTraces() error {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	return a.traceWriter.Flush(ctx)
+}
+
 // recordTrace keeps the trace in memory, appends it to today's JSONL file and
 // emits "ai:trace" to the frontend.
 func (a *App) recordTrace(t llm.Trace) {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	if err := a.enterTrace(ctx); err != nil {
+		slog.Warn("trace admission", "error", err)
+		return
+	}
+	defer func() { <-a.traceGate }()
 	a.tracesMu.Lock()
+	if a.tracesClosed {
+		a.tracesMu.Unlock()
+		return
+	}
+	if t.ID == 0 {
+		a.traceSeq++
+		t.ID = a.traceSeq
+	}
+	const budget = 4 << 20
 	a.traces = append([]llm.Trace{t}, a.traces...)
-	if len(a.traces) > maxTraces {
-		a.traces = a.traces[:maxTraces]
+	a.traceBytes += t.PayloadBytes()
+	for len(a.traces) > maxTraces || a.traceBytes > budget {
+		last := len(a.traces) - 1
+		a.traceBytes -= a.traces[last].PayloadBytes()
+		a.traces[last] = llm.Trace{}
+		a.traces = a.traces[:last]
 	}
 	a.tracesMu.Unlock()
-
-	go func() {
-		if dir, err := a.traceDir(); err == nil {
-			llm.AppendTrace(dir, t)
-			llm.PruneTraces(dir, a.traceRetainDays())
+	if dir, err := a.traceDir(); err == nil {
+		if err := a.traceWriter.Append(ctx, dir, t, a.traceRetainDays()); err != nil {
+			slog.Warn("trace not queued", "error", err)
 		}
-	}()
+	}
 	a.emit("ai:trace", t)
 }
 
@@ -33,13 +77,19 @@ func (a *App) traceDir() (string, error) {
 	custom := a.cfg.TraceLogDir
 	a.mu.RUnlock()
 	if custom != "" {
-		return custom, os.MkdirAll(custom, 0o755)
+		if err := fsutil.CheckDirPath(custom); err != nil {
+			return "", err
+		}
+		return custom, os.MkdirAll(custom, 0o700)
 	}
 	if _, err := os.UserConfigDir(); err != nil {
 		return "", err
 	}
 	dir := llm.DefaultTraceDir()
-	return dir, os.MkdirAll(dir, 0o755)
+	if err := fsutil.CheckDirPath(dir); err != nil {
+		return "", err
+	}
+	return dir, fsutil.PrivateDir(dir)
 }
 
 func (a *App) traceRetainDays() int {
@@ -62,17 +112,39 @@ func (a *App) GetAITraces() []llm.Trace {
 		a.tracesMu.Unlock()
 		return out
 	}
+	if a.flushTraces() != nil {
+		return nil
+	}
 	return llm.ReadTraces(dir, a.traceRetainDays())
 }
 
 // ClearAITraces drops in-memory traces and deletes every trace file.
 func (a *App) ClearAITraces() {
+	if err := a.clearTraces(); err != nil {
+		slog.Warn("trace cleanup", "error", err)
+		a.emit("ai:trace-error", err.Error())
+	}
+}
+
+func (a *App) clearTraces() error {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	if err := a.enterTrace(ctx); err != nil {
+		return err
+	}
+	defer func() { <-a.traceGate }()
+	dir, err := a.traceDir()
+	if err != nil {
+		return err
+	}
+	if err := a.traceWriter.Clear(ctx, dir); err != nil {
+		return err
+	}
 	a.tracesMu.Lock()
 	a.traces = nil
+	a.traceBytes = 0
 	a.tracesMu.Unlock()
-	if dir, err := a.traceDir(); err == nil {
-		llm.ClearTraces(dir)
-	}
+	return nil
 }
 
 // GetAITraceStorageInfo summarizes the trace directory.
@@ -82,5 +154,27 @@ func (a *App) GetAITraceStorageInfo() llm.TraceStorageInfo {
 	if err != nil {
 		return llm.TraceStorageInfo{Dir: dir, RetainDays: retainDays}
 	}
+	if a.flushTraces() != nil {
+		return llm.TraceStorageInfo{Dir: dir, RetainDays: retainDays}
+	}
 	return llm.TraceStorage(dir, retainDays)
+}
+
+func (a *App) GetAITraceSummaries(limit int, beforeID string) (llm.TracePage, error) {
+	dir, err := a.traceDir()
+	if err != nil {
+		return llm.TracePage{}, err
+	}
+	if err = a.flushTraces(); err != nil {
+		return llm.TracePage{}, err
+	}
+	return llm.ReadTraceSummaries(dir, a.traceRetainDays(), limit, beforeID)
+}
+
+func (a *App) GetAITraceDetail(id string) (*llm.TraceEntry, error) {
+	dir, err := a.traceDir()
+	if err != nil {
+		return nil, err
+	}
+	return llm.ReadTraceByID(dir, a.traceRetainDays(), id)
 }

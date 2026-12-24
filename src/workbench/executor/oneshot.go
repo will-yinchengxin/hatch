@@ -3,15 +3,21 @@ package executor
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"os"
 	"os/exec"
 	"sort"
 	"strings"
 	"sync"
+	"syscall"
+	"time"
 	"unicode/utf8"
+
+	"hatch/core/macos"
 )
 
 // OneshotResult is returned when the process exits.
@@ -32,10 +38,15 @@ func RunOneshot(id, scriptPath string, args []string, em *Emitter) (*OneshotResu
 
 // RunOneshotWithEnv adds env injection, run-history archiving, and a completion hook.
 func RunOneshotWithEnv(id, scriptPath string, args []string, env map[string]string, em *Emitter, hook NotifyHook) (*OneshotResult, error) {
+	return RunOneshotContext(context.Background(), id, scriptPath, args, env, em, hook)
+}
+
+// RunOneshotContext confines cancellation to the process group of this run.
+func RunOneshotContext(ctx context.Context, id, scriptPath string, args []string, env map[string]string, em *Emitter, hook NotifyHook) (*OneshotResult, error) {
 	var logFn func(line, stream string)
 	var doneFn func(code int)
 
-	rec, _ := newRunRecorder(scriptPath, args) // best-effort archive
+	rec, archiveErr := newRunRecorder(scriptPath, args)
 
 	if em != nil {
 		em.Status(id, "running")
@@ -47,6 +58,14 @@ func RunOneshotWithEnv(id, scriptPath string, args []string, env map[string]stri
 		rec.write(line, stream)
 	}
 	doneFn = func(code int) {
+		var durMs int64
+		if rec != nil {
+			archiveErr = rec.finalize(code)
+			durMs = rec.record.DurationMs
+		}
+		if archiveErr != nil {
+			slog.Warn("run history archive failed", "script", scriptPath, "error", archiveErr)
+		}
 		if em != nil {
 			em.Done(id, code)
 			if code == 0 {
@@ -55,17 +74,13 @@ func RunOneshotWithEnv(id, scriptPath string, args []string, env map[string]stri
 				em.Status(id, "error")
 			}
 		}
-		var durMs int64
-		if rec != nil {
-			rec.finalize(code)
-			durMs = rec.record.DurationMs
-		}
+
 		if hook != nil {
 			hook(code, durMs)
 		}
 	}
 
-	return runOneshotInternal(id, scriptPath, args, env, logFn, doneFn)
+	return runCommand(ctx, scriptPath, args, env, logFn, doneFn)
 }
 
 func runOneshotInternal(
@@ -76,8 +91,13 @@ func runOneshotInternal(
 	logFn func(line, stream string),
 	doneFn func(code int),
 ) (*OneshotResult, error) {
+	return runCommand(context.Background(), scriptPath, args, env, logFn, doneFn)
+}
+
+func runCommand(ctx context.Context, scriptPath string, args []string, env map[string]string, logFn func(string, string), doneFn func(int)) (*OneshotResult, error) {
 	cmdArgs := buildZshArgs(scriptPath, args)
-	cmd := exec.Command("/bin/zsh", cmdArgs...)
+	cmd := exec.CommandContext(ctx, "/bin/zsh", cmdArgs...)
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	if len(env) > 0 {
 		cmd.Env = mergeEnv(env)
 	}
@@ -105,6 +125,27 @@ func runOneshotInternal(
 		return nil, fmt.Errorf("stderr pipe: %w", err)
 	}
 
+	cmd.Cancel = func() error {
+		pgid := cmd.Process.Pid
+		if pgid <= 1 {
+			return os.ErrProcessDone
+		}
+		err := syscall.Kill(-pgid, syscall.SIGTERM)
+		deadline := time.Now().Add(350 * time.Millisecond)
+		for macos.ProcessGroupAlive(pgid) && time.Now().Before(deadline) {
+			time.Sleep(20 * time.Millisecond)
+		}
+		if macos.ProcessGroupAlive(pgid) {
+			err = syscall.Kill(-pgid, syscall.SIGKILL)
+		}
+		// A detached descendant may still hold a pipe open.
+		stdoutPipe.Close()
+		stderrPipe.Close()
+		if err == syscall.ESRCH {
+			return os.ErrProcessDone
+		}
+		return err
+	}
 	if err := cmd.Start(); err != nil {
 		doneFnOnError(doneFn)
 		return nil, fmt.Errorf("start: %w", err)
@@ -158,20 +199,44 @@ func doneFnOnError(doneFn func(int)) {
 
 const outputTailLimit = 64 << 10
 
+type tailRing struct {
+	buf       [outputTailLimit]byte
+	pos, size int
+}
+
+func (r *tailRing) write(p []byte) {
+	if len(p) >= len(r.buf) {
+		p = p[len(p)-len(r.buf):]
+	}
+	n := copy(r.buf[r.pos:], p)
+	copy(r.buf[:], p[n:])
+	r.pos = (r.pos + len(p)) % len(r.buf)
+	r.size = min(len(r.buf), r.size+len(p))
+}
+
+func (r *tailRing) String() string {
+	if r.size < len(r.buf) {
+		return string(r.buf[:r.size])
+	}
+	out := make([]byte, r.size)
+	n := copy(out, r.buf[r.pos:])
+	copy(out[n:], r.buf[:r.pos])
+	for len(out) > 0 && !utf8.RuneStart(out[0]) {
+		out = out[1:]
+	}
+	return string(out)
+}
+
 // collectOutput emits ordinary lines as before and breaks very long lines into
 // bounded chunks. Only the last outputTailLimit bytes are retained in the result.
 func collectOutput(src io.Reader, stream string, logFn func(line, stream string)) (string, error) {
 	r := bufio.NewReaderSize(src, outputTailLimit)
-	tail := make([]byte, 0, outputTailLimit)
+	var tail tailRing
 	var pending []byte
 	fragmented := false
 	for {
 		part, err := r.ReadSlice('\n')
-		if excess := len(tail) + len(part) - outputTailLimit; excess > 0 {
-			tail = tail[:copy(tail, tail[excess:])]
-		}
-		tail = append(tail, part...)
-
+		tail.write(part)
 		chunk := part
 		if len(pending) > 0 {
 			chunk = append(pending, part...)
@@ -202,10 +267,10 @@ func collectOutput(src io.Reader, stream string, logFn func(line, stream string)
 			continue
 		}
 		if err == io.EOF {
-			return string(tail), nil
+			return tail.String(), nil
 		}
 		if err != nil {
-			return string(tail), fmt.Errorf("%s: %w", stream, err)
+			return tail.String(), fmt.Errorf("%s: %w", stream, err)
 		}
 		fragmented = false
 	}

@@ -5,7 +5,7 @@ import {
   DeleteRun,
   DeleteScriptMeta,
   GetAllServiceStatuses,
-  GetRunLog,
+  GetRunLogChunk,
   ListRecentRunsSorted,
   ListRuns,
   ReadScriptFile,
@@ -23,17 +23,46 @@ import {
   UpdateDirectoryExport,
   WriteScriptFile,
 } from '../api.js';
+import { byteLength, createKeyedLoader, createPoller } from '../lib/ipc-guard.js';
 
 // Nested paths belong to the first configured matching directory.
 function scriptDirectory(dirs, path) {
   return dirs.find(d => path.startsWith(d.path + '/'));
 }
 
+const LOG_SCRIPT_LINES = 500;
+const LOG_SCRIPT_BYTES = 256 * 1024;
+const LOG_TOTAL_BYTES = 2 * 1024 * 1024;
+
 export function workbenchState() {
+  const reads = createKeyedLoader();
+  const earlyStatuses = new Map();
+  let scriptListKnown = false;
+  const logScripts = new Map();
+  const logOrder = new Set();
+  const logDirty = new Set();
+  let logBytes = 0;
+  let logSequence = 0;
+  let logTimer;
+  let historyVersion = 0;
+  let historyLogVersion = 0;
+  let statusPoll;
+
+  function removeLog(entry) {
+    const bucket = logScripts.get(entry.path);
+    bucket.rows.delete(entry);
+    bucket.bytes -= entry.bytes;
+    logOrder.delete(entry);
+    logBytes -= entry.bytes;
+    logDirty.add(entry.path);
+    if (!bucket.rows.size) logScripts.delete(entry.path);
+  }
+
   return {
     allScripts: [],
     wbScriptScan: Promise.resolve(),
     wbScriptsRefreshing: false,
+    wbInitialScanning: false,
 
     // Workbench (工作台): sidebar sub-page, master list filter, selected script + detail pane
     wbSubTab: 'scripts',   // scripts | env | dirs | runs
@@ -86,6 +115,10 @@ export function workbenchState() {
     historyLoading: false,
     historyOpenId: null,
     historyLogText: '',
+    historyLogOffset: 0,
+    historyLogMore: false,
+    historyLogBusy: false,
+    historyLogError: '',
 
     // ── Computed ───────────────────────────────────────────────────────
     get scriptDirs() {
@@ -297,19 +330,47 @@ esac
     readScriptList() {
       // Scans triggered by writes must run after earlier reads so their results stay current.
       this.wbScriptScan = this.wbScriptScan.catch(() => {}).then(async () => {
-        this.allScripts = await ScanAll() || [];
+        if (this.rootDestroyed) return;
+        const scripts = await ScanAll() || [];
+        if (this.rootDestroyed) return;
+        // Keep unchanged rows and the selected path while reconciling the scan.
+        const previous = new Map(this.allScripts.map(script => [script.path, script]));
+        const reconciled = scripts.map(script => {
+          const existing = previous.get(script.path);
+          return existing && JSON.stringify(existing) === JSON.stringify(script) ? existing : script;
+        });
+        if (reconciled.length !== this.allScripts.length || reconciled.some((script, i) => script !== this.allScripts[i])) {
+          this.allScripts = reconciled;
+        }
+        scriptListKnown = true;
+        for (const [id, status] of earlyStatuses) this.onScriptStatus({ id, status });
+        earlyStatuses.clear();
+        this.syncServicePolling(true);
       });
       return this.wbScriptScan;
     },
 
-    async scanAll() {
-      this.loading = true;
+    onWorkbenchScanWarning(warnings) {
+      const details = (warnings || []).map(({ directory, error }) =>
+        `${directory || '脚本缓存'}：${error}`);
+      if (details.length) this.showWarning(`扫描已返回可用脚本，但有部分问题：${details.join('；')}`);
+    },
+
+    async startWorkbench() {
+      this.loadRecentRuns();
+      // ScanAll also reconciles backend schedules and tracks services.
+      this.wbInitialScanning = true;
+      try { await this.scanAll({ background: true }); }
+      finally { this.wbInitialScanning = false; }
+    },
+
+    async scanAll({ background = false } = {}) {
+      if (!background) this.loading = true;
       try {
         await this.readScriptList();
-        this.wbEnsureSelection();
-        await this.refreshStatuses();
+        if (!this.rootDestroyed) this.wbEnsureSelection();
       } catch (e) { this.showError(`扫描失败: ${e}`); }
-      finally { this.loading = false; }
+      finally { if (!background) this.loading = false; }
     },
 
     async wbRefreshScripts() {
@@ -331,6 +392,7 @@ esac
       if (!checked && !(await this.canLeaveCurrentView({ targetTab: 'scripts', targetSub: sub }))) return false;
       if (this.wbSubTab !== sub) this.scrollPageTop();
       this.wbSubTab = sub;
+      if (sub !== 'scripts') this.closeHistory();
       if (sub === 'env' && !this.envDirty) this.envLoad();
       else if (sub === 'runs') this.loadRecentRuns();
       else if (sub === 'scripts' && this.wbCurrent && !checked) this.wbOpenPane(this.wbPane);
@@ -441,6 +503,7 @@ esac
       if (pane === 'code' && this.wbCode.path !== s.path) this.wbLoadCode(s);
       if (pane === 'config' && !this.wbFormSnapshot) this.wbLoadForm(s);
       if (pane === 'history') this.openHistory(s);
+      else this.closeHistory();
     },
 
     wbEnsureSelection() {
@@ -471,8 +534,12 @@ esac
       return this.wbOpenScript(s, 'history');
     },
 
-    async loadRecentRuns() {
-      try { this.wbRecentRuns = await ListRecentRunsSorted(80) || []; } catch (_) {}
+    async loadRecentRuns({ afterWrite = false } = {}) {
+      if (afterWrite) reads.invalidate('recent');
+      try {
+        const runs = await reads.load('recent', () => ListRecentRunsSorted(80));
+        if (runs !== undefined) this.wbRecentRuns = runs || [];
+      } catch (_) {}
     },
 
     wbDisplayPath(s) {
@@ -572,10 +639,7 @@ esac
       }
       const id = s.path;
       this.runningSet = { ...this.runningSet, [id]: true };
-      this.scriptLogs[id] = [];
-      const codes = { ...this.scriptExitCodes };
-      delete codes[id];
-      this.scriptExitCodes = codes;
+      this.clearLog(id);
       try {
         await RunScript(id, s.path, args);
       } catch (e) {
@@ -1120,38 +1184,137 @@ esac
       window.addEventListener('keydown', window.__hatchWbKeys);
     },
 
-    async refreshStatuses() {
-      try {
-        const next = await GetAllServiceStatuses() || {};
-        const current = this.statuses;
-        const paths = Object.keys(next);
-        // Keep Alpine's current object when a poll has no changes.
-        if (paths.length !== Object.keys(current).length || paths.some(path => next[path] !== current[path])) {
-          this.statuses = next;
-        }
-      } catch (_) {}
+    canReadServiceStatus() {
+      return !this.rootDestroyed && !globalThis.document?.hidden && this.modules?.workbench !== false;
     },
 
-    scrollLog(id) {
-      this.$nextTick(() => {
-        const el = document.getElementById('log-' + this.safeId(id));
-        if (el) el.scrollTop = el.scrollHeight;
+    get hasTrackedServices() {
+      return this.allScripts.some(script => script.type === 'service') || Object.keys(this.statuses).length > 0;
+    },
+
+    servicePollDelay() {
+      if (!this.canReadServiceStatus()) return 0;
+      if (this.tab === 'scripts' && this.hasTrackedServices) return 3000;
+      return Object.values(this.statuses).includes('running') ? 15000 : 0;
+    },
+
+    syncServicePolling(immediate = false) {
+      if (immediate && this.canReadServiceStatus() && this.hasTrackedServices) {
+        return this.refreshStatuses({ invalidate: true });
+      }
+      if (this.servicePollDelay()) statusPoll?.reschedule();
+      else statusPoll?.stop();
+    },
+
+    refreshStatuses({ invalidate = false } = {}) {
+      if (!this.canReadServiceStatus()) return;
+      statusPoll ??= createPoller({
+        read: GetAllServiceStatuses,
+        apply: next => {
+          const statuses = next || {};
+          const current = this.statuses;
+          const paths = Object.keys(statuses);
+          if (paths.length !== Object.keys(current).length || paths.some(path => statuses[path] !== current[path])) {
+            this.statuses = statuses;
+          }
+        },
+        delay: () => this.servicePollDelay(),
       });
+      return statusPoll.refresh({ invalidate });
+    },
+
+    onScriptStatus({ id, status }) {
+      const type = this.allScripts.find(script => script.path === id)?.type;
+      if (!type && !scriptListKnown) {
+        earlyStatuses.set(id, status);
+        return;
+      }
+      if (type === 'oneshot' || this.runningSet[id]) {
+        const running = { ...this.runningSet };
+        if (status === 'running') running[id] = true;
+        else delete running[id];
+        this.runningSet = running;
+        return;
+      }
+      this.statuses = { ...this.statuses, [id]: status };
+      this.syncServicePolling(true);
+    },
+
+    queueScriptLog({ id: path, line, stream }) {
+      if (this.rootDestroyed) return;
+      let bytes = byteLength(line) + 1;
+      if (bytes > LOG_SCRIPT_BYTES) {
+        line = line.slice(-Math.floor(LOG_SCRIPT_BYTES / 4) + 1);
+        bytes = byteLength(line) + 1;
+      }
+      const entry = { key: ++logSequence, path, line, stream, bytes };
+      let bucket = logScripts.get(path);
+      if (!bucket) logScripts.set(path, bucket = { rows: new Set(), bytes: 0 });
+      bucket.rows.add(entry);
+      bucket.bytes += bytes;
+      logOrder.add(entry);
+      logBytes += bytes;
+      logDirty.add(path);
+      while (bucket.bytes > LOG_SCRIPT_BYTES || bucket.rows.size > LOG_SCRIPT_LINES) {
+        removeLog(bucket.rows.values().next().value);
+      }
+      while (logBytes > LOG_TOTAL_BYTES) removeLog(logOrder.values().next().value);
+      logTimer ??= setTimeout(() => this.flushScriptLogs(), 40);
+    },
+
+    activeLogPanel(path) {
+      if (this.rootDestroyed || globalThis.document?.hidden || this.tab !== 'scripts' ||
+          this.wbSubTab !== 'scripts' || this.wbPane !== 'run' || this.wbSelected !== path) return;
+      return document.getElementById('log-' + this.safeId(path));
+    },
+
+    flushScriptLogs() {
+      clearTimeout(logTimer);
+      logTimer = undefined;
+      if (!logDirty.size) return;
+      const path = this.wbSelected;
+      const panel = logDirty.has(path) && this.activeLogPanel(path);
+      const follow = panel && panel.scrollHeight - panel.scrollTop - panel.clientHeight <= 48;
+      const logs = { ...this.scriptLogs };
+      for (const id of logDirty) {
+        const bucket = logScripts.get(id);
+        if (bucket) logs[id] = [...bucket.rows];
+        else delete logs[id];
+      }
+      logDirty.clear();
+      this.scriptLogs = logs;
+      if (follow) this.$nextTick(() => {
+        if (this.activeLogPanel(path) === panel) panel.scrollTop = panel.scrollHeight;
+      });
+    },
+
+    destroyWorkbench() {
+      statusPoll?.stop();
+      reads.clear();
+      earlyStatuses.clear();
+      this.closeHistory();
+      clearTimeout(logTimer);
+      logTimer = undefined;
+      logOrder.clear();
+      logScripts.clear();
+      logDirty.clear();
+      logBytes = 0;
+      this.scriptLogs = {};
     },
 
     async serviceAction(script, action, args = []) {
       const id = script.path;
-      if (!this.scriptLogs[id]) this.scriptLogs[id] = [];
-      this.scriptLogs[id].push({ line: `[hatch] ${action}…`, stream: 'stdout' });
+      this.queueScriptLog({ id, line: `[hatch] ${action}…`, stream: 'stdout' });
+      statusPoll?.stop();
       try {
         await ServiceAction(id, action, args);
-        this.scriptLogs[id].push({ line: `[hatch] ${action} OK`, stream: 'stdout' });
-        await this.refreshStatuses();
+        this.queueScriptLog({ id, line: `[hatch] ${action} OK`, stream: 'stdout' });
       } catch (e) {
-        this.scriptLogs[id].push({ line: `[hatch] ${action} error: ${e}`, stream: 'stderr' });
+        this.queueScriptLog({ id, line: `[hatch] ${action} error: ${e}`, stream: 'stderr' });
         this.showError(`${action} 失败: ${e}`);
+      } finally {
+        await this.refreshStatuses({ invalidate: true });
       }
-      this.scrollLog(id);
     },
 
     logLines(path) { return this.scriptLogs[path] || []; },
@@ -1184,7 +1347,9 @@ esac
     },
 
     clearLog(path) {
-      this.scriptLogs[path] = [];
+      for (const entry of logScripts.get(path)?.rows || []) removeLog(entry);
+      logDirty.delete(path);
+      delete this.scriptLogs[path];
       delete this.scriptExitCodes[path];
       this.scriptExitCodes = { ...this.scriptExitCodes };
     },
@@ -1268,44 +1433,74 @@ esac
     },
 
     // v1.1: Run history.
-    async openHistory(script) {
+    async openHistory(script, { refresh = false } = {}) {
+      if (!refresh || this.historyTarget?.path !== script.path) this.closeHistory();
+      const version = ++historyVersion;
       this.historyTarget = script;
-      this.historyRecords = [];
-      this.historyOpenId = null;
-      this.historyLogText = '';
       this.historyLoading = true;
       try {
-        this.historyRecords = (await ListRuns(script.path)) || [];
+        const records = await ListRuns(script.path);
+        if (historyVersion === version) this.historyRecords = records || [];
       } catch (e) {
-        this.showError(`加载历史失败: ${e}`);
+        if (historyVersion === version) this.showError(`加载历史失败: ${e}`);
       } finally {
-        this.historyLoading = false;
+        if (historyVersion === version) this.historyLoading = false;
       }
     },
-    closeHistory() {
-      this.historyTarget = null;
-      this.historyRecords = [];
+    closeHistoryLog() {
+      historyLogVersion++;
       this.historyOpenId = null;
       this.historyLogText = '';
+      this.historyLogOffset = 0;
+      this.historyLogMore = false;
+      this.historyLogBusy = false;
+      this.historyLogError = '';
     },
-    async viewHistoryLog(r) {
-      if (this.historyOpenId === r.id) {
-        this.historyOpenId = null;
-        return;
-      }
+    closeHistory() {
+      historyVersion++;
+      this.historyTarget = null;
+      this.historyRecords = [];
+      this.historyLoading = false;
+      this.closeHistoryLog();
+    },
+    viewHistoryLog(r) {
+      const wasOpen = this.historyOpenId === r.id;
+      this.closeHistoryLog();
+      if (wasOpen || !this.historyTarget) return;
       this.historyOpenId = r.id;
-      this.historyLogText = '加载日志中…';
+      return this.loadHistoryLogChunk();
+    },
+    async loadHistoryLogChunk() {
+      const path = this.historyTarget?.path;
+      const id = this.historyOpenId;
+      if (!path || !id || this.historyLogBusy) return;
+      const version = historyLogVersion;
+      const current = () => version === historyLogVersion && this.historyTarget?.path === path && this.historyOpenId === id;
+      this.historyLogBusy = true;
+      this.historyLogError = '';
       try {
-        this.historyLogText = await GetRunLog(this.historyTarget.path, r.id);
+        const offset = this.historyLogOffset;
+        const chunk = await GetRunLogChunk(path, id, offset, 65536);
+        if (!current()) return;
+        this.historyLogText += chunk.content || '';
+        this.historyLogOffset = chunk.nextOffset;
+        this.historyLogMore = !chunk.eof && chunk.nextOffset > offset;
       } catch (e) {
-        this.historyLogText = `读取失败: ${e}`;
+        if (current()) this.historyLogError = `读取失败: ${e}`;
+      } finally {
+        if (current()) this.historyLogBusy = false;
       }
     },
     async deleteHistory(r) {
-      if (!(await this.askConfirm('删除这条运行记录及其日志？此操作不可撤销。'))) return;
+      const path = this.historyTarget?.path;
+      if (!path || !(await this.askConfirm('删除这条运行记录及其日志？此操作不可撤销。'))) return;
       try {
-        await DeleteRun(this.historyTarget.path, r.id);
+        await DeleteRun(path, r.id);
+        this.loadRecentRuns({ afterWrite: true });
+        if (this.historyTarget?.path !== path) return;
+        if (this.historyOpenId === r.id) this.closeHistoryLog();
         this.historyRecords = this.historyRecords.filter(x => x.id !== r.id);
+        if (this.historyLoading) this.openHistory(this.historyTarget, { refresh: true });
       } catch (e) {
         this.showError(`删除失败: ${e}`);
       }
@@ -1313,7 +1508,7 @@ esac
     rerunFromHistory(r) {
       const script = this.allScripts.find(s => s.path === this.historyTarget?.path);
       if (!script) return;
-      this.wbPane = 'run';
+      this.wbOpenPane('run');
       this.wbRun(script, r.args || []);
     },
 

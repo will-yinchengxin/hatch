@@ -8,6 +8,8 @@ import (
 	"strings"
 
 	"hatch/core/strutil"
+
+	"gopkg.in/yaml.v3"
 )
 
 // ─── Natural-language rule edits (自定义规则 → AI) ───────────────────────────
@@ -73,9 +75,42 @@ func ParseRuleSuggestion(raw string) (RuleSuggestion, error) {
 // VerifyRuleSuggestion applies a suggestion to the draft and proves it works.
 func (m Manager) VerifyRuleSuggestion(d RulesDraft, s RuleSuggestion) (RuleAIPreview, error) {
 	p := RuleAIPreview{Summary: strings.TrimSpace(s.Summary), Changes: []RuleChange{}, Tests: []RuleTestResult{}}
+	candidate, err := prepareRuleCandidate(d, s, &p)
+	if err != nil {
+		return p, err
+	}
+	sources, err := m.loadRuleVerificationSources()
+	if err != nil {
+		return p, err
+	}
+	if err := verifyRuleMatches(candidate, s, sources.middle, &p); err != nil {
+		return p, err
+	}
+	if err := m.verifyRuleRuntime(candidate, sources); err != nil {
+		return p, err
+	}
+	p.Draft = candidate
+	return p, nil
+}
+
+func prepareRuleCandidate(d RulesDraft, s RuleSuggestion, p *RuleAIPreview) (RulesDraft, error) {
 	base, _ := NormalizeDraft(d)
 	nd := cloneDraft(base)
+	removeSuggestedEntries(&nd, s, p)
+	problems := addSuggestedEntries(&nd, s, p)
+	if len(problems) > 0 {
+		return RulesDraft{}, errors.New("AI 给出的内容有误：" + strings.Join(problems, "；"))
+	}
+	if len(p.Changes) == 0 {
+		return RulesDraft{}, errors.New("AI 没有给出任何实际修改（可能要求的内容已经存在），请换个说法或说得更具体")
+	}
+	if _, issues := NormalizeDraft(nd); len(issues) > 0 {
+		return RulesDraft{}, fmt.Errorf("修改后的规则有误：%s", issues[0].Message)
+	}
+	return nd, nil
+}
 
+func removeSuggestedEntries(nd *RulesDraft, s RuleSuggestion, p *RuleAIPreview) {
 	// removals (matched loosely: canonical rule text / domain / value)
 	if len(s.Remove.Rules) > 0 {
 		drop := map[string]bool{}
@@ -124,9 +159,18 @@ func (m Manager) VerifyRuleSuggestion(d RulesDraft, s RuleSuggestion) (RuleAIPre
 	}
 	removeBy("tun", tunDrop, len(nd.TunExclude), func(i int) string { return nd.TunExclude[i].Value },
 		func(i int) { nd.TunExclude = append(nd.TunExclude[:i], nd.TunExclude[i+1:]...) })
+}
 
-	// additions — every entry must be valid, otherwise the whole answer is rejected
+func addSuggestedEntries(nd *RulesDraft, s RuleSuggestion, p *RuleAIPreview) []string {
 	var problems []string
+	problems = addSuggestedRules(nd, s, p, problems)
+	problems = addSuggestedHosts(nd, s, p, problems)
+	problems = addSuggestedFakeIP(nd, s, p, problems)
+	problems = addSuggestedDNS(nd, s, p, problems)
+	return addSuggestedTun(nd, s, p, problems)
+}
+
+func addSuggestedRules(nd *RulesDraft, s RuleSuggestion, p *RuleAIPreview, problems []string) []string {
 	have := map[string]bool{}
 	for _, r := range append(append([]RuleItem{}, nd.Prepend...), nd.Append...) {
 		have[r.String()] = true
@@ -148,6 +192,10 @@ func (m Manager) VerifyRuleSuggestion(d RulesDraft, s RuleSuggestion) (RuleAIPre
 	}
 	// new rules go first so they win over older, broader custom rules
 	nd.Prepend = append(newRules, nd.Prepend...)
+	return problems
+}
+
+func addSuggestedHosts(nd *RulesDraft, s RuleSuggestion, p *RuleAIPreview, problems []string) []string {
 	for _, h := range s.Add.Hosts {
 		n, err := normalizeHostEntry(h)
 		if err != nil {
@@ -169,6 +217,10 @@ func (m Manager) VerifyRuleSuggestion(d RulesDraft, s RuleSuggestion) (RuleAIPre
 			p.Changes = append(p.Changes, RuleChange{"hosts", "add", n.Domain + " → " + n.Value})
 		}
 	}
+	return problems
+}
+
+func addSuggestedFakeIP(nd *RulesDraft, s RuleSuggestion, p *RuleAIPreview, problems []string) []string {
 	for _, f := range s.Add.FakeIP {
 		n, err := normalizeFakeIP(f)
 		if err != nil {
@@ -184,6 +236,10 @@ func (m Manager) VerifyRuleSuggestion(d RulesDraft, s RuleSuggestion) (RuleAIPre
 			p.Changes = append(p.Changes, RuleChange{"fakeip", "add", n.Value})
 		}
 	}
+	return problems
+}
+
+func addSuggestedDNS(nd *RulesDraft, s RuleSuggestion, p *RuleAIPreview, problems []string) []string {
 	for _, x := range s.Add.DNS {
 		n, err := normalizeDNSPolicy(x)
 		if err != nil {
@@ -205,6 +261,10 @@ func (m Manager) VerifyRuleSuggestion(d RulesDraft, s RuleSuggestion) (RuleAIPre
 			p.Changes = append(p.Changes, RuleChange{"dns", "add", n.Domain + " → " + n.Server})
 		}
 	}
+	return problems
+}
+
+func addSuggestedTun(nd *RulesDraft, s RuleSuggestion, p *RuleAIPreview, problems []string) []string {
 	for _, v := range s.Add.Tun {
 		c, _, err := normalizeCIDR(v)
 		if err != nil {
@@ -220,31 +280,41 @@ func (m Manager) VerifyRuleSuggestion(d RulesDraft, s RuleSuggestion) (RuleAIPre
 			p.Changes = append(p.Changes, RuleChange{"tun", "add", c})
 		}
 	}
-	if len(problems) > 0 {
-		return p, errors.New("AI 给出的内容有误：" + strings.Join(problems, "；"))
-	}
-	if len(p.Changes) == 0 {
-		return p, errors.New("AI 没有给出任何实际修改（可能要求的内容已经存在），请换个说法或说得更具体")
-	}
-	if _, issues := NormalizeDraft(nd); len(issues) > 0 {
-		return p, fmt.Errorf("修改后的规则有误：%s", issues[0].Message)
-	}
+	return problems
+}
 
-	// prove routing intent with the AI's own test cases
+type ruleVerificationSources struct {
+	old        enhanceFiles
+	sub        subscriptionInfo
+	runtimeDoc *yaml.Node
+	middle     []string
+}
+
+func (m Manager) loadRuleVerificationSources() (ruleVerificationSources, error) {
 	ctx, err := m.currentEnhance()
 	if err != nil {
-		return p, err
+		return ruleVerificationSources{}, err
 	}
 	old, err := readEnhanceFiles(ctx)
 	if err != nil {
-		return p, err
+		return ruleVerificationSources{}, err
 	}
-	sub := readSubscription(ctx.subPath)
-	runtimeDoc, runtime, _ := readRuntime(ctx.runtimePath)
+	sub, err := readSubscription(ctx.subPath)
+	if err != nil {
+		return ruleVerificationSources{}, err
+	}
+	runtimeDoc, runtime, _, err := readRuntime(ctx.runtimePath)
+	if err != nil {
+		return ruleVerificationSources{}, err
+	}
 	middle := sub.rules
 	if len(runtime) > 0 {
 		middle = stripCustom(runtime, ruleStrings(old.draft.Prepend), ruleStrings(old.draft.Append))
 	}
+	return ruleVerificationSources{old: old, sub: sub, runtimeDoc: runtimeDoc, middle: middle}, nil
+}
+
+func verifyRuleMatches(nd RulesDraft, s RuleSuggestion, middle []string, p *RuleAIPreview) error {
 	var failed []string
 	for _, t := range s.Tests {
 		if strings.TrimSpace(t.Input) == "" {
@@ -259,24 +329,26 @@ func (m Manager) VerifyRuleSuggestion(d RulesDraft, s RuleSuggestion) (RuleAIPre
 		p.Tests = append(p.Tests, res)
 	}
 	if len(failed) > 0 {
-		return p, errors.New("验证没通过：" + strings.Join(failed, "；"))
+		return errors.New("验证没通过：" + strings.Join(failed, "；"))
 	}
+	return nil
+}
 
-	// the core must accept the resulting configuration
+func (m Manager) verifyRuleRuntime(nd RulesDraft, sources ruleVerificationSources) error {
+	old, sub, runtimeDoc := sources.old, sources.sub, sources.runtimeDoc
 	if runtimeDoc != nil {
 		newFake := fakeIPValues(nd.FakeIPFilter)
 		writeFake := !(sub.hasFakeIP && sameStrings(newFake, sub.fakeIP)) && len(newFake) > 0
 		patchRuntime(runtimeDoc.Content[0], old, nd, writeFake, sub)
 		data, err := encodeYAMLDoc(runtimeDoc)
 		if err != nil {
-			return p, err
+			return err
 		}
 		if err := m.testConfig(data); err != nil {
-			return p, err
+			return err
 		}
 	}
-	p.Draft = nd
-	return p, nil
+	return nil
 }
 
 // testExpectMet: expect is a target (DIRECT / REJECT / group), "BYPASS" for TUN

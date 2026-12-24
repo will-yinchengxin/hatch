@@ -2,6 +2,7 @@ package mcp
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"sort"
@@ -230,9 +231,9 @@ func Apply(r ApplyRequest) error {
 
 // SetEnabled toggles name at loc without losing its definition. Codex flips
 // `enabled`; Claude has no file-level switch, so a disabled entry is removed
-// and its raw JSON returned for the caller to park (and passed back to
-// re-enable). The returned string is the new parked raw ("" when none).
-func SetEnabled(name string, loc Location, enabled bool, parked string) (string, error) {
+// only after persist has saved the raw JSON. Re-enable uses that copy.
+// The returned string is the new parked raw ("" when none).
+func SetEnabled(name string, loc Location, enabled bool, parked string, persist ...func(string) error) (string, error) {
 	if !loc.Writable() {
 		return parked, fmt.Errorf("%s 为只读位置", loc.Label())
 	}
@@ -277,14 +278,36 @@ func SetEnabled(name string, loc Location, enabled bool, parked string) (string,
 		}
 		return "", writeCodexFile(path, content)
 	case ClientClaude:
-		existing, exists := claudeEntry(loc, name)
+		existing, exists, err := readClaudeEntry(loc, name)
+		if err != nil && !os.IsNotExist(err) {
+			return parked, err
+		}
 		if !enabled {
 			if !exists {
 				return parked, nil
 			}
-			raw, _ := json.Marshal(existing)
-			if err := ClaudeRemove(loc, name); err != nil {
+			raw, err := json.Marshal(existing)
+			if err != nil {
 				return parked, err
+			}
+			if len(persist) != 1 || persist[0] == nil {
+				return parked, fmt.Errorf("停用 Claude 需要持久化暂存副本")
+			}
+			if err := persist[0](string(raw)); err != nil {
+				return parked, err
+			}
+			removeErr := ClaudeRemove(loc, name)
+			_, stillPresent, checkErr := readClaudeEntry(loc, name)
+			if checkErr != nil && !os.IsNotExist(checkErr) {
+				return string(raw), errors.Join(removeErr, checkErr)
+			}
+			if stillPresent {
+				// Roll back only if the client still holds a copy. A failed CLI
+				// can actually have removed it, in which case retain the durable copy.
+				return parked, errors.Join(fmt.Errorf("Claude entry still present"), removeErr, persist[0](parked))
+			}
+			if removeErr != nil {
+				return string(raw), removeErr
 			}
 			return string(raw), nil
 		}

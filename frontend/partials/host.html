@@ -1,8 +1,7 @@
   <!-- ══════════════════════════════════════════════════════════════════
        HOST — macOS host monitoring
   ══════════════════════════════════════════════════════════════════ -->
-  <main x-show="tab==='host'" class="host-page"
-    @visibilitychange.document="hostSamplingChanged()">
+  <main x-show="tab==='host'" class="host-page">
     <section class="page-hero ai-hero host-hero" :class="{ 'host-hero-compact': hostSubTab !== 'overview' }">
       <div class="host-hero-header">
         <div>

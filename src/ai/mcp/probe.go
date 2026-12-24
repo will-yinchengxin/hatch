@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"hatch/core/config"
+	"hatch/core/fsutil"
 )
 
 // Hatch probes a server the way a client would: start it (or POST to it),
@@ -158,18 +159,44 @@ func Probe(e Entry) config.MCPProbe {
 // ── environment resolution ─────────────────────────────────────────────────
 
 var (
-	loginEnvOnce sync.Mutex
-	loginEnvAt   time.Time
-	loginEnvMap  map[string]string
+	loginEnvMu      sync.Mutex
+	loginGeneration uint64
+	loginEnvAt      time.Time
+	loginFlight     chan struct{}
+	loginHome       string
+	loginTTL        time.Duration
+	loginEnvMap     map[string]string
 )
+
+func InvalidateLoginEnv() {
+	loginEnvMu.Lock()
+	loginGeneration++
+	loginEnvMap = nil
+	loginEnvMu.Unlock()
+}
 
 // loginEnv is the environment of a login zsh that sourced ~/.zshrc, which is
 // what a terminal-launched client sees (the GUI app's own env is minimal).
 func loginEnv() map[string]string {
-	loginEnvOnce.Lock()
-	defer loginEnvOnce.Unlock()
-	if loginEnvMap != nil && time.Since(loginEnvAt) < time.Minute {
-		return loginEnvMap
+	loginEnvMu.Lock()
+	var generation uint64
+	home := os.Getenv("HOME")
+	for {
+		if loginEnvMap != nil && loginHome == home && time.Since(loginEnvAt) < loginTTL {
+			env := loginEnvMap
+			loginEnvMu.Unlock()
+			return env
+		}
+		if wait := loginFlight; wait != nil {
+			loginEnvMu.Unlock()
+			<-wait
+			loginEnvMu.Lock()
+			continue
+		}
+		generation = loginGeneration
+		loginFlight = make(chan struct{})
+		loginEnvMu.Unlock()
+		break
 	}
 	out := map[string]string{}
 	for _, kv := range os.Environ() {
@@ -179,7 +206,9 @@ func loginEnv() map[string]string {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	raw, err := exec.CommandContext(ctx, "/bin/zsh", "-l", "-c", "source ~/.zshrc >/dev/null 2>&1; env -0").Output()
+	cmd := exec.CommandContext(ctx, "/bin/zsh", "-l", "-c", "source ~/.zshrc >/dev/null 2>&1; env -0")
+	cmd.WaitDelay = time.Second
+	raw, err := cmd.Output()
 	if err == nil {
 		for _, kv := range bytes.Split(raw, []byte{0}) {
 			if k, v, ok := strings.Cut(string(kv), "="); ok && k != "" {
@@ -187,7 +216,17 @@ func loginEnv() map[string]string {
 			}
 		}
 	}
-	loginEnvMap, loginEnvAt = out, time.Now()
+	loginEnvMu.Lock()
+	if generation == loginGeneration {
+		loginEnvMap, loginEnvAt, loginHome = out, time.Now(), home
+	}
+	loginTTL = 5 * time.Minute
+	if err != nil {
+		loginTTL = 15 * time.Second
+	}
+	close(loginFlight)
+	loginFlight = nil
+	loginEnvMu.Unlock()
 	return out
 }
 
@@ -261,12 +300,19 @@ func expandMap(m map[string]string, env map[string]string) map[string]string {
 
 // ── stdio ───────────────────────────────────────────────────────────────────
 
+const probeMessageLimit = 16 << 20
+
 type stdioTransport struct {
-	cmd    *exec.Cmd
-	stdin  io.WriteCloser
-	lines  chan []byte
-	stderr *tailBuffer
-	mu     sync.Mutex
+	cancel     context.CancelFunc
+	stdout     io.ReadCloser
+	readerDone chan struct{}
+	readErr    error
+	once       sync.Once
+	cmd        *exec.Cmd
+	stdin      io.WriteCloser
+	lines      chan []byte
+	stderr     *tailBuffer
+	mu         sync.Mutex
 }
 
 func startStdio(ctx context.Context, s Spec, env map[string]string, file string) (*stdioTransport, error) {
@@ -297,19 +343,35 @@ func startStdio(ctx context.Context, s Spec, env map[string]string, file string)
 	if err != nil {
 		return nil, err
 	}
-	t := &stdioTransport{cmd: cmd, stdin: stdin, lines: make(chan []byte, 64), stderr: &tailBuffer{max: 4096}}
+	// One pending frame, bounded by the scanner, caps the queue at 16 MiB.
+	readCtx, cancel := context.WithCancel(ctx)
+	t := &stdioTransport{cmd: cmd, stdin: stdin, stdout: stdout, cancel: cancel, readerDone: make(chan struct{}), lines: make(chan []byte, 1), stderr: &tailBuffer{max: 4096}}
+	cmd.Cancel = func() error {
+		if cmd.Process.Pid <= 1 {
+			return os.ErrProcessDone
+		}
+		return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+	}
+	cmd.WaitDelay = time.Second
 	cmd.Stderr = t.stderr
 	if err := cmd.Start(); err != nil {
+		cancel()
 		return nil, err
 	}
 	go func() {
+		defer close(t.readerDone)
+		defer close(t.lines)
 		sc := bufio.NewScanner(stdout)
-		sc.Buffer(make([]byte, 0, 64*1024), 16<<20)
+		sc.Buffer(make([]byte, 0, 64*1024), probeMessageLimit)
 		for sc.Scan() {
 			line := append([]byte(nil), sc.Bytes()...)
-			t.lines <- line
+			select {
+			case t.lines <- line:
+			case <-readCtx.Done():
+				return
+			}
 		}
-		close(t.lines)
+		t.readErr = sc.Err()
 	}()
 	return t, nil
 }
@@ -336,7 +398,10 @@ func (t *stdioTransport) call(ctx context.Context, id int, method string, params
 			return nil, ctx.Err()
 		case line, ok := <-t.lines:
 			if !ok {
-				return nil, fmt.Errorf("进程已退出%s", exitSuffix(t.cmd, t.stderr))
+				if t.readErr != nil {
+					return nil, t.readErr
+				}
+				return nil, fmt.Errorf("进程已退出%s", exitSuffix(t.stderr))
 			}
 			line = bytes.TrimSpace(line)
 			if len(line) == 0 || line[0] != '{' {
@@ -374,23 +439,17 @@ func (t *stdioTransport) notify(_ context.Context, method string) error {
 }
 
 func (t *stdioTransport) close() {
-	_ = t.stdin.Close()
-	if t.cmd.Process == nil {
-		return
-	}
-	pgid := t.cmd.Process.Pid
-	_ = syscall.Kill(-pgid, syscall.SIGTERM)
-	done := make(chan struct{})
-	go func() { _ = t.cmd.Wait(); close(done) }()
-	select {
-	case <-done:
-	case <-time.After(2 * time.Second):
-		_ = syscall.Kill(-pgid, syscall.SIGKILL)
-	}
+	t.once.Do(func() {
+		t.cancel()
+		_ = t.stdin.Close()
+		_ = t.stdout.Close()
+		<-t.readerDone
+		_ = t.cmd.Cancel()
+		_ = t.cmd.Wait()
+	})
 }
 
-func exitSuffix(cmd *exec.Cmd, stderr *tailBuffer) string {
-	_ = cmd.Wait()
+func exitSuffix(stderr *tailBuffer) string {
 	tail := strings.TrimSpace(stderr.String())
 	if tail == "" {
 		return "，未输出任何内容"
@@ -466,9 +525,18 @@ func (h *httpTransport) call(ctx context.Context, id int, method string, params 
 	}
 	if strings.HasPrefix(resp.Header.Get("Content-Type"), "text/event-stream") {
 		sc := bufio.NewScanner(resp.Body)
-		sc.Buffer(make([]byte, 0, 64*1024), 16<<20)
+		sc.Buffer(make([]byte, 0, 64*1024), probeMessageLimit)
 		var data bytes.Buffer
+		size := 0
 		for sc.Scan() {
+			if len(sc.Bytes()) == 0 {
+				size = 0
+			} else {
+				size += len(sc.Bytes()) + 1
+			}
+			if size > probeMessageLimit {
+				return nil, fmt.Errorf("SSE event exceeds %d bytes", probeMessageLimit)
+			}
 			line := sc.Text()
 			if strings.HasPrefix(line, "data:") {
 				data.WriteString(strings.TrimSpace(strings.TrimPrefix(line, "data:")))
@@ -481,6 +549,9 @@ func (h *httpTransport) call(ctx context.Context, id int, method string, params 
 				data.Reset()
 			}
 		}
+		if err := sc.Err(); err != nil {
+			return nil, err
+		}
 		if data.Len() > 0 {
 			if r, ok, err := handle(data.Bytes()); ok {
 				return r, err
@@ -488,7 +559,7 @@ func (h *httpTransport) call(ctx context.Context, id int, method string, params 
 		}
 		return nil, fmt.Errorf("%s: 事件流中没有响应", method)
 	}
-	b, err := io.ReadAll(io.LimitReader(resp.Body, 16<<20))
+	b, err := fsutil.ReadLimited(resp.Body, probeMessageLimit)
 	if err != nil {
 		return nil, err
 	}
@@ -564,4 +635,50 @@ func truncate(s string, n int) string {
 		return s
 	}
 	return string(r[:n]) + "…"
+}
+
+type ProbeResult = config.MCPProbe
+
+// ProbeBatch resolves name|locationKey against a single inventory. Validate
+// every target before starting any commands, and probe duplicate keys once.
+func ProbeBatch(inv Inventory, keys []string) (map[string]ProbeResult, map[string]Entry, error) {
+	available := map[string]Entry{}
+	for _, row := range inv.Rows {
+		for _, e := range row.Entries {
+			if e.Enabled && !e.Parked && !e.Stale {
+				e.Name = row.Name
+				available[row.Name+"|"+e.LocationKey] = e
+			}
+		}
+	}
+	selected := map[string]Entry{}
+	for _, key := range keys {
+		e, ok := available[key]
+		if !ok {
+			return nil, nil, fmt.Errorf("MCP 目标不存在或未启用: %s", key)
+		}
+		selected[key] = e
+	}
+	results := make(map[string]ProbeResult, len(selected))
+	var mu sync.Mutex
+	var wg sync.WaitGroup
+	jobs := make(chan string)
+	for i := 0; i < min(4, len(selected)); i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for key := range jobs {
+				res := Probe(selected[key])
+				mu.Lock()
+				results[key] = res
+				mu.Unlock()
+			}
+		}()
+	}
+	for key := range selected {
+		jobs <- key
+	}
+	close(jobs)
+	wg.Wait()
+	return results, selected, nil
 }

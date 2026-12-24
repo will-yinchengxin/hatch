@@ -13,9 +13,9 @@ import {config} from '../models';
 import {datadir} from '../models';
 import {hooks} from '../models';
 import {leaderboard} from '../models';
+import {executor} from '../models';
 import {skills} from '../models';
 import {zshrc} from '../models';
-import {executor} from '../models';
 import {fsutil} from '../models';
 
 export function AddDirectory(arg1:string,arg2:string,arg3:boolean):Promise<void>;
@@ -102,7 +102,11 @@ export function GeneratePrompt(arg1:string):Promise<string>;
 
 export function GetAIProviders():Promise<app.AIProvidersResult>;
 
+export function GetAITraceDetail(arg1:string):Promise<llm.Trace>;
+
 export function GetAITraceStorageInfo():Promise<llm.TraceStorageInfo>;
+
+export function GetAITraceSummaries(arg1:number,arg2:string):Promise<llm.TracePage>;
 
 export function GetAITraces():Promise<Array<llm.Trace>>;
 
@@ -164,6 +168,8 @@ export function GetHostPortsByProtocol(arg1:boolean):Promise<Array<hostmonitor.P
 
 export function GetHostProcesses():Promise<Array<hostmonitor.Process>>;
 
+export function GetHostProcessesTop(arg1:number):Promise<Array<hostmonitor.Process>>;
+
 export function GetHostSnapshot():Promise<hostmonitor.Snapshot>;
 
 export function GetMCPCatalog():Promise<Array<mcp.CatalogItem>>;
@@ -171,6 +177,8 @@ export function GetMCPCatalog():Promise<Array<mcp.CatalogItem>>;
 export function GetMCPInventory(arg1:boolean):Promise<mcp.Inventory>;
 
 export function GetMemoAttachmentPreview(arg1:memo.Attachment):Promise<memo.AttachmentPreview>;
+
+export function GetMemoAttachmentThumbnail(arg1:memo.Attachment,arg2:number):Promise<string>;
 
 export function GetMemoDashboard():Promise<memo.Dashboard>;
 
@@ -185,6 +193,8 @@ export function GetPromptTemplates():Promise<Record<string, string>>;
 export function GetRetentionPolicy():Promise<app.RetentionView>;
 
 export function GetRunLog(arg1:string,arg2:string):Promise<string>;
+
+export function GetRunLogChunk(arg1:string,arg2:string,arg3:number,arg4:number):Promise<executor.LogChunk>;
 
 export function GetScriptsByDir(arg1:string):Promise<Array<config.ScriptMeta>>;
 
@@ -297,6 +307,8 @@ export function PreviewVPNBackup(arg1:string):Promise<vpn.BackupPreview>;
 export function PreviewVPNEnhanceEdit(arg1:string,arg2:string):Promise<vpn.EnhanceEditPreview>;
 
 export function ProbeMCP(arg1:string,arg2:string):Promise<config.MCPProbe>;
+
+export function ProbeMCPBatch(arg1:Array<string>):Promise<Record<string, config.MCPProbe>>;
 
 export function ReadScriptFile(arg1:string):Promise<fsutil.TextFile>;
 

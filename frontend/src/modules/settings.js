@@ -15,6 +15,7 @@ import {
 } from '../api.js';
 
 export function settingsState() {
+  let autoLaunchRevision = 0;
   return {
     cfg: { directories: [], exports: [] },
 
@@ -35,6 +36,7 @@ export function settingsState() {
     async toggleAutoLaunch() {
       const next = !!this.autoLaunchEnabled;
       this.autoLaunchSaving = true;
+      autoLaunchRevision++;
       try {
         await SetAutoLaunchEnabled(next);
         this.autoLaunchEnabled = await GetAutoLaunchEnabled();
@@ -53,9 +55,12 @@ export function settingsState() {
     dataPathsForm: { traceLogDir: '', skillsDir: '' },
     dataPathsSaving: false,
 
-    async loadConfig() {
+    async loadConfig({ basic = false } = {}) {
       try {
-        this.cfg = await GetConfig() || { directories: [], exports: [] };
+        const config = await GetConfig();
+        if (this.rootDestroyed) return;
+        this.cfg = config || { directories: [], exports: [] };
+        if (basic) this.autoLaunchEnabled = !!this.cfg.autoLaunch;
         this.aiForm = {
           enabled: !!this.cfg.ai?.enabled,
           baseUrl: this.cfg.ai?.baseUrl || 'https://api.openai.com/v1',
@@ -64,10 +69,19 @@ export function settingsState() {
           traceRetainDays: this.cfg.ai?.traceRetainDays || 3,
         };
       } catch (e) { this.showError(`加载配置失败: ${e}`);   }
-      try { this.zshrcInfo = await CheckZshrc(); } catch (_) {}
-      try { this.autoLaunchEnabled = await GetAutoLaunchEnabled(); } catch (_) {
-        this.autoLaunchEnabled = !!this.cfg.autoLaunch;
-      }
+      if (!basic && !this.rootDestroyed) await this.loadConfigExtras();
+    },
+
+    async loadConfigExtras() {
+      const revision = autoLaunchRevision;
+      await Promise.allSettled([
+        Promise.resolve().then(CheckZshrc).then(info => {
+          if (!this.rootDestroyed) this.zshrcInfo = info;
+        }),
+        Promise.resolve().then(GetAutoLaunchEnabled).catch(() => !!this.cfg.autoLaunch).then(enabled => {
+          if (!this.rootDestroyed && !this.autoLaunchSaving && revision === autoLaunchRevision) this.autoLaunchEnabled = enabled;
+        }),
+      ]);
     },
 
     // v1.3+: data dir inventory + retention
@@ -113,6 +127,7 @@ export function settingsState() {
       if (!(await this.askConfirm(`确认清空「${d.label}」(${d.fileCount} 个文件, ${this.formatBytes(d.totalBytes)})？此操作不可撤销。`, { title: '确认清空', confirmText: '清空' }))) return;
       try {
         const msg = await CleanupDataDir(d.key);
+        if (d.key === 'traces') this.clearAITraceState();
         this.showSuccess(msg || '已清理');
         await this.loadDataInventory();
       } catch (e) { this.showError(`清理失败: ${e}`); }
@@ -142,10 +157,14 @@ export function settingsState() {
       if (this.dataPathsSaving) return;
       this.dataPathsSaving = true;
       try {
-        await SaveAppDataPaths(
-          (this.dataPathsForm.traceLogDir || '').trim(),
-          (this.dataPathsForm.skillsDir   || '').trim(),
-        );
+        const traceDir = (this.dataPathsForm.traceLogDir || '').trim();
+        const skillsDir = (this.dataPathsForm.skillsDir || '').trim();
+        await SaveAppDataPaths(traceDir, skillsDir);
+        if (traceDir !== (this.dataPaths.traceLogDir || '')) this.clearAITraceState();
+        if (skillsDir !== (this.dataPaths.skillsDir || '')) {
+          this.clearSkillReads();
+          this.loadSkills();
+        }
         await this.loadDataPaths();
         this.showSuccess('路径配置已保存');
       } catch (e) { this.showError(`保存路径失败: ${e}`); }
@@ -175,6 +194,10 @@ export function settingsState() {
       this.backupBusy = true;
       try {
         const msg = await ImportBackup(path);
+        this.clearAITraceState();
+        this.clearSkillReads();
+        this.clearHookReads();
+        this.clearVPNReads();
         this.showSuccess(msg || '已恢复');
         this.backupImportPath = '';
         await this.loadConfig();
@@ -183,6 +206,7 @@ export function settingsState() {
         this.loadDataInventory();
         this.loadDataPaths();
         this.loadAIProviders();
+        this.clearMemoReads();
         this.loadMemoModule();
       } catch (e) { this.showError(`恢复失败: ${e}`); }
       finally { this.backupBusy = false; }

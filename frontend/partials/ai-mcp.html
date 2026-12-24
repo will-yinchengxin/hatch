@@ -99,7 +99,7 @@
                             <span class="muted text-xs" x-show="e.cliStatus" x-text="'CLI：' + e.cliStatus"></span>
                           </div>
                           <div class="mcp-entry-actions">
-                            <button class="btn-sm" @click="probeMCPEntry(row, e)" :aria-busy="mcpIsBusy(row.name, e.locationKey, 'probe')" :disabled="mcpIsBusy(row.name, e.locationKey, 'probe') || e.location.scope === 'connector'">测试连接</button>
+                            <button class="btn-sm" @click="probeMCPEntry(row, e)" :aria-busy="mcpIsBusy(row.name, e.locationKey, 'probe')" :disabled="mcpProbingAll || mcpIsBusy(row.name, e.locationKey, 'probe') || e.location.scope === 'connector'">测试连接</button>
                             <button class="btn-sm" x-show="!e.readOnly && !e.stale" @click="openMCPEdit(row, e)">编辑</button>
                             <button class="btn-sm" x-show="e.location.scope !== 'connector'" @click="openMCPCopy(row, e)">复制到…</button>
                             <button class="btn-sm" x-show="row.drift && !e.readOnly && !e.stale" @click="syncMCPFrom(row, e)" :aria-busy="mcpIsBusy(row.name, e.locationKey, 'sync')">以此为准同步</button>

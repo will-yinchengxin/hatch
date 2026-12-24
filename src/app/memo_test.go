@@ -13,8 +13,7 @@ import (
 func TestMemoCRUDAndReview(t *testing.T) {
 	dir := t.TempDir()
 	a := &App{
-		cfg:        &config.Config{Memo: config.MemoSettings{FilesDir: filepath.Join(dir, "files"), RetainDays: 90, AutoCleanup: true}},
-		memoTimers: map[string]*time.Timer{},
+		cfg: &config.Config{Memo: config.MemoSettings{FilesDir: filepath.Join(dir, "files"), RetainDays: 90, AutoCleanup: true}},
 	}
 	st, err := memo.New(filepath.Join(dir, "memos.json"))
 	if err != nil {
@@ -61,8 +60,7 @@ func TestCleanupMemoFilesMarksManagedAttachment(t *testing.T) {
 		t.Fatal(err)
 	}
 	a := &App{
-		cfg:        &config.Config{Memo: config.MemoSettings{FilesDir: filesDir, RetainDays: 1, AutoCleanup: true}},
-		memoTimers: map[string]*time.Timer{},
+		cfg: &config.Config{Memo: config.MemoSettings{FilesDir: filesDir, RetainDays: 1, AutoCleanup: true}},
 	}
 	st, err := memo.New(filepath.Join(dir, "memos.json"))
 	if err != nil {

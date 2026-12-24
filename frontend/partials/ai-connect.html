@@ -99,7 +99,7 @@
 
           <!-- Trace log -->
           <section class="settings-section ai-trace-section">
-            <div class="ai-clickable section-header-row ai-trace-header" @click="aiTraceCollapsed=!aiTraceCollapsed; if(!aiTraceCollapsed){loadAITraces(); loadTraceStorage()}">
+            <div class="ai-clickable section-header-row ai-trace-header" @click="aiTraceCollapsed=!aiTraceCollapsed; if (aiTraceCollapsed) closeAITraceDetail(); else loadAITraces({ storage: true })">
               <h3>📡 调用日志 <span class="muted text-sm" x-show="aiTraces.length" x-text="'(' + aiTraces.length + ' 条)'"></span></h3>
               <div class="ai-trace-actions" @click.stop>
                 <button class="btn-sm" @click="clearAITracesLog()" x-show="aiTraces.length > 0">清空</button>
@@ -139,42 +139,53 @@
                 </template>
               </div>
 
-              <div x-show="aiTraces.length === 0" class="ai-trace-empty muted text-sm">
+              <div x-show="!aiTracePageBusy && !aiTracePageError && aiTraces.length === 0" class="ai-trace-empty muted text-sm">
                 暂无记录。发起任意 AI 操作后，完整的请求与响应会实时出现在这里。
               </div>
 
               <div class="ai-trace-list" x-show="aiTraces.length > 0">
                 <template x-for="t in aiTraces" :key="t.id">
-                  <div class="ai-trace-item" :class="t.error ? 'ai-trace-error' : 'ai-trace-ok'">
-                    <div class="ai-trace-row" role="button" tabindex="0" :aria-expanded="!!aiTraceExpanded[t.id]" @click="toggleAITrace(t.id)" @keydown.enter.self.prevent="toggleAITrace(t.id)">
-                      <span class="ai-trace-status-dot" :class="t.error ? 'dot-error' : 'dot-ok'"></span>
+                  <div class="ai-trace-item" :class="t.failed ? 'ai-trace-error' : 'ai-trace-ok'">
+                    <div class="ai-trace-row" role="button" tabindex="0" :aria-expanded="aiTraceID === t.id" @click="toggleAITrace(t.id)" @keydown.enter.self.prevent="toggleAITrace(t.id)">
+                      <span class="ai-trace-status-dot" :class="t.failed ? 'dot-error' : 'dot-ok'"></span>
                       <span class="ai-trace-op" x-text="t.op"></span>
                       <span class="ai-trace-model muted text-sm" x-text="t.model"></span>
                       <span class="ai-trace-dur text-sm" x-text="t.durationMs + 'ms'"></span>
                       <span class="ai-trace-time muted text-sm" x-text="t.at"></span>
-                      <span class="ai-trace-chevron muted" x-text="aiTraceExpanded[t.id] ? '▲' : '▼'"></span>
+                      <span class="ai-trace-chevron muted" x-text="aiTraceID === t.id ? '▲' : '▼'"></span>
                     </div>
-                    <div x-show="t.error" class="ai-trace-error-line text-sm" x-text="t.error"></div>
-                    <div x-show="aiTraceExpanded[t.id]" class="ai-trace-detail">
-                      <div class="ai-trace-block-label">URL</div>
-                      <pre class="ai-trace-block ai-trace-url" x-text="t.url"></pre>
-                      <div class="ai-trace-block-label">System Prompt
-                        <button class="btn-sm copy-inline" @click.stop="copyToClipboard(t.systemPrompt, 'System Prompt')" aria-label="复制系统提示词" title="复制系统提示词">⧉</button>
+                    <template x-if="tab === 'ai' && aiSubTab === 'connect' && !aiTraceCollapsed && aiTraceID === t.id">
+                      <div class="ai-trace-detail">
+                        <p class="muted" role="status" x-show="aiTraceDetailBusy">加载调用详情中…</p>
+                        <p class="muted" role="status" x-show="aiTraceDetailError" x-text="aiTraceDetailError"></p>
+                        <template x-if="aiTraceDetail">
+                          <div>
+                            <div class="ai-trace-error-line text-sm" x-show="aiTraceDetail.error" x-text="aiTraceDetail.error"></div>
+                            <div class="ai-trace-block-label">URL</div>
+                            <pre class="ai-trace-block ai-trace-url" x-text="aiTraceDetail.url"></pre>
+                            <div class="ai-trace-block-label">System Prompt
+                              <button class="btn-sm copy-inline" @click.stop="copyToClipboard(aiTraceDetail.systemPrompt, 'System Prompt')" aria-label="复制系统提示词" title="复制系统提示词">⧉</button>
+                            </div>
+                            <pre class="ai-trace-block" x-text="aiTraceDetail.systemPrompt"></pre>
+                            <div class="ai-trace-block-label">User Prompt
+                              <button class="btn-sm copy-inline" @click.stop="copyToClipboard(aiTraceDetail.userPrompt, 'User Prompt')" aria-label="复制用户提示词" title="复制用户提示词">⧉</button>
+                            </div>
+                            <pre class="ai-trace-block" x-text="aiTraceDetail.userPrompt"></pre>
+                            <div class="ai-trace-block-label">
+                              <span x-text="aiTraceDetail.error ? '原始响应 / 错误' : '原始响应'"></span>
+                              <button class="btn-sm copy-inline" @click.stop="copyToClipboard(aiTraceDetail.rawResponse || aiTraceDetail.error, '响应')" aria-label="复制响应" title="复制响应">⧉</button>
+                            </div>
+                            <pre class="ai-trace-block" :class="aiTraceDetail.error ? 'ai-trace-block-err' : ''" x-text="aiTraceDetail.rawResponse || aiTraceDetail.error"></pre>
+                          </div>
+                        </template>
                       </div>
-                      <pre class="ai-trace-block" x-text="t.systemPrompt"></pre>
-                      <div class="ai-trace-block-label">User Prompt
-                        <button class="btn-sm copy-inline" @click.stop="copyToClipboard(t.userPrompt, 'User Prompt')" aria-label="复制用户提示词" title="复制用户提示词">⧉</button>
-                      </div>
-                      <pre class="ai-trace-block" x-text="t.userPrompt"></pre>
-                      <div class="ai-trace-block-label">
-                        <span x-text="t.error ? '原始响应 / 错误' : '原始响应'"></span>
-                        <button class="btn-sm copy-inline" @click.stop="copyToClipboard(t.rawResponse || t.error, '响应')" aria-label="复制响应" title="复制响应">⧉</button>
-                      </div>
-                      <pre class="ai-trace-block" :class="t.error ? 'ai-trace-block-err' : ''" x-text="t.rawResponse || t.error"></pre>
-                    </div>
+                    </template>
                   </div>
                 </template>
               </div>
+              <p class="muted" role="status" x-show="aiTracePageError" x-text="aiTracePageError"></p>
+              <button class="btn-sm" x-show="aiTraceCursor || aiTracePageError" :disabled="aiTracePageBusy"
+                @click="loadMoreAITraces()" x-text="aiTracePageError ? '重试' : '加载更多'"></button>
             </div>
           </section>
         </div>

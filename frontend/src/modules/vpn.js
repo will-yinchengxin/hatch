@@ -7,13 +7,11 @@ import {
   GetVPNConfigFile,
   GetVPNCurrentIP,
   GetVPNEnhanceInfo,
-  GetVPNHealthReport,
   GetVPNLocalNetwork,
   GetVPNProfileContent,
   GetVPNProfiles,
   GetVPNRules,
   GetVPNSettings,
-  GetVPNStatus,
   GetVPNSubscriptionURL,
   GetVPNSubscriptions,
   ImportVPNBackup,
@@ -36,11 +34,15 @@ import {
   TestVPNRule,
   ValidateVPNSettings,
 } from '../api.js';
+import { createKeyedLoader } from '../lib/ipc-guard.js';
 import { vpnLiveState } from './vpn-live.js';
 
 export function vpnState() {
+  const reads = createKeyedLoader();
+  let overviewVersion = 0;
+
   return {
-    ...vpnLiveState(),
+    ...vpnLiveState(reads),
     // VPN module
     vpnSubTab: 'overview',   // 'overview' | 'subs' | 'rules' | 'backup' | 'config'
     vpnProfiles: [],
@@ -132,12 +134,10 @@ export function vpnState() {
       this.refreshVPNLocalNetwork();
       this.vpnStatusRefreshing = true;
       try {
-        const [status, report] = await Promise.all([
-          GetVPNStatus(),
-          GetVPNHealthReport(),
+        await Promise.all([
+          this.loadVPNStatus({ reportError: true }),
+          this.loadVPNHealth(),
         ]);
-        this.vpnStatus = status;
-        this.vpnHealthReport = report;
       } catch (e) {
         this.showError('刷新失败: ' + e);
       } finally {
@@ -145,19 +145,35 @@ export function vpnState() {
       }
     },
 
+    clearVPNReads() {
+      reads.clear();
+      overviewVersion++;
+      this.vpnHealthLoading = false;
+    },
+
+    async loadVPNBackups() {
+      if (this.rootDestroyed) return;
+      reads.invalidate('backups');
+      const backups = await reads.load('backups', ListVPNBackups);
+      if (backups !== undefined) this.vpnBackups = backups || [];
+    },
+
     async loadVPNOverview() {
+      if (this.rootDestroyed) return;
+      const version = ++overviewVersion;
       this.refreshVPNAddresses();
       this.refreshVPNLocalNetwork();
       try {
         this.vpnHealthLoading = true;
-        const [profilesRes, dirRes, backupsRes, statusRes, settingsRes, reportRes] = await Promise.allSettled([
+        const [profilesRes, dirRes, settingsRes, reportRes] = await Promise.allSettled([
           GetVPNProfiles(),
           GetVPNAppDir(),
-          ListVPNBackups(),
-          GetVPNStatus(),
           GetVPNSettings(),
-          GetVPNHealthReport(),
+          this.loadVPNHealth(),
+          this.loadVPNStatus(),
+          this.loadVPNBackups(),
         ]);
+        if (version !== overviewVersion) return;
         if (profilesRes.status === 'rejected' && reportRes.status === 'rejected') {
           throw profilesRes.reason;
         }
@@ -166,11 +182,8 @@ export function vpnState() {
         this.vpnProfiles = profiles || [];
         this.vpnCurrentProfile = this.vpnProfiles.find(p => p.isCurrent) || null;
         this.vpnAppDir = dirRes.status === 'fulfilled' ? (dirRes.value || '') : '';
-        this.vpnBackups = backupsRes.status === 'fulfilled' ? (backupsRes.value || []) : [];
-        this.vpnStatus = statusRes.status === 'fulfilled' ? (statusRes.value || null) : null;
         const settingsDirty = this.vpnSettingsDirty;
         this.vpnSettings = settings || this.vpnSettings;
-        this.vpnHealthReport = reportRes.status === 'fulfilled' ? (reportRes.value || null) : null;
         if (settings) {
           if (!settingsDirty || this.vpnSettingsSaving) {
             this.vpnSettingsForm = { appDir: settings.appDir, backupDir: settings.backupDir };
@@ -178,9 +191,9 @@ export function vpnState() {
           this.vpnBackupDir = settings.backupDir;
         }
       } catch (e) {
-        this.showError('加载失败: ' + e);
+        if (version === overviewVersion) this.showError('加载失败: ' + e);
       } finally {
-        this.vpnHealthLoading = false;
+        if (version === overviewVersion) this.vpnHealthLoading = false;
       }
     },
 
@@ -195,6 +208,7 @@ export function vpnState() {
           return;
         }
         await SaveVPNSettings(this.vpnSettingsForm.appDir, this.vpnSettingsForm.backupDir);
+        this.clearVPNReads();
         this.refreshVPNAddresses(true);
         await this.loadVPNOverview();
         this.showSuccess('目录设置已保存');
@@ -398,14 +412,21 @@ export function vpnState() {
     },
 
     async exportVPNBackup() {
+      if (this.vpnBackupBusy) return;
       this.vpnBackupBusy = true;
       try {
-        const r = await ExportVPNBackup();
+        let r;
+        try {
+          r = await ExportVPNBackup();
+        } catch (e) {
+          this.showError('备份失败: ' + e);
+          return;
+        }
+        reads.invalidate('health');
         this.showSuccess(`备份成功: ${r.path} (${r.numFiles} 个文件)`);
-        this.vpnBackups = (await ListVPNBackups()) || [];   // Go nil slice → null
-        this.vpnHealthReport = await GetVPNHealthReport();
-      } catch (e) {
-        this.showError('备份失败: ' + e);
+        const [backups, health] = await Promise.allSettled([this.loadVPNBackups(), this.loadVPNHealth()]);
+        if (backups.status === 'rejected') this.showError('刷新 VPN 备份列表失败: ' + backups.reason);
+        if (health.status === 'rejected') this.showError('刷新 VPN 体检失败: ' + health.reason);
       } finally {
         this.vpnBackupBusy = false;
       }
@@ -451,12 +472,12 @@ export function vpnState() {
     async importVPNBackup(zipPath) {
       try {
         const msg = await ImportVPNBackup(zipPath);
+        this.clearVPNReads();
         this.showSuccess('恢复成功: ' + msg);
-        this.vpnBackups = (await ListVPNBackups()) || [];   // Go nil slice → null
         await this.loadVPNOverview();
       } catch (e) {
         this.showError('恢复失败: ' + e);
-        try { this.vpnBackups = (await ListVPNBackups()) || []; } catch (_) { /* retain list */ }
+        try { await this.loadVPNBackups(); } catch (_) { /* retain list */ }
       }
     },
 
@@ -468,7 +489,7 @@ export function vpnState() {
       if (!(await this.askConfirm(`确认删除备份？\n${this.vpnBackupBasename(zipPath)}\n\n此操作不可撤销。`))) return;
       try {
         await DeleteVPNBackup(zipPath);
-        this.vpnBackups = (await ListVPNBackups()) || [];   // Go nil slice → null
+        await this.loadVPNBackups();
         this.showSuccess('已删除备份');
 
       } catch (e) {
@@ -580,17 +601,16 @@ export function vpnState() {
     },
 
     // ── VPN navigation ──────────────────────────────────────────────────────
-    async vpnGo(tab, { initial = false, checked = false } = {}) {
-      if (!initial && !checked && !(await this.canLeaveCurrentView({ targetTab: 'vpn', targetSub: tab }))) return false;
+    async vpnGo(tab, { entering = false, refresh = false, checked = false } = {}) {
+      if (!checked && !(await this.canLeaveCurrentView({ targetTab: 'vpn', targetSub: tab }))) return false;
       if (tab !== 'connections') this.stopVPNConnectionPolling();
       const changed = tab !== this.vpnSubTab;
       if (changed) this.scrollPageTop();
       this.vpnSubTab = tab;
-      if (tab === 'overview' || tab === 'backup') {
-        this.loadVPNOverview();
-      } else if (tab === 'subs') this.loadVPNSubscriptions();
+      if (entering || tab === 'overview' || tab === 'backup') this.loadVPNOverview();
+      if (tab === 'subs') this.loadVPNSubscriptions();
       else if (tab === 'rules') await this.loadVPNRules();
-      else if (tab === 'config' && (initial || changed)) {
+      else if (tab === 'config' && (entering || refresh || changed)) {
         if (!this.vpnSubs) this.loadVPNSubscriptions();
         if (!this.vpnConfigDirty() && !this.vpnConfigSaving && !this.vpnConfigLoading) this.loadVPNConfig();
       } else if (tab === 'nodes') this.loadVPNNodes();
@@ -1021,6 +1041,7 @@ export function vpnState() {
         this.showSuccess(res.message || '已保存');
         await this.loadVPNSubscriptions();
         if (this.vpnRules && !this.vpnRulesDirty()) this.fetchVPNRules();
+        this.clearVPNReads();
         this.refreshVPNStatus();
       } catch (e) {
         st.error = '应用失败：' + e;

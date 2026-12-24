@@ -4,15 +4,17 @@ import {
   DeleteSkillEverywhere,
   GetSkillContent,
   GetSkills,
-  GetSkillsStats,
   ImportSkillsFrom,
   ResolveSkillImportConflict,
   SaveSkillContent,
   SetSkillSync,
   SuggestSkillContent,
 } from '../api.js';
+import { createKeyedLoader } from '../lib/ipc-guard.js';
 
 export function skillsState() {
+  const reads = createKeyedLoader();
+  let loading = 0;
   return {
     // Skills management
     skills: [],
@@ -40,14 +42,26 @@ export function skillsState() {
     skillConflictBusy: {},   // { "source:name": true }
 
     // ── Skills management ─────────────────────────────────────────────
-    async loadSkills() {
-      this.skillsLoading = true;
+    async loadSkills({ afterWrite = false } = {}) {
+      if (afterWrite) reads.clear();
+      this.skillsLoading = ++loading > 0;
       try {
-        [this.skills, this.skillsStats] = await Promise.all([GetSkills(), GetSkillsStats()]);
-        this.skills = this.skills || [];
+        const list = await reads.load('skills', GetSkills, { ttl: 250 });
+        if (list === undefined) return;
+        this.skills = list || [];
+        const stats = { total: this.skills.length, claude: 0, codex: 0, antigravity: 0, both: 0 };
+        for (const skill of this.skills) {
+          if (skill.inClaude) stats.claude++;
+          if (skill.inCodex) stats.codex++;
+          if (skill.inAntigravity) stats.antigravity++;
+          if (skill.inClaude && skill.inCodex) stats.both++;
+        }
+        this.skillsStats = stats;
       } catch (e) { this.showError(`加载 Skills 失败: ${e}`); }
-      finally { this.skillsLoading = false; }
+      finally { this.skillsLoading = --loading > 0; }
     },
+
+    clearSkillReads() { reads.clear(); },
 
     get skillEditDirty() {
       return !!this.skillEditTarget && this.skillEditContent !== this.skillEditOriginal;
@@ -142,7 +156,7 @@ export function skillsState() {
             failures.push(`${client.label}（${e}）`);
           }
         }
-        await this.loadSkills();
+        await this.loadSkills({ afterWrite: true });
         this.resetSkillEditor();
         const syncNote = resynced.length ? `，已同步到 ${resynced.join(' / ')}` : '';
         if (failures.length) this.showError(`Skill「${name}」已保存${syncNote}，同步失败：${failures.join('、')}`);
@@ -156,7 +170,7 @@ export function skillsState() {
       try {
         await DeleteSkill(name);
         if (this.skillEditTarget === name) this.resetSkillEditor();
-        await this.loadSkills();
+        await this.loadSkills({ afterWrite: true });
         this.showSuccess(`Skill「${name}」已从 Hatch 主库删除`);
       } catch (e) { this.showError(`删除 Skill 失败: ${e}`); }
     },
@@ -167,7 +181,7 @@ export function skillsState() {
       try {
         await DeleteSkillEverywhere(name);
         if (this.skillEditTarget === name) this.resetSkillEditor();
-        await this.loadSkills();
+        await this.loadSkills({ afterWrite: true });
         this.showSuccess(`Skill「${name}」已从 ${locations} 删除`);
       } catch (e) { this.showError(`删除 Skill 失败: ${e}`); }
     },
@@ -181,13 +195,17 @@ export function skillsState() {
       try {
         if (!enabled && !(await this.askConfirm(`从 ${client.label} 移除 Skill「${name}」的同步副本？`,
           { title: '取消同步', confirmText: '取消同步' }))) return;
-        await SetSkillSync(name, client.id, enabled);
+        try {
+          await SetSkillSync(name, client.id, enabled);
+        } catch (e) {
+          this.showError(`同步失败: ${e}`);
+          return;
+        }
         const idx = this.skills.findIndex(s => s.name === name);
         if (idx >= 0) this.skills[idx][client.field] = enabled;
-        await GetSkillsStats().then(st => this.skillsStats = st).catch(() => {});
         this.showSuccess(enabled ? `「${name}」已同步到 ${client.label}` : `「${name}」已从 ${client.label} 移除`);
-      } catch (e) { this.showError(`同步失败: ${e}`); }
-      finally {
+        await this.loadSkills({ afterWrite: true });
+      } finally {
         const b = { ...this.skillSyncBusy };
         delete b[key];
         this.skillSyncBusy = b;
@@ -204,7 +222,7 @@ export function skillsState() {
       try {
         const r = await ImportSkillsFrom(source);
         this.skillImportResult = r;
-        await this.loadSkills();
+        await this.loadSkills({ afterWrite: true });
         const n = (r?.imported || []).length;
         const c = (r?.conflicts || []).length;
         if (n > 0 || c > 0) {
@@ -231,7 +249,7 @@ export function skillsState() {
         await ResolveSkillImportConflict(conflict.name, conflict.source, useSource);
         const rest = (this.skillImportResult?.conflicts || []).filter(c => !(c.name === conflict.name && c.source === conflict.source));
         this.skillImportResult = { ...(this.skillImportResult || {}), conflicts: rest };
-        await this.loadSkills();
+        await this.loadSkills({ afterWrite: true });
         const label = this.skillSourceLabel(conflict.source);
         this.showSuccess(useSource ? `Skill「${conflict.name}」已使用 ${label} 版本` : `Skill「${conflict.name}」已保留 Hatch 版本`);
       } catch (e) {
@@ -282,7 +300,7 @@ export function skillsState() {
             failures.push(`${skill.name} · ${client.label}（${e}）`);
           } finally { this.skillBatchProgress.done++; }
         }
-        await this.loadSkills();
+        await this.loadSkills({ afterWrite: true });
         const summary = enabled ? `已同步 ${succeeded} 项` : `已取消 ${succeeded} 项同步`;
         if (failures.length) this.showError(`${summary}，${failures.length} 项失败：${failures[0]}`);
         else this.showSuccess(summary);

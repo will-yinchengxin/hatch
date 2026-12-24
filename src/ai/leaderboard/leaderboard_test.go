@@ -324,3 +324,27 @@ func TestLiveSources(t *testing.T) {
 		t.Logf("%-22s total=%-4d published=%-10s #1 %s %s (%s) %.2f", b.ID, b.Total, b.Published, top.Model, top.Variant, top.Org, top.Score)
 	}
 }
+
+func TestSingleInvalidFeedKeepsCachedBoards(t *testing.T) {
+	src := defaultSources(t)
+	s, _ := newService(t, src)
+	s.Refresh(context.Background(), true)
+	bad := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { _, _ = w.Write([]byte("invalid archive")) }))
+	defer bad.Close()
+	s.urls["epoch"] = bad.URL
+	snap := s.Refresh(context.Background(), true)
+	good, failed := 0, 0
+	for _, b := range snap.Boards {
+		if len(b.Entries) == 0 {
+			t.Fatal("lost cached board", b.ID)
+		}
+		if b.Error == "" {
+			good++
+		} else {
+			failed++
+		}
+	}
+	if good == 0 || failed == 0 {
+		t.Fatal("expected partial failure", good, failed)
+	}
+}

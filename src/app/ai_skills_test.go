@@ -197,3 +197,22 @@ func TestDeleteSkillEverywhereRemovesMasterAndSyncedTargets(t *testing.T) {
 		}
 	}
 }
+
+func TestSkillStatsShareAndInvalidateList(t *testing.T) {
+	a, master, _ := newSkillTestApp(t)
+	writeSkillFile(t, master, "one", "SKILL.md", "first", time.Now())
+	list, err := a.GetSkills()
+	if err != nil || len(list) != 1 {
+		t.Fatal(err, list)
+	}
+	list[0].InClaude = true
+	if stats := a.GetSkillsStats(); stats.Total != 1 || stats.Claude != 0 {
+		t.Fatal("caller mutated snapshot", stats)
+	}
+	if err := a.SaveSkillContent("two", "second"); err != nil {
+		t.Fatal(err)
+	}
+	if stats := a.GetSkillsStats(); stats.Total != 2 {
+		t.Fatal("stale stats", stats)
+	}
+}

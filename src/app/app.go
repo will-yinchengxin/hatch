@@ -3,12 +3,15 @@ package app
 import (
 	"context"
 	"fmt"
+	"log/slog"
+	"os"
 	"strings"
 	"sync"
 	"time"
 
 	"hatch/ai/leaderboard"
 	"hatch/ai/llm"
+	"hatch/ai/skills"
 	"hatch/core/config"
 	"hatch/hostmonitor"
 	"hatch/memo"
@@ -30,39 +33,58 @@ import (
 //	vpn.go                 🔒 VPN    → hatch/vpn
 //	memo*.go               ✓ 备忘录   → hatch/memo
 type App struct {
-	cancel   context.CancelFunc
-	ctx      context.Context
-	cfg      *config.Config
-	store    *store.Store
-	services map[string]*executor.ServiceManager
-	mu       sync.RWMutex
-	hookOpMu sync.Mutex // serializes hook registry edits and target writes
-	mcpOpMu  sync.Mutex // serializes MCP config writes (CLI remove+add is not atomic)
+	cancel       context.CancelFunc
+	ctx          context.Context
+	cfg          *config.Config
+	store        *store.Store
+	serviceBusy  map[string]int
+	serviceEpoch uint64
+	services     map[string]*executor.ServiceManager
+	mu           sync.RWMutex
+	configMu     sync.Mutex // serializes config edits from snapshot through publish
+	modulesEpoch uint64     // guarded by mu
+	hookOpMu     sync.Mutex // serializes hook registry edits and target writes
+	mcpOpMu      sync.Mutex // serializes MCP config writes (CLI remove+add is not atomic)
 
 	hostDiskBenchmarkLock    sync.Mutex
 	hostNetworkBenchmarkLock sync.Mutex
 	hostStorageAnalysisLock  sync.Mutex
 	hostStorageAnalyzer      hostmonitor.StorageAnalyzer
 	hostCaffeinate           hostmonitor.CaffeinateManager
+	processReader            func() ([]hostmonitor.Process, error)
 	hostAlertsCancel         context.CancelFunc
 
-	backupMu sync.Mutex // serializes backup and script cache writes
+	retentionMu sync.Mutex
+	backupMu    sync.Mutex // serializes backup and script cache writes
 
-	leaderboards *leaderboard.Service // lazily created by modelLeaderboards()
+	leaderboardsOnce sync.Once
+	leaderboards     *leaderboard.Service
 
-	tracesMu sync.Mutex
-	traces   []llm.Trace
-	traceSeq int64
+	skillSnapshot skills.Snapshot
+	tracesMu      sync.Mutex
+	traceGate     chan struct{}
+	traces        []llm.Trace
+	traceSeq      int64
+	traceBytes    int
+	traceWriter   llm.TraceWriter
+	tracesClosed  bool
 
-	sched        *scheduler.Scheduler
-	scheduleMu   sync.Mutex // serializes a complete schedule refresh
-	shuttingDown bool       // guarded by mu
+	sched            *scheduler.Scheduler
+	timerMu          sync.Mutex
+	scheduleClosed   bool
+	scheduleEpoch    uint64 // protected by scheduleMu
+	recoveryRequired bool   // protected by mu
+	scheduleTimer    *time.Timer
+	scheduleCache    map[string]headerSchedule
+	scheduleMu       sync.Mutex // serializes a complete schedule refresh
+	runs             sync.WaitGroup
+	runCtx           context.Context
+	cancelRuns       context.CancelFunc
+	shuttingDown     bool // guarded by mu
 
-	memoStore      *memo.Store
-	memoTimers     map[string]*time.Timer
-	memoMu         sync.Mutex
-	memoStopped    bool
-	memoReminderMu sync.Mutex // serializes firing a reminder with data restore and shutdown
+	memoStore     *memo.Store
+	memoMu        sync.Mutex
+	memoReminders memo.ReminderScheduler
 }
 
 // maxTraces caps the in-memory AI trace ring used when the trace dir is unavailable.
@@ -70,8 +92,7 @@ const maxTraces = 50
 
 func NewApp() *App {
 	return &App{
-		services:   make(map[string]*executor.ServiceManager),
-		memoTimers: make(map[string]*time.Timer),
+		services: make(map[string]*executor.ServiceManager),
 	}
 }
 
@@ -79,12 +100,15 @@ func (a *App) startup(ctx context.Context) {
 	ctx, a.cancel = context.WithCancel(ctx)
 	a.ctx = ctx
 
+	// Presence alone is sufficient. A damaged or unreadable marker must
+	// never reactivate jobs left behind by an incomplete rollback.
+	_, markerErr := os.Lstat(recoveryMarkerPath())
+	a.recoveryRequired = !os.IsNotExist(markerErr)
 	cfg, err := config.Load()
 	if err != nil {
-		cfg = config.Default()
+		slog.Error("config read-only", "error", err)
 	}
 	a.cfg = cfg
-	a.syncHostAlertsLocked()
 
 	st, err := store.New()
 	if err != nil {
@@ -92,13 +116,21 @@ func (a *App) startup(ctx context.Context) {
 	}
 	a.store = st
 
-	if ms, err := memo.New(memo.DefaultStorePath()); err == nil {
-		a.memoStore = ms
+	ms, err := memo.New(memo.DefaultStorePath())
+	if err != nil {
+		slog.Error("memo store read-only", "error", err)
 	}
+	a.memoStore = ms
 
-	a.restoreServices()
-	a.migrateAIProviders()
-	a.ScheduleMemoReminders()
+	if a.recoveryRequired {
+		slog.Error("backup recovery required", "marker", recoveryMarkerPath())
+		a.memoReminders.SuspendForRecovery(ms)
+	} else {
+		a.syncHostAlertsLocked()
+		a.restoreServices()
+		a.migrateAIProviders()
+		a.ScheduleMemoReminders()
+	}
 
 	// Retention (AI traces, run history, memo files) on startup, then hourly.
 	go a.ApplyRetention()
@@ -115,6 +147,9 @@ func (a *App) startup(ctx context.Context) {
 		}
 	}()
 
+	if a.recoveryRequired {
+		return
+	}
 	go func() {
 		// run after a short delay so ScanAll has populated the store on first launch
 		timer := time.NewTimer(500 * time.Millisecond)
@@ -135,26 +170,27 @@ func (a *App) shutdown(_ context.Context) {
 	a.scheduleMu.Lock()
 	a.mu.Lock()
 	a.shuttingDown = true
+	a.cancelSchedules(true)
+	if a.cancelRuns != nil {
+		a.cancelRuns()
+	}
 	if a.sched != nil {
 		a.sched.Stop()
 	}
 	a.mu.Unlock()
 	a.scheduleMu.Unlock()
+	a.runs.Wait()
+	flushCtx, flushCancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer flushCancel()
+	a.tracesMu.Lock()
+	a.tracesClosed = true
+	a.tracesMu.Unlock()
+	if err := a.traceWriter.Close(flushCtx); err != nil {
+		slog.Warn("trace shutdown", "error", err, "unwritten", a.traceWriter.Pending())
+	}
 	a.hostCaffeinate.Shutdown()
 
-	a.memoReminderMu.Lock()
-	defer a.memoReminderMu.Unlock()
-	a.memoMu.Lock()
-	a.memoStopped = true
-	a.stopMemoTimersLocked()
-	a.memoMu.Unlock()
-}
-
-func (a *App) stopMemoTimersLocked() {
-	for _, timer := range a.memoTimers {
-		timer.Stop()
-	}
-	clear(a.memoTimers)
+	a.memoReminders.Stop()
 }
 
 // restoreServices rebuilds ServiceManager instances for service-type scripts.
@@ -177,18 +213,17 @@ func (a *App) restoreServices() {
 
 // migrateAIProviders creates a provider entry from the legacy AI config if none exist yet.
 func (a *App) migrateAIProviders() {
-	if len(a.cfg.AIProviders) == 0 && a.cfg.AI.BaseURL != "" {
-		id := fmt.Sprintf("p-%d", time.Now().UnixNano())
-		a.cfg.AIProviders = []config.AIProvider{{
-			ID:      id,
-			Name:    "默认",
-			BaseURL: a.cfg.AI.BaseURL,
-			APIKey:  a.cfg.AI.APIKey,
-			Model:   a.cfg.AI.Model,
-		}}
-		a.cfg.ActiveProviderID = id
-		_ = a.cfg.Save()
+	if len(a.cfg.AIProviders) != 0 || a.cfg.AI.BaseURL == "" {
+		return
 	}
+	_ = a.updateConfig(func(cfg *config.Config) error {
+		id := fmt.Sprintf("p-%d", time.Now().UnixNano())
+		cfg.AIProviders = []config.AIProvider{{
+			ID: id, Name: "默认", BaseURL: cfg.AI.BaseURL, APIKey: cfg.AI.APIKey, Model: cfg.AI.Model,
+		}}
+		cfg.ActiveProviderID = id
+		return nil
+	})
 }
 
 // activeAIConfig returns the AIConfig for the currently active provider.
@@ -222,15 +257,15 @@ func (a *App) readyAI() (config.AIConfig, error) {
 // callAIOp runs one AI op: it applies the user's prompt override for op (if
 // any), calls the model, and records the trace (memory + JSONL + ai:trace event).
 func (a *App) callAIOp(op string, ai config.AIConfig, systemPrompt, userPrompt string) (string, error) {
+	return a.callAIOpContext(a.ctx, op, ai, systemPrompt, userPrompt)
+}
+
+func (a *App) callAIOpContext(ctx context.Context, op string, ai config.AIConfig, systemPrompt, userPrompt string) (string, error) {
 	if err := llm.Validate(ai); err != nil {
 		return "", err
 	}
-	content, trace, err := llm.Chat(a.ctx, op, ai, a.effectivePrompt(op, systemPrompt), userPrompt)
+	content, trace, err := llm.Chat(ctx, op, ai, a.effectivePrompt(op, systemPrompt), userPrompt)
 	if trace.At != "" { // the request was actually sent
-		a.tracesMu.Lock()
-		a.traceSeq++
-		trace.ID = a.traceSeq
-		a.tracesMu.Unlock()
 		a.recordTrace(trace)
 	}
 	return content, err

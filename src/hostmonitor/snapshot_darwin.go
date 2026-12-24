@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os/exec"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -62,7 +63,81 @@ var hostBootTime = sync.OnceValue(func() int64 {
 var powerSourcePattern = regexp.MustCompile(`Now drawing from '([^']+)'`)
 var batteryTimePattern = regexp.MustCompile(`(\d+):(\d{2}) remaining`)
 
+type sampleCache[T any] struct {
+	mu    sync.Mutex
+	until time.Time
+	value T
+}
+
+func (c *sampleCache[T]) get(ttl time.Duration, read func() T) T {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if !time.Now().Before(c.until) {
+		c.value = read()
+		c.until = time.Now().Add(ttl)
+	}
+	return c.value
+}
+
+func (c *sampleCache[T]) invalidate() {
+	if c != nil {
+		c.mu.Lock()
+		c.until = time.Time{}
+		c.mu.Unlock()
+	}
+}
+
+func copyReading[T any](p *T) *T {
+	if p == nil {
+		return nil
+	}
+	v := *p
+	return &v
+}
+
+type sensorReader struct {
+	mu          sync.Mutex // serialize access to the SMC connection
+	temperature sampleCache[*float64]
+	fans        sampleCache[[]int]
+	readTemp    func() *float64
+	readFans    func() []int
+}
+
+var sensors = sensorReader{readTemp: sampleTemperature, readFans: sampleFans}
+
+func (s *sensorReader) temperatures() *float64 {
+	return copyReading(s.temperature.get(time.Second, func() *float64 { s.mu.Lock(); defer s.mu.Unlock(); return s.readTemp() }))
+}
+
+func ReadTemperatures() *float64 { return sensors.temperatures() }
+
+func ReadFans() []int {
+	return slices.Clone(sensors.fans.get(time.Second, func() []int { sensors.mu.Lock(); defer sensors.mu.Unlock(); return sensors.readFans() }))
+}
+
+func readSensors() (*float64, []int) { return ReadTemperatures(), ReadFans() }
+
+var snapshots, alertSamples sampleCache[Snapshot]
+
 func ReadSnapshot() Snapshot {
+	s := snapshots.get(time.Second, collectSnapshot)
+	s.CPUPercent = copyReading(s.CPUPercent)
+	s.CPUTemperature = copyReading(s.CPUTemperature)
+	s.BatteryPercent = copyReading(s.BatteryPercent)
+	s.BatteryMinutes = copyReading(s.BatteryMinutes)
+	s.CPUUser = copyReading(s.CPUUser)
+	s.CPUSystem = copyReading(s.CPUSystem)
+	s.UptimeSeconds = copyReading(s.UptimeSeconds)
+	s.SwapUsed = copyReading(s.SwapUsed)
+	s.SwapTotal = copyReading(s.SwapTotal)
+	s.Networks = slices.Clone(s.Networks)
+	s.LoadAverage = slices.Clone(s.LoadAverage)
+	s.Errors = slices.Clone(s.Errors)
+	s.FanSpeeds = slices.Clone(s.FanSpeeds)
+	return s
+}
+
+func collectSnapshot() Snapshot {
 	snapshot := Snapshot{Timestamp: time.Now().UnixMilli(), Errors: []string{}, Networks: []NetworkCounter{}}
 	var wg sync.WaitGroup
 	var memoryErr, networkErr string
@@ -112,13 +187,16 @@ func ReadSnapshot() Snapshot {
 		}
 	}()
 
-	snapshot.CPUTemperature, snapshot.FanSpeeds = readSensors()
+	base := readAlertSnapshot()
+	snapshot.CPUTemperature, snapshot.MemoryPressure = base.CPUTemperature, base.MemoryPressure
+	snapshot.DiskTotal, snapshot.DiskAvailable = base.DiskTotal, base.DiskAvailable
+	snapshot.FanSpeeds = ReadFans()
 	if load := readCPU(); load != nil {
 		snapshot.CPUPercent, snapshot.CPUUser, snapshot.CPUSystem = &load.total, &load.user, &load.system
 	}
 	snapshot.MemoryTotal = hostMemoryTotal()
 	readSystemMetrics(&snapshot)
-	if !readDiskCapacity(&snapshot) {
+	if snapshot.DiskTotal == 0 {
 		snapshot.Errors = append(snapshot.Errors, "磁盘容量采集失败")
 	}
 	wg.Wait()
@@ -149,7 +227,7 @@ func readSystemMetrics(snapshot *Snapshot) {
 		total, used := binary.NativeEndian.Uint64(data), binary.NativeEndian.Uint64(data[16:])
 		snapshot.SwapTotal, snapshot.SwapUsed = &total, &used
 	}
-	snapshot.MemoryPressure = readMemoryPressure()
+
 }
 
 func readMemoryPressure() string {
@@ -171,10 +249,13 @@ func readDiskCapacity(snapshot *Snapshot) bool {
 }
 
 func readAlertSnapshot() Snapshot {
-	snapshot := Snapshot{MemoryPressure: readMemoryPressure()}
-	snapshot.CPUTemperature, _ = readSensors()
-	readDiskCapacity(&snapshot)
-	return snapshot
+	s := alertSamples.get(time.Second, func() Snapshot {
+		snapshot := Snapshot{MemoryPressure: readMemoryPressure(), CPUTemperature: ReadTemperatures()}
+		readDiskCapacity(&snapshot)
+		return snapshot
+	})
+	s.CPUTemperature = copyReading(s.CPUTemperature)
+	return s
 }
 
 type DisplayInfo struct {

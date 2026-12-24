@@ -2,9 +2,12 @@ package app
 
 import (
 	"os"
+	"slices"
 	"strings"
+	"time"
 
 	"hatch/core/config"
+	"hatch/workbench/executor"
 	"hatch/workbench/scanner"
 	"hatch/workbench/scheduler"
 )
@@ -22,7 +25,7 @@ type ScheduleInfo struct {
 func (a *App) ensureScheduler() *scheduler.Scheduler {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	if a.shuttingDown {
+	if a.shuttingDown || a.recoveryRequired {
 		return nil
 	}
 	if a.sched == nil {
@@ -31,12 +34,91 @@ func (a *App) ensureScheduler() *scheduler.Scheduler {
 	return a.sched
 }
 
+type headerSchedule struct {
+	info os.FileInfo
+	spec string
+}
+
+// Seed the header cache from successful scans only. A persisted Store may
+// contain an old override, so never assume it holds an unmodified header.
+func (a *App) rememberSchedules(scripts []config.ScriptMeta, overrides map[string]config.ScriptMeta, started time.Time) {
+	entries := make(map[string]headerSchedule, len(scripts))
+	for _, m := range scripts {
+		ov := overrides[m.Path]
+		if ov.ScheduleOverride || ov.Schedule != "" {
+			continue
+		}
+		info, err := os.Stat(m.Path)
+		if err == nil && info.Mode().IsRegular() && !info.ModTime().After(started) && info.ModTime().Unix() == m.UpdatedAt {
+			entries[m.Path] = headerSchedule{info, m.Schedule}
+		}
+	}
+	a.scheduleMu.Lock()
+	defer a.scheduleMu.Unlock()
+	if a.scheduleCache == nil {
+		a.scheduleCache = entries
+		return
+	}
+	for _, m := range scripts {
+		delete(a.scheduleCache, m.Path)
+	}
+	for path, h := range entries {
+		a.scheduleCache[path] = h
+	}
+}
+
+// Coalesce asynchronous updates. Explicit ApplyAllSchedules remains synchronous.
+func (a *App) requestSchedules() {
+	a.mu.RLock()
+	blocked := a.recoveryRequired
+	a.mu.RUnlock()
+	if blocked {
+		return
+	}
+	a.timerMu.Lock()
+	defer a.timerMu.Unlock()
+	if a.scheduleClosed {
+		return
+	}
+	if a.scheduleTimer != nil {
+		a.scheduleTimer.Stop()
+	}
+	var timer *time.Timer
+	timer = time.AfterFunc(75*time.Millisecond, func() {
+		a.scheduleMu.Lock()
+		defer a.scheduleMu.Unlock()
+		a.timerMu.Lock()
+		current := timer == a.scheduleTimer
+		if current {
+			a.scheduleTimer = nil
+		}
+		a.timerMu.Unlock()
+		if current {
+			a.applySchedules()
+		}
+	})
+	a.scheduleTimer = timer
+}
+
+func (a *App) cancelSchedules(closing bool) {
+	a.timerMu.Lock()
+	defer a.timerMu.Unlock()
+	if closing {
+		a.scheduleClosed = true
+	}
+	if a.scheduleTimer != nil {
+		a.scheduleTimer.Stop()
+		a.scheduleTimer = nil
+	}
+}
+
 // ApplyAllSchedules registers/refreshes a job for every known script with a
 // Schedule (override wins over scanned) and drops jobs no longer configured.
 // Called at startup and after SaveScriptMeta.
 func (a *App) ApplyAllSchedules() {
 	a.scheduleMu.Lock()
 	defer a.scheduleMu.Unlock()
+	a.cancelSchedules(false)
 	a.applySchedules()
 }
 
@@ -52,6 +134,7 @@ func (a *App) applySchedules() {
 			overrideSchedules[k] = v.Schedule
 		}
 	}
+	dirs := slices.Clone(a.cfg.Directories)
 	st := a.store
 	a.mu.RUnlock()
 
@@ -60,19 +143,29 @@ func (a *App) applySchedules() {
 		existing[j.ID] = j.Schedule
 	}
 	seen := make(map[string]bool)
-	var scripts []config.ScriptMeta
+	var paths []string
 	if st != nil {
-		scripts = st.All()
+		paths = st.SchedulePaths()
 	}
-	for _, m := range scripts {
-		path := m.Path
+	next := make(map[string]headerSchedule, len(paths))
+	defer func() { a.scheduleCache = next }()
+	for _, path := range paths {
 		spec, overridden := overrideSchedules[path]
+		if overridden && spec == "" || !scanner.AuthorizedScript(path, dirs) {
+			continue
+		}
+		info, err := os.Stat(path)
+		if err != nil || !info.Mode().IsRegular() {
+			continue
+		}
 		if !overridden {
-			spec = scanner.HeaderSchedule(path)
-		} else if spec != "" {
-			if info, err := os.Stat(path); err != nil || info.IsDir() {
-				continue
+			prev, ok := a.scheduleCache[path]
+			if ok && os.SameFile(prev.info, info) && prev.info.Size() == info.Size() && prev.info.ModTime().Equal(info.ModTime()) {
+				spec = prev.spec
+			} else {
+				spec = scanner.HeaderSchedule(path)
 			}
+			next[path] = headerSchedule{info, spec}
 		}
 		spec = strings.TrimSpace(spec)
 		if spec == "" {
@@ -82,12 +175,14 @@ func (a *App) applySchedules() {
 			seen[path] = true
 			continue
 		}
+		epoch := a.scheduleEpoch
 		if err := sch.Schedule(path, spec, func() {
-			a.mu.RLock()
-			stopping := a.shuttingDown
-			a.mu.RUnlock()
-			if !stopping {
-				a.RunScript(path, path, nil)
+			a.scheduleMu.Lock()
+			current := epoch == a.scheduleEpoch && a.authorizedScript(path)
+			pre := a.scriptPreScripts(path)
+			a.scheduleMu.Unlock()
+			if current {
+				a.runWithPreScripts(path, path, nil, pre, executor.NewEmitter(a.emit))
 			}
 		}); err == nil {
 			seen[path] = true
@@ -129,4 +224,12 @@ func (a *App) RemoveSchedule(path string) {
 	if sch != nil {
 		sch.Remove(path)
 	}
+}
+
+func (a *App) authorizedScript(path string) bool {
+	a.mu.RLock()
+	dirs := slices.Clone(a.cfg.Directories)
+	blocked := a.shuttingDown || a.recoveryRequired
+	a.mu.RUnlock()
+	return !blocked && scanner.AuthorizedScript(path, dirs)
 }

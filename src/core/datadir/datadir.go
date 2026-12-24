@@ -3,16 +3,34 @@
 package datadir
 
 import (
+	"context"
+	"crypto/sha256"
 	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
+	"syscall"
 
 	"hatch/core/macos"
 )
 
 // PIDDir is where service-type scripts keep their PID files.
 const PIDDir = "/tmp/hatch"
+
+// ServicePIDPath disambiguates scripts sharing a basename, including old caches.
+func ServicePIDPath(script string) string {
+	path, err := filepath.Abs(script)
+	if err != nil {
+		path = filepath.Clean(script)
+	}
+	hash := sha256.Sum256([]byte(path))
+	base := filepath.Base(path)
+	if len(base) > 220 {
+		base = "service"
+	}
+	return filepath.Join(PIDDir, fmt.Sprintf("%s-%x.pid", base, hash[:12]))
+}
 
 // Entry describes one user-data location managed by Hatch.
 type Entry struct {
@@ -39,7 +57,9 @@ type Locations struct {
 }
 
 // Inventory lists and measures every location Hatch writes to.
-func Inventory(loc Locations) []Entry {
+func Inventory(loc Locations) []Entry { return InventoryContext(context.Background(), loc) }
+
+func InventoryContext(ctx context.Context, loc Locations) []Entry {
 	home, _ := os.UserHomeDir()
 	entries := []Entry{
 		{Key: "config", Label: "主配置", Path: filepath.Join(loc.HatchDir, "config.json"),
@@ -61,12 +81,17 @@ func Inventory(loc Locations) []Entry {
 			Description: "ExportBackup 默认输出目录（~/Desktop/hatch-backup-*.zip）。"},
 	}
 	for i := range entries {
-		stat(&entries[i])
+		if ctx.Err() != nil {
+			break
+		}
+		statContext(ctx, &entries[i])
 	}
 	return entries
 }
 
-func stat(e *Entry) {
+func stat(e *Entry) { statContext(context.Background(), e) }
+
+func statContext(ctx context.Context, e *Entry) {
 	fi, err := os.Stat(e.Path)
 	if err != nil {
 		return
@@ -80,12 +105,11 @@ func stat(e *Entry) {
 		e.NewestUnix = fi.ModTime().Unix()
 		return
 	}
-	_ = filepath.WalkDir(e.Path, func(path string, d os.DirEntry, err error) error {
-		if err != nil || d.IsDir() {
-			return nil
+	visit := func(path string, d os.DirEntry, err error) error {
+		if ctx.Err() != nil {
+			return ctx.Err()
 		}
-		// Match only "interesting" backup files at Desktop key
-		if e.Key == "backups" && !strings.HasPrefix(filepath.Base(path), "hatch-backup-") {
+		if err != nil || d.IsDir() {
 			return nil
 		}
 		info, err := d.Info()
@@ -102,7 +126,20 @@ func stat(e *Entry) {
 			e.NewestUnix = mt
 		}
 		return nil
-	})
+	}
+	if e.Key == "backups" {
+		entries, _ := os.ReadDir(e.Path)
+		for _, d := range entries {
+			if ctx.Err() != nil {
+				return
+			}
+			if d.Type().IsRegular() && strings.HasPrefix(d.Name(), "hatch-backup-") && strings.HasSuffix(d.Name(), ".zip") {
+				_ = visit(d.Name(), d, nil)
+			}
+		}
+		return
+	}
+	_ = filepath.WalkDir(e.Path, visit)
 }
 
 // CleanRunHistory deletes every archived run log/record under runsDir.
@@ -122,27 +159,81 @@ func CleanRunHistory(runsDir string) string {
 	return fmt.Sprintf("脚本运行历史已清理 %d 个文件。", count)
 }
 
-// CleanStalePIDs deletes PID files whose process is no longer alive.
+// PIDLock coordinates managers sharing a PID file with stale-file cleanup.
+var pidLocks sync.Map
+
+func PIDLock(path string) *sync.Mutex {
+	v, _ := pidLocks.LoadOrStore(filepath.Clean(path), new(sync.Mutex))
+	return v.(*sync.Mutex)
+}
+
+// CheckPIDDir prevents following a planted symlink in the shared /tmp directory.
+func CheckPIDDir(dir string) error {
+	if strings.HasPrefix(dir, PIDDir+"/") {
+		if err := CheckPIDDir(filepath.Dir(dir)); err != nil {
+			return err
+		}
+	}
+	info, err := os.Lstat(dir)
+	if err != nil {
+		return err
+	}
+	if !info.IsDir() || int(info.Sys().(*syscall.Stat_t).Uid) != os.Geteuid() {
+		return fmt.Errorf("unsafe PID directory: %s", dir)
+	}
+	return nil
+}
+
+// EnsurePIDDir checks each parent before creating nested custom PID paths.
+func EnsurePIDDir(dir string) error {
+	if strings.HasPrefix(dir, PIDDir+"/") {
+		if err := EnsurePIDDir(filepath.Dir(dir)); err != nil {
+			return err
+		}
+	}
+	if err := os.Mkdir(dir, 0700); err != nil && !os.IsExist(err) {
+		return err
+	}
+	if err := CheckPIDDir(dir); err != nil {
+		return err
+	}
+	return os.Chmod(dir, 0700)
+}
+
+// CleanStalePIDs preserves groups whose leader has exited.
 func CleanStalePIDs() string {
-	entries, err := os.ReadDir(PIDDir)
+	return cleanStalePIDs(PIDDir)
+}
+
+func cleanStalePIDs(dir string) string {
+	if err := CheckPIDDir(dir); err != nil {
+		if os.IsNotExist(err) {
+			return "PID 目录不存在，无需清理。"
+		}
+		return err.Error()
+	}
+	entries, err := os.ReadDir(dir)
 	if err != nil {
 		return "PID 目录不存在，无需清理。"
 	}
 	removed := 0
 	for _, e := range entries {
-		if e.IsDir() || !strings.HasSuffix(e.Name(), ".pid") {
+		if !e.Type().IsRegular() || !strings.HasSuffix(e.Name(), ".pid") {
 			continue
 		}
-		path := filepath.Join(PIDDir, e.Name())
-		data, err := os.ReadFile(path)
-		if err != nil {
+		path := filepath.Join(dir, e.Name())
+		lock := PIDLock(path)
+		if !lock.TryLock() {
 			continue
 		}
-		if !macos.PIDAlive(strings.TrimSpace(string(data))) {
-			if os.Remove(path) == nil {
+		data, err := macos.ReadPIDFile(path)
+		if err == nil {
+			pid, _ := macos.ParsePID(string(data))
+			if !macos.ProcessGroupAlive(pid) && os.Remove(path) == nil {
 				removed++
 			}
 		}
+		lock.Unlock()
 	}
 	return fmt.Sprintf("Stale PID 文件已清理 %d 个。", removed)
 }

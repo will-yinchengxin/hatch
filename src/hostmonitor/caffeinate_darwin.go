@@ -75,6 +75,7 @@ func (m *CaffeinateManager) init() {
 		if m.env.command == nil {
 			m.env = localWakeEnv()
 		}
+		m.env.helper = &sampleCache[bool]{}
 		if m.env.shutdownWait <= 0 {
 			m.env.shutdownWait = 3 * time.Second
 		}
@@ -216,6 +217,7 @@ func (m *CaffeinateManager) control(op func(*caffeinateRun) (*caffeinateRun, err
 		return m.snapshot(), err
 	}
 	change, err := op(r)
+	m.env.helper.invalidate()
 	s := m.snapshot()
 	m.ctrlMu.Unlock()
 	// A callback may itself start or stop a session.

@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"time"
 	"unicode/utf8"
 )
@@ -38,6 +39,25 @@ func AppDataPath(elem ...string) string {
 // EnsureDir creates dir (and parents) and returns it.
 func EnsureDir(dir string) (string, error) {
 	return dir, os.MkdirAll(dir, 0o755)
+}
+
+// PrivateDir also tightens directories created by older versions. Use only
+// for Hatch-owned folders, never a user-selected shared directory.
+func PrivateDir(path string) error {
+	if err := os.MkdirAll(path, 0700); err != nil {
+		return err
+	}
+	info, err := os.Lstat(path)
+	if err != nil {
+		return err
+	}
+	if !info.IsDir() {
+		return fmt.Errorf("unsafe private directory: %s", path)
+	}
+	if info.Mode().Perm() == 0700 {
+		return nil
+	}
+	return os.Chmod(path, 0700)
 }
 
 // Backup copies path to "<path>.hatch-backup-<YYYYMMDD-HHMMSS>" (with a numeric
@@ -67,6 +87,10 @@ func Backup(path string) (string, error) {
 			_ = out.Close()
 			return "", err
 		}
+		if err := out.Sync(); err != nil {
+			out.Close()
+			return "", err
+		}
 		if err := out.Close(); err != nil {
 			return "", err
 		}
@@ -92,7 +116,48 @@ func WriteWithBackup(path string, data []byte, perm os.FileMode) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return err
 	}
-	return os.WriteFile(path, data, perm)
+	return ReplaceFile(path, data, perm)
+}
+
+// ReplaceFile preserves the target and its permissions when editing user files.
+// AtomicWriteFile itself must never follow links for archive or PID writes.
+func ReplaceFile(path string, data []byte, perm os.FileMode) error {
+	if info, err := os.Lstat(path); err == nil {
+		if info.Mode()&os.ModeSymlink != 0 {
+			path, err = filepath.EvalSymlinks(path)
+			if err != nil {
+				return err
+			}
+			info, err = os.Stat(path)
+			if err != nil {
+				return err
+			}
+		}
+		if !info.Mode().IsRegular() {
+			return fmt.Errorf("not a regular file: %s", path)
+		}
+		perm = info.Mode().Perm()
+	} else if !os.IsNotExist(err) {
+		return err
+	}
+	return AtomicWriteFile(path, data, perm)
+}
+
+// CorruptCopy leaves the original in place and returns the read-only diagnostic.
+func CorruptCopy(path string, data []byte, cause error) error {
+	dst := fmt.Sprintf("%s.corrupt-%d", path, time.Now().UnixNano())
+	if err := AtomicWriteFile(dst, data, 0600); err != nil {
+		return fmt.Errorf("%s read-only: %w (backup failed: %v)", path, cause, err)
+	}
+	return fmt.Errorf("%s read-only: %w (backup: %s)", path, cause, dst)
+}
+
+func ReadLimited(r io.Reader, limit int64) ([]byte, error) {
+	b, err := io.ReadAll(io.LimitReader(r, limit+1))
+	if int64(len(b)) > limit {
+		return nil, fmt.Errorf("response exceeds %d bytes", limit)
+	}
+	return b, err
 }
 
 // DirExists reports whether path is an existing directory.
@@ -101,25 +166,64 @@ func DirExists(path string) bool {
 	return err == nil && fi.IsDir()
 }
 
-// CopyDir copies src directory to dst recursively (dst is created if needed).
+// OpenRegularNoFollow rejects redirected parents and special files. Check the
+// opened inode too, so a replacement between Lstat and open cannot be read.
+func OpenRegularNoFollow(path string) (*os.File, error) {
+	if err := CheckDirPath(filepath.Dir(path)); err != nil {
+		return nil, err
+	}
+	info, err := os.Lstat(path)
+	if err != nil {
+		return nil, err
+	}
+	if !info.Mode().IsRegular() {
+		return nil, fmt.Errorf("unsafe file: %s", path)
+	}
+	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return nil, err
+	}
+	current, err := f.Stat()
+	if err != nil || !os.SameFile(info, current) {
+		f.Close()
+		return nil, fmt.Errorf("file changed while opening: %s", path)
+	}
+	return f, nil
+}
+
+// CopyDir copies a tree of real directories and regular files only.
 func CopyDir(src, dst string) error {
+	if err := CheckDirPath(src); err != nil {
+		return err
+	}
 	return filepath.Walk(src, func(path string, info os.FileInfo, err error) error {
 		if err != nil {
 			return err
 		}
-		rel, _ := filepath.Rel(src, path)
-		target := filepath.Join(dst, rel)
-		if info.IsDir() {
-			return os.MkdirAll(target, info.Mode())
+		// Walk supplies Lstat information, including for directory links.
+		if info.Mode()&os.ModeSymlink != 0 {
+			return fmt.Errorf("symlink in source: %s", path)
 		}
-		data, err := os.ReadFile(path)
+		rel, err := filepath.Rel(src, path)
 		if err != nil {
 			return err
 		}
-		if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
+		target := filepath.Join(dst, rel)
+		if info.IsDir() {
+			if err := CheckDirPath(target); err != nil {
+				return err
+			}
+			return os.MkdirAll(target, info.Mode())
+		}
+		in, err := OpenRegularNoFollow(path)
+		if err != nil {
 			return err
 		}
-		return os.WriteFile(target, data, info.Mode())
+		defer in.Close()
+		return AtomicWrite(target, info.Mode().Perm(), func(out io.Writer) error {
+			_, err := io.Copy(out, in)
+			return err
+		})
 	})
 }
 
@@ -219,4 +323,30 @@ func trimPartialRune(b []byte) []byte {
 		}
 	}
 	return b
+}
+
+// CheckDirPath rejects redirection through any existing component. macOS
+// exposes /tmp and /var as system aliases for their /private counterparts.
+func CheckDirPath(path string) error {
+	if !filepath.IsAbs(path) || filepath.Clean(path) == "/" || filepath.Clean(path) != path {
+		return fmt.Errorf("unsafe directory: %q", path)
+	}
+	for dir := path; dir != "/"; dir = filepath.Dir(dir) {
+		if dir == "/tmp" || dir == "/var" {
+			if target, err := filepath.EvalSymlinks(dir); err == nil && target == "/private"+dir {
+				break
+			}
+		}
+		info, err := os.Lstat(dir)
+		if os.IsNotExist(err) {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		if !info.IsDir() {
+			return fmt.Errorf("unsafe directory component: %s", dir)
+		}
+	}
+	return nil
 }

@@ -7,6 +7,8 @@ import (
 	"net/url"
 	"strings"
 	"time"
+
+	"hatch/core/fsutil"
 )
 
 // LookupResult is a dictionaryapi.dev lookup flattened for the vocab form.
@@ -42,7 +44,11 @@ func LookupWord(word string) (LookupResult, error) {
 	if word == "" {
 		return LookupResult{}, fmt.Errorf("英文单词不能为空")
 	}
-	endpoint := "https://api.dictionaryapi.dev/api/v2/entries/en/" + url.PathEscape(word)
+	return lookupWord(word, "https://api.dictionaryapi.dev/api/v2/entries/en/")
+}
+
+func lookupWord(word, base string) (LookupResult, error) {
+	endpoint := base + url.PathEscape(word)
 	client := http.Client{Timeout: 10 * time.Second}
 	resp, err := client.Get(endpoint)
 	if err != nil {
@@ -53,7 +59,11 @@ func LookupWord(word string) (LookupResult, error) {
 		return LookupResult{}, fmt.Errorf("词典查询失败: %s", resp.Status)
 	}
 	var payload []dictionaryEntry
-	if err := json.NewDecoder(resp.Body).Decode(&payload); err != nil {
+	body, err := fsutil.ReadLimited(resp.Body, 2<<20)
+	if err != nil {
+		return LookupResult{}, err
+	}
+	if err := json.Unmarshal(body, &payload); err != nil {
 		return LookupResult{}, err
 	}
 	return parseDictionaryLookup(word, payload), nil

@@ -1,20 +1,45 @@
 import {
-  ClearAITraces,
+  CleanupDataDir,
   GeneratePrompt,
   GetAIProviders,
   GetAITraceStorageInfo,
-  GetAITraces,
+  GetAITraceDetail,
+  GetAITraceSummaries,
   GetDefaultPrompts,
-  GetHooksStats,
   GetPromptTemplates,
-  GetSkillsStats,
   SaveAIConfig,
   SaveAIProviders,
   SavePromptTemplates,
   TestAIConfig,
 } from '../api.js';
+import { createByteLRU, createKeyedLoader } from '../lib/ipc-guard.js';
+
+// Persisted IDs include a file offset. Live Wails events carry the original
+// sequence number and timestamp, so reconcile them when the head page arrives.
+function traceEventKey(trace, day, sequence) {
+  return JSON.stringify([day, String(sequence), trace.at, trace.op, trace.model]);
+}
+
+function persistedTraceKey(trace) {
+  const [day, , sequence] = trace.id.split(':');
+  return traceEventKey(trace, day, sequence);
+}
+
+function liveTraceKey(trace) {
+  const now = new Date();
+  const pad = part => String(part).padStart(2, '0');
+  const day = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
+  return traceEventKey(trace, day, trace.id);
+}
 
 export function aiState() {
+  const traceReads = createKeyedLoader();
+  const traceCache = createByteLRU(8 * 1024 * 1024);
+  let pageVersion = 0;
+  let detailVersion = 0;
+  let firstPageLoad;
+  let pageLoads = 0;
+
   return {
     aiForm: { enabled: false, baseUrl: '', apiKey: '', model: '' },
     aiSaving: false,
@@ -66,7 +91,14 @@ export function aiState() {
 
     // AI trace log
     aiTraces: [],
-    aiTraceExpanded: {},
+    aiTraceID: null,
+    aiTraceDetail: null,
+    aiTraceDetailBusy: false,
+    aiTraceDetailError: '',
+    aiTraceCursor: '',
+    aiTracePageBusy: false,
+    aiTracePageError: '',
+    aiTraceFailedCursor: '',
     aiTraceStorage: null,
     aiRetainDaysSaving: false,
     aiTraceCollapsed: true,
@@ -95,13 +127,19 @@ export function aiState() {
     },
 
     async toggleQuickAI() {
-      this.quickAIOpen = !this.quickAIOpen;
-      if (this.quickAIOpen) {
-        this.quickAIActiveID = this.activeProviderID;
-        // refresh providers + traces lazily
-        try { if (!this.aiProviders.length) await this.loadAIProviders(); } catch (_) {}
-        try { await this.loadAITraces(); } catch (_) {}
-      }
+      if (this.quickAIOpen) return this.closeQuickAI();
+      this.quickAIOpen = true;
+      this.closeAITraceDetail();
+      this.quickAIActiveID = this.activeProviderID;
+      await Promise.allSettled([
+        this.aiProviders.length || this.loadAIProviders(),
+        this.loadAITraces(),
+      ]);
+    },
+
+    closeQuickAI() {
+      this.quickAIOpen = false;
+      if (this.quickAITraceID) this.closeAITraceDetail();
     },
 
     async switchQuickAIProvider() {
@@ -174,18 +212,21 @@ export function aiState() {
     async openAITraceLog() {
       if (!(await this.aiGo('connect'))) return;
       this.aiTraceCollapsed = false;
-      this.loadAITraces();
+      this.loadAITraces({ storage: true });
     },
 
     // All AI navigation uses this entry point to load its subpage.
     async aiGo(sub, { checked = false } = {}) {
       if (!checked && !(await this.canLeaveCurrentView({ targetTab: 'ai', targetSub: sub }))) return false;
-      if (sub !== this.aiSubTab) this.scrollPageTop();
+      if (sub !== this.aiSubTab) {
+        this.closeAITraceDetail();
+        this.scrollPageTop();
+      }
       this.aiSubTab = sub;
       const loaders = {
         leaderboards: () => this.loadLeaderboards(),
         overview: () => this.loadOverview(),
-        connect: () => this.loadAIProviders(),
+        connect: () => Promise.all([this.loadAIProviders(), this.loadAITraces({ storage: !this.aiTraceCollapsed })]),
         tools: () => this.loadAIUsageStatuses(),
         skills: () => this.loadSkills(),
         mcp: () => this.loadMCP(),
@@ -200,9 +241,11 @@ export function aiState() {
 
     // Hero stat cards (Skills / MCP / Hooks) are visible on every AI sub-page.
     async loadAIHeroStats() {
-      try { this.skillsStats = await GetSkillsStats(); } catch (_) {}
-      try { this.hooksStats = await GetHooksStats(); } catch (_) {}
-      try { if (!this.mcpInventory) await this.loadMCP(); } catch (_) {}
+      await Promise.allSettled([
+        this.loadSkills(),
+        this.aiSubTab === 'hooks' ? this.loadHooks() : this.loadHooksStats(),
+        this.mcpInventory || this.loadMCP(),
+      ]);
     },
 
     async saveAIConfig() {
@@ -456,29 +499,112 @@ export function aiState() {
     },
 
     // ── AI trace log ──────────────────────────────────────────────────
-    async loadAITraces() {
-      try {
-        this.aiTraces = await GetAITraces() || [];
-      } catch (_) {}
-      await this.loadTraceStorage();
+    loadAITraces({ storage = false } = {}) {
+      if (storage) this.loadTraceStorage();
+      return this.loadAITracePage('');
     },
 
-    async loadTraceStorage() {
+    loadAITracePage(cursor) {
+      if (this.rootDestroyed) return;
+      if (cursor) return this.readAITracePage(cursor);
+      if (firstPageLoad) return firstPageLoad;
+      const version = ++pageVersion;
+      traceReads.invalidatePrefix('page:');
+      pageLoads = 0;
+      firstPageLoad = this.readAITracePage('').finally(() => {
+        if (version === pageVersion) firstPageLoad = undefined;
+      });
+      return firstPageLoad;
+    },
+
+    async readAITracePage(cursor) {
+      const version = pageVersion;
+      this.aiTracePageBusy = ++pageLoads > 0;
+      this.aiTracePageError = '';
       try {
-        this.aiTraceStorage = await GetAITraceStorageInfo();
+        const page = await traceReads.load('page:' + cursor, () => GetAITraceSummaries(50, cursor));
+        if (version !== pageVersion || !page) return;
+        const incoming = page.items || [];
+        const byEvent = new Map(incoming.map(trace => [persistedTraceKey(trace), trace.id]));
+        const existing = cursor ? this.aiTraces.filter(trace => !byEvent.has(trace.eventKey)) : [];
+        const seen = new Set();
+        const rows = [...existing, ...incoming].filter(trace => {
+          if (seen.has(trace.id)) return false;
+          seen.add(trace.id);
+          return true;
+        });
+        for (const trace of this.aiTraces) {
+          if (seen.has(trace.id)) continue;
+          traceCache.delete(trace.id);
+          traceReads.invalidate('detail:' + trace.id);
+          const persistedID = byEvent.get(trace.eventKey);
+          if (this.aiTraceID === trace.id || this.quickAITraceID === trace.id) {
+            if (!persistedID) this.closeAITraceDetail();
+            else if (this.aiTraceID === trace.id) this.aiTraceID = persistedID;
+            else this.quickAITraceID = persistedID;
+          }
+        }
+        this.aiTraces = rows;
+        this.aiTraceCursor = page.hasMore ? page.nextCursor : '';
+      } catch (error) {
+        if (version === pageVersion) {
+          this.aiTracePageError = `加载调用日志失败：${error}`;
+          this.aiTraceFailedCursor = cursor;
+        }
+      } finally {
+        if (version === pageVersion) this.aiTracePageBusy = --pageLoads > 0;
+      }
+    },
+
+    loadMoreAITraces() {
+      if (this.aiTracePageBusy) return;
+      if (this.aiTracePageError) return this.loadAITracePage(this.aiTraceFailedCursor);
+      if (this.aiTraceCursor) return this.loadAITracePage(this.aiTraceCursor);
+    },
+
+    mergeLiveTrace(trace) {
+      const eventKey = liveTraceKey(trace);
+      const matched = this.aiTraces.find(row => row.eventKey === eventKey ||
+        (!row.eventKey && persistedTraceKey(row) === eventKey));
+      const id = matched?.id || 'live:' + eventKey;
+      if (!matched || matched.eventKey) traceCache.set(id, JSON.stringify(trace));
+      const { at, op, model, durationMs } = trace;
+      const summary = { id, at, op, model, durationMs, failed: !!trace.error };
+      if (!matched || matched.eventKey) summary.eventKey = eventKey;
+      this.aiTraces = [summary, ...this.aiTraces.filter(row => row.id !== id)];
+    },
+
+    async loadTraceStorage({ afterWrite = false } = {}) {
+      if (afterWrite) traceReads.invalidate('storage');
+      try {
+        const info = await traceReads.load('storage', GetAITraceStorageInfo);
+        if (info !== undefined) this.aiTraceStorage = info;
       } catch (_) {}
+    },
+
+    clearAITraceState() {
+      pageVersion++;
+      traceReads.clear();
+      traceCache.clear();
+      this.closeAITraceDetail();
+      this.aiTraces = [];
+      this.aiTraceCursor = '';
+      this.aiTracePageBusy = false;
+      this.aiTracePageError = '';
+      this.aiTraceFailedCursor = '';
+      this.aiTraceStorage = null;
+      firstPageLoad = undefined;
+      pageLoads = 0;
     },
 
     async clearAITracesLog() {
       if (!(await this.askConfirm('清空全部 AI 调用日志？此操作不可撤销。', { title: '确认清空', confirmText: '清空' }))) return;
       try {
-        await ClearAITraces();
-        this.aiTraces = [];
-        this.aiTraceExpanded = {};
-        this.aiTraceStorage = null;
+        await CleanupDataDir('traces');
+        this.clearAITraceState();
         await this.loadTraceStorage();
         this.showSuccess('调用日志已清空');
-      } catch (_) {}
+      } catch (e) { this.showError(`清空调用日志失败：${e}`); }
     },
 
     async saveRetainDays(days) {
@@ -489,7 +615,7 @@ export function aiState() {
       try {
         await SaveAIConfig({ ...this.aiForm, traceRetainDays: d });
         this.aiForm.traceRetainDays = d;
-        await this.loadTraceStorage();
+        await this.loadTraceStorage({ afterWrite: true });
         this.showSuccess(`日志保留 ${d} 天`);
       } catch (e) {
         this.showError(`保存失败: ${e}`);
@@ -498,8 +624,58 @@ export function aiState() {
       }
     },
 
-    toggleAITrace(id) {
-      this.aiTraceExpanded = { ...this.aiTraceExpanded, [id]: !this.aiTraceExpanded[id] };
+    closeAITraceDetail() {
+      detailVersion++;
+      this.aiTraceID = null;
+      this.quickAITraceID = null;
+      this.aiTraceDetail = null;
+      this.aiTraceDetailBusy = false;
+      this.aiTraceDetailError = '';
+    },
+
+    async toggleAITrace(id, quick = false) {
+      const wasOpen = (quick ? this.quickAITraceID : this.aiTraceID) === id;
+      this.closeAITraceDetail();
+      const row = this.aiTraces.find(trace => trace.id === id);
+      if (wasOpen || !row) return;
+      const version = detailVersion;
+      const target = quick ? 'quickAITraceID' : 'aiTraceID';
+      this[target] = id;
+      this.aiTraceDetailBusy = true;
+      try {
+        if (row.eventKey) {
+          await this.loadAITraces();
+          if (version !== detailVersion) return;
+          id = this[target];
+        }
+        const cached = traceCache.get(id);
+        let detail = cached ? JSON.parse(cached) : null;
+        if (!detail && !id.startsWith('live:')) {
+          detail = await traceReads.load('detail:' + id, async () => {
+            const entry = await GetAITraceDetail(id);
+            return entry ? JSON.stringify(entry) : null;
+          });
+          if (version !== detailVersion) return;
+          if (detail) {
+            traceCache.set(id, detail);
+            detail = JSON.parse(detail);
+          }
+        }
+        if (version !== detailVersion) return;
+        this.aiTraceDetail = detail;
+        if (!detail) this.aiTraceDetailError = '调用详情不可用';
+      } catch (error) {
+        if (version === detailVersion) this.aiTraceDetailError = `读取调用详情失败：${error}`;
+      } finally {
+        if (version === detailVersion) this.aiTraceDetailBusy = false;
+      }
+    },
+
+    async openRecentTraceError(trace) {
+      if (!(await this.aiGo('connect'))) return;
+      this.aiTraceCollapsed = false;
+      this.loadTraceStorage();
+      return this.toggleAITrace(trace.id);
     },
 
     formatBytes(b) {
@@ -509,13 +685,10 @@ export function aiState() {
     },
 
     async loadOverview() {
-      try { await this.loadAIUsageStatuses(); } catch (_) {}
-      try { if (!this.aiProviders.length) await this.loadAIProviders(); } catch (_) {}
-      try { this.skillsStats = await GetSkillsStats(); } catch (_) {}
-      try { await this.loadMCP(); } catch (_) {}
-      try { this.hooksStats = await GetHooksStats(); } catch (_) {}
-      try { if (!this.docLinks.length) await this.loadDocLinks(); } catch (_) {}
-      try { if (!this.aiTraces.length) await this.loadAITraces(); } catch (_) {}
+      await Promise.allSettled([
+        this.loadAIUsageStatuses(), this.loadAIProviders(), this.loadMCP(),
+        this.loadDocLinks(), this.loadAITraces(),
+      ]);
     },
 
     async duplicateProvider(p) {
@@ -526,7 +699,7 @@ export function aiState() {
     },
 
     get recentTraceErrors() {
-      return (this.aiTraces || []).filter(t => t.error).slice(0, 3);
+      return (this.aiTraces || []).filter(t => t.failed).slice(0, 3);
     },
   };
 }

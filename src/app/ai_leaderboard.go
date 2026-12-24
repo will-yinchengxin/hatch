@@ -8,11 +8,9 @@ import (
 )
 
 func (a *App) modelLeaderboards() *leaderboard.Service {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	if a.leaderboards == nil {
+	a.leaderboardsOnce.Do(func() {
 		a.leaderboards = leaderboard.New(fsutil.AppDataPath("model-leaderboards.json"))
-	}
+	})
 	return a.leaderboards
 }
 

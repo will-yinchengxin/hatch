@@ -1,16 +1,17 @@
 import {
   CheckVPNEndpoints, CloseVPNConnections, FlushVPNFakeIP, GetVPNConnections,
-  GetVPNLiveGroups, GetVPNProxyPorts, GetVPNStatus, SelectVPNNode, SetVPNMode, TestVPNGroupDelay,
+  GetVPNHealthReport, GetVPNLiveGroups, GetVPNProxyPorts, GetVPNStatus, SelectVPNNode, SetVPNMode, TestVPNGroupDelay,
 } from '../api.js';
+import { createKeyedLoader, createPoller } from '../lib/ipc-guard.js';
 
-export function vpnLiveState() {
+export function vpnLiveState(reads = createKeyedLoader()) {
+  let poller;
+  let filterTimer;
   return {
     vpnModeChanging: false,
     vpnGroupTesting: false,
     vpnNodes: { groups: [], group: '', search: '', sort: false, hideTimeout: false, busy: false, error: '' },
-    vpnConnections: { rows: [], search: '', route: '', polling: true, loading: false, acting: false, error: '' },
-    vpnConnectionsTimer: null,
-    vpnConnectionPollRun: 0,
+    vpnConnections: { rows: [], search: '', query: '', route: '', polling: true, loading: false, acting: false, error: '' },
     vpnShell: 'posix',
     vpnEndpoints: [],
     vpnEndpointsLoading: false,
@@ -21,7 +22,8 @@ export function vpnLiveState() {
       this.vpnModeChanging = true;
       try {
         await SetVPNMode(mode);
-        this.vpnStatus = await GetVPNStatus();
+        this.clearVPNReads();
+        await this.loadVPNStatus({ reportError: true });
         this.refreshVPNCurrentIP(true);
       } catch (e) {
         this.showError('切换模式失败：' + e);
@@ -86,7 +88,8 @@ export function vpnLiveState() {
             member.delay = delay > 0 ? delay : -1;
           }
         }
-        this.vpnStatus = await GetVPNStatus();
+        this.clearVPNReads();
+        await this.loadVPNStatus({ reportError: true });
       } catch (e) {
         state.error = String(e);
       } finally {
@@ -95,42 +98,68 @@ export function vpnLiveState() {
       }
     },
 
-    vpnConnectionsActive() {
-      return this.tab === 'vpn' && this.vpnSubTab === 'connections';
-    },
+    clearVPNReads() { reads.clear(); },
 
-    stopVPNConnectionPolling() {
-      clearTimeout(this.vpnConnectionsTimer);
-      this.vpnConnectionsTimer = null;
-      this.vpnConnectionPollRun++;
-      this.vpnConnections.loading = false;
-    },
-
-    async pollVPNConnections() {
-      this.stopVPNConnectionPolling();
-      if (!this.vpnConnectionsActive()) return;
-      const run = this.vpnConnectionPollRun;
-      const state = this.vpnConnections;
-      state.loading = true;
+    async loadVPNStatus({ reportError = false } = {}) {
+      if (this.rootDestroyed) return;
       try {
-        const rows = (await GetVPNConnections()) || [];
-        if (run !== this.vpnConnectionPollRun) return;
-        state.rows = rows.sort((a, b) => String(b.start || '').localeCompare(String(a.start || '')));
-        state.error = '';
+        const status = await reads.load('status', GetVPNStatus, { ttl: 250 });
+        if (status !== undefined) this.vpnStatus = status;
       } catch (e) {
-        if (run === this.vpnConnectionPollRun) state.error = String(e);
-      } finally {
-        if (run === this.vpnConnectionPollRun) {
-          state.loading = false;
-          if (state.polling && this.vpnConnectionsActive()) {
-            this.vpnConnectionsTimer = setTimeout(() => this.pollVPNConnections(), 3000);
-          }
-        }
+        if (reportError) throw e;
       }
     },
 
+    async loadVPNHealth() {
+      if (this.rootDestroyed) return;
+      const report = await reads.load('health', GetVPNHealthReport, { ttl: 250 });
+      if (report !== undefined) this.vpnHealthReport = report;
+    },
+
+    vpnConnectionsActive() {
+      return !this.rootDestroyed && !globalThis.document?.hidden && this.modules?.vpn !== false &&
+        this.tab === 'vpn' && this.vpnSubTab === 'connections';
+    },
+
+    stopVPNConnectionPolling() {
+      poller?.stop();
+      clearTimeout(filterTimer);
+      this.vpnConnections.query = this.vpnConnections.search;
+      this.vpnConnections.loading = false;
+    },
+
+    pollVPNConnections({ afterWrite = false } = {}) {
+      if (!this.vpnConnectionsActive()) return;
+      poller ??= createPoller({
+        read: () => {
+          this.vpnConnections.loading = true;
+          return GetVPNConnections();
+        },
+        apply: rows => {
+          if (!this.vpnConnectionsActive()) return;
+          this.vpnConnections.rows = (rows || []).slice().sort((a, b) =>
+            String(b.start || '').localeCompare(String(a.start || '')));
+          this.vpnConnections.error = '';
+          this.vpnConnections.loading = false;
+        },
+        onError: error => {
+          if (!this.vpnConnectionsActive()) return;
+          this.vpnConnections.error = String(error);
+          this.vpnConnections.loading = false;
+        },
+        delay: () => this.vpnConnectionsActive() && this.vpnConnections.polling ? 3000 : 0,
+      });
+      return poller.refresh({ invalidate: afterWrite });
+    },
+
+    setVPNConnectionSearch(text) {
+      this.vpnConnections.search = text;
+      clearTimeout(filterTimer);
+      filterTimer = setTimeout(() => { this.vpnConnections.query = text; }, 150);
+    },
+
     vpnConnectionRows() {
-      const { rows, search, route } = this.vpnConnections;
+      const { rows, query: search, route } = this.vpnConnections;
       const query = search.trim().toLowerCase();
       return rows.filter(c => {
         const chains = c.chains || [];
@@ -158,7 +187,7 @@ export function vpnLiveState() {
         if (!(await this.askConfirm(target, { title: '断开 VPN 连接', confirmText: '断开' }))) return;
         await CloseVPNConnections(connection?.id || '');
         this.showSuccess('已断开连接');
-        await this.pollVPNConnections();
+        await this.pollVPNConnections({ afterWrite: true });
       } catch (e) {
         this.showError('断开失败：' + e);
       } finally {

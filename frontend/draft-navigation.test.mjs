@@ -207,13 +207,14 @@ test('memo cannot enable placeholder cleanup while attachment settings are loadi
   const read = pending();
   const writes = [];
   bindings(t, {
-    GetMemoDashboard: async () => ({}),
+    GetMemoDashboard: async () => assert.fail('redundant dashboard read'),
     ListMemos: async () => [],
     ListVocabEntries: async () => [],
     GetMemoSettings: () => read.promise,
     SaveMemoSettings: async (...values) => writes.push(values),
   });
   const state = Object.assign(memoState(), { showError: assert.fail, showSuccess() {} });
+  state.memoSubTab = 'storage';
   const load = state.loadMemoModule();
   state.memoSettings.retainDays = 8;
   const earlySave = state.saveMemoSettingsForm();

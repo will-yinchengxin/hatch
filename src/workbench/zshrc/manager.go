@@ -28,8 +28,15 @@ func ZshrcPath() (string, error) {
 	}
 	p := filepath.Join(home, ".zshrc")
 	if _, err := os.Stat(p); os.IsNotExist(err) {
-		if err := os.WriteFile(p, []byte{}, 0o644); err != nil {
+		// Avoid replacing a file concurrently created by another writer.
+		f, err := os.OpenFile(p, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0644)
+		if err != nil && !os.IsExist(err) {
 			return "", err
+		}
+		if f != nil {
+			if err := f.Close(); err != nil {
+				return "", err
+			}
 		}
 	}
 	return p, nil
@@ -104,7 +111,7 @@ func WriteVars(zshrcPath string, vars []Var) error {
 		content += block
 	}
 
-	return os.WriteFile(zshrcPath, []byte(content), 0o644)
+	return fsutil.ReplaceFile(zshrcPath, []byte(content), 0o644)
 }
 
 // RemoveBlock removes the entire Hatch managed block from ~/.zshrc.
@@ -114,7 +121,7 @@ func RemoveBlock(zshrcPath string) error {
 		return err
 	}
 	cleaned := blockRe.ReplaceAllString(string(data), "")
-	return os.WriteFile(zshrcPath, []byte(cleaned), 0o644)
+	return fsutil.ReplaceFile(zshrcPath, []byte(cleaned), 0o644)
 }
 
 // Backup creates a non-overwriting timestamped copy beside ~/.zshrc.
@@ -127,7 +134,7 @@ func WriteContent(zshrcPath, content string) error {
 	if content != "" && !strings.HasSuffix(content, "\n") {
 		content += "\n"
 	}
-	return os.WriteFile(zshrcPath, []byte(content), 0o644)
+	return fsutil.ReplaceFile(zshrcPath, []byte(content), 0o644)
 }
 
 func buildBlock(vars []Var) string {

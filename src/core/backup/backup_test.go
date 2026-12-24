@@ -2,6 +2,7 @@ package backup
 
 import (
 	"archive/zip"
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -155,6 +156,107 @@ func TestBackupRoundTripRestoresPrivateAppData(t *testing.T) {
 		info, err := os.Stat(path)
 		if err != nil || info.Mode().Perm() != 0o600 {
 			t.Fatalf("expected a private file %s: %v, %v", name, info, err)
+		}
+	}
+}
+
+func TestZIPBudgetsAndStaging(t *testing.T) {
+	large := &zip.File{FileHeader: zip.FileHeader{UncompressedSize64: maxFileBytes}}
+	tooLarge := &zip.File{FileHeader: zip.FileHeader{UncompressedSize64: maxFileBytes + 1}}
+	for _, files := range [][]*zip.File{{tooLarge}, {large, large, large, large, large}, make([]*zip.File, maxEntries+1)} {
+		if CheckZIP(files) == nil {
+			t.Fatal("accepted oversized archive")
+		}
+	}
+	t.Setenv("HOME", t.TempDir())
+	dir := t.TempDir()
+	dst := filepath.Join(dir, "data")
+	if err := os.WriteFile(dst, []byte("old"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(t.TempDir(), "restore.zip")
+	f, err := os.Create(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := zip.NewWriter(f)
+	for _, name := range []string{"data", "other"} {
+		out, err := w.Create(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		out.Write([]byte("new"))
+	}
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+	f.Close()
+	plan, err := PrepareTree(path, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer plan.Close()
+	check := func() {
+		if b, _ := os.ReadFile(dst); string(b) != "old" {
+			t.Fatal("destination changed")
+		}
+	}
+	check()
+	if err := os.Remove(plan.files[1].temp); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := plan.Commit(); n.State != RolledBack || n.Count != 0 || err == nil {
+		t.Fatalf("partial commit %+v %v", n, err)
+	}
+	check()
+}
+
+func TestCommitCheckedThreeStates(t *testing.T) {
+	for _, want := range []CommitState{Committed, RolledBack, RecoveryRequired} {
+		root := t.TempDir()
+		dir, err := os.MkdirTemp(root, ".hatch-restore-*")
+		if err != nil {
+			t.Fatal(err)
+		}
+		dst, tmp := filepath.Join(root, "file"), filepath.Join(dir, "new")
+		if err := os.WriteFile(dst, []byte("before"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(tmp, []byte("after"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		p := &Prepared{dirs: map[string]string{root: dir}, files: []stagedFile{{root, dst, tmp, false}}}
+		injected := errors.New("load failed")
+		result, err := p.CommitChecked(func() error {
+			if want == Committed {
+				return nil
+			}
+			if want == RecoveryRequired {
+				if err := os.Remove(dst); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Mkdir(dst, 0700); err != nil {
+					t.Fatal(err)
+				}
+			}
+			return injected
+		})
+		p.Close()
+		if result.State != want || (want == Committed) != (err == nil) {
+			t.Fatal(result, err)
+		}
+		if want != Committed && !errors.Is(err, injected) {
+			t.Fatal("lost cause")
+		}
+		read, expected := dst, "before"
+		if want == Committed {
+			expected = "after"
+		}
+		if want == RecoveryRequired {
+			read = tmp + ".old"
+		}
+		if data, err := os.ReadFile(read); err != nil || string(data) != expected {
+			t.Fatal("wrong evidence", read, err)
 		}
 	}
 }

@@ -54,67 +54,94 @@ type ScanOptions struct {
 // Scan reads every source and groups entries by name.
 func Scan(opt ScanOptions) Inventory {
 	inv := Inventory{ScannedAt: time.Now().Unix(), CLIIncluded: opt.IncludeCLI}
-	var entries []Entry
-	add := func(name string, loc Location, file string, spec Spec, enabled bool, raw string) {
-		entries = append(entries, Entry{
-			Name: name, Location: loc, LocationKey: loc.Key(), Label: loc.Label(), File: file,
-			Spec: spec, Enabled: enabled, Raw: raw, ReadOnly: !loc.Writable(),
-		})
+	scan := inventoryScan{projects: map[string]*ProjectRef{}}
+	scan.loadClients(opt.ExtraProjects)
+	entries, meta := reconcileParked(scan.entries, opt.Meta)
+	if opt.IncludeCLI {
+		entries = append(entries, cliEntries(entries)...)
 	}
+	annotateEntries(entries, meta)
+	inv.Rows = groupRows(entries, meta)
+	inv.Projects = sortedProjects(scan.projects)
+	inv.Sources = scan.sources
+	inv.Legacy = legacyDrafts(opt.Legacy, entries)
+	return inv
+}
 
-	// Claude: user + local scopes in ~/.claude.json.
-	projects := map[string]*ProjectRef{}
-	ref := func(p string) *ProjectRef {
-		if r, ok := projects[p]; ok {
-			return r
-		}
-		r := &ProjectRef{Path: p, Name: filepath.Base(p)}
-		projects[p] = r
+type inventoryScan struct {
+	entries  []Entry
+	projects map[string]*ProjectRef
+	sources  []Source
+}
+
+func (s *inventoryScan) add(name string, loc Location, file string, spec Spec, enabled bool, raw string) {
+	s.entries = append(s.entries, Entry{
+		Name: name, Location: loc, LocationKey: loc.Key(), Label: loc.Label(), File: file,
+		Spec: spec, Enabled: enabled, Raw: raw, ReadOnly: !loc.Writable(),
+	})
+}
+
+func (s *inventoryScan) project(path string) *ProjectRef {
+	if r, ok := s.projects[path]; ok {
 		return r
 	}
+	r := &ProjectRef{Path: path, Name: filepath.Base(path)}
+	s.projects[path] = r
+	return r
+}
+
+func (s *inventoryScan) loadClients(extraProjects []string) {
+	claude := s.loadClaude()
+	for _, p := range extraProjects {
+		if p = strings.TrimSpace(p); p != "" && dirExists(p) {
+			s.project(p)
+		}
+	}
+	codexPath, _ := agent.CodexConfigPath()
+	for _, p := range codexTrustedProjects(codexPath) {
+		// A trusted $HOME would make ~/.codex/config.toml its own project config.
+		if projFile, _ := CodexConfigFile(Location{Client: ClientCodex, Scope: ScopeProject, Project: p}); dirExists(p) && projFile != codexPath {
+			s.project(p).CodexTrusted = true
+		}
+	}
+	s.loadClaudeProjects(claude)
+	s.loadCodex(codexPath)
+	s.loadAntigravity()
+	s.loadDesktop()
+}
+
+func (s *inventoryScan) loadClaude() claudeState {
 	st, claudePath, err := readClaudeState()
 	src := Source{Label: "Claude Code (~/.claude.json)", Path: claudePath, Status: "ok"}
 	if err != nil {
 		src.Status, src.Error = statusOf(err), err.Error()
 	}
 	for name, body := range st.User {
-		add(name, Location{Client: ClientClaude, Scope: ScopeUser}, claudePath, SpecFromClaude(body), true, prettyJSON(name, body))
+		s.add(name, Location{Client: ClientClaude, Scope: ScopeUser}, claudePath, SpecFromClaude(body), true, prettyJSON(name, body))
 		src.Count++
 	}
 	for p, proj := range st.Projects {
 		exists := dirExists(p)
 		if exists {
-			ref(p)
+			s.project(p)
 		}
 		for name, body := range proj.Servers {
 			loc := Location{Client: ClientClaude, Scope: ScopeLocal, Project: p}
-			add(name, loc, claudePath, SpecFromClaude(body), !proj.Disabled[name], prettyJSON(name, body))
-			entries[len(entries)-1].Stale = !exists
+			s.add(name, loc, claudePath, SpecFromClaude(body), !proj.Disabled[name], prettyJSON(name, body))
+			s.entries[len(s.entries)-1].Stale = !exists
 			if exists {
-				ref(p).HasServers = true
+				s.project(p).HasServers = true
 			}
 			src.Count++
 		}
 	}
-	inv.Sources = append(inv.Sources, src)
-	for _, p := range opt.ExtraProjects {
-		if p = strings.TrimSpace(p); p != "" && dirExists(p) {
-			ref(p)
-		}
-	}
+	s.sources = append(s.sources, src)
+	return st
+}
 
-	// Codex user config + trusted projects.
-	codexPath, _ := agent.CodexConfigPath()
-	for _, p := range codexTrustedProjects(codexPath) {
-		// A trusted $HOME would make ~/.codex/config.toml its own project config.
-		if projFile, _ := CodexConfigFile(Location{Client: ClientCodex, Scope: ScopeProject, Project: p}); dirExists(p) && projFile != codexPath {
-			ref(p).CodexTrusted = true
-		}
-	}
-
-	// Claude project scope (.mcp.json) for every known project.
+func (s *inventoryScan) loadClaudeProjects(st claudeState) {
 	mcpJSON := Source{Label: "项目 .mcp.json", Status: "ok"}
-	for p := range projects {
+	for p := range s.projects {
 		servers, err := readMCPJSON(p)
 		if err != nil {
 			if !os.IsNotExist(err) {
@@ -125,25 +152,27 @@ func Scan(opt ScanOptions) Inventory {
 		disabled := st.Projects[p].Disabled
 		for name, body := range servers {
 			loc := Location{Client: ClientClaude, Scope: ScopeProject, Project: p}
-			add(name, loc, mcpJSONPath(p), SpecFromClaude(body), !disabled[name], prettyJSON(name, body))
-			projects[p].HasServers = true
+			s.add(name, loc, mcpJSONPath(p), SpecFromClaude(body), !disabled[name], prettyJSON(name, body))
+			s.projects[p].HasServers = true
 			mcpJSON.Count++
 		}
 	}
-	inv.Sources = append(inv.Sources, mcpJSON)
+	s.sources = append(s.sources, mcpJSON)
+}
 
+func (s *inventoryScan) loadCodex(codexPath string) {
 	codexSrc := Source{Label: "Codex (~/.codex/config.toml)", Path: codexPath, Status: "ok"}
 	if servers, err := readCodexServers(codexPath); err != nil {
 		codexSrc.Status, codexSrc.Error = statusOf(err), err.Error()
 	} else {
 		for name, table := range servers {
 			spec, enabled := SpecFromCodex(table)
-			add(name, Location{Client: ClientCodex, Scope: ScopeUser}, codexPath, spec, enabled, RenderCodexBlock(name, table))
+			s.add(name, Location{Client: ClientCodex, Scope: ScopeUser}, codexPath, spec, enabled, RenderCodexBlock(name, table))
 			codexSrc.Count++
 		}
 	}
-	inv.Sources = append(inv.Sources, codexSrc)
-	for p, r := range projects {
+	s.sources = append(s.sources, codexSrc)
+	for p, r := range s.projects {
 		if !r.CodexTrusted {
 			continue
 		}
@@ -155,11 +184,13 @@ func Scan(opt ScanOptions) Inventory {
 		}
 		for name, table := range servers {
 			spec, enabled := SpecFromCodex(table)
-			add(name, loc, path, spec, enabled, RenderCodexBlock(name, table))
+			s.add(name, loc, path, spec, enabled, RenderCodexBlock(name, table))
 			r.HasServers = true
 		}
 	}
+}
 
+func (s *inventoryScan) loadAntigravity() {
 	agyGlobal := Source{Label: "Antigravity · 全局", Status: "ok"}
 	agyProjects := Source{Label: "Antigravity · 工作区", Status: "ok"}
 	scanAntigravity := func(loc Location, source *Source) {
@@ -182,20 +213,21 @@ func Scan(opt ScanOptions) Inventory {
 				continue
 			}
 			spec, enabled := specFromAntigravity(body)
-			add(name, loc, path, spec, enabled, prettyJSON(name, body))
+			s.add(name, loc, path, spec, enabled, prettyJSON(name, body))
 			source.Count++
 			if loc.Scope == ScopeProject {
-				projects[loc.Project].HasServers = true
+				s.projects[loc.Project].HasServers = true
 			}
 		}
 	}
 	scanAntigravity(Location{Client: ClientAntigravity, Scope: ScopeUser}, &agyGlobal)
-	for _, p := range sortedKeys(projects) {
+	for _, p := range sortedKeys(s.projects) {
 		scanAntigravity(Location{Client: ClientAntigravity, Scope: ScopeProject, Project: p}, &agyProjects)
 	}
-	inv.Sources = append(inv.Sources, agyGlobal, agyProjects)
+	s.sources = append(s.sources, agyGlobal, agyProjects)
+}
 
-	// Claude Desktop: read-only, offered as a copy source.
+func (s *inventoryScan) loadDesktop() {
 	desktop := Source{Label: "Claude Desktop", Path: ClaudeDesktopConfigPath(), Status: "ok"}
 	if servers, err := readDesktopServers(); err != nil {
 		desktop.Status = statusOf(err)
@@ -204,19 +236,21 @@ func Scan(opt ScanOptions) Inventory {
 		}
 	} else {
 		for name, body := range servers {
-			add(name, Location{Client: ClientDesktop, Scope: ScopeUser}, desktop.Path, SpecFromClaude(body), true, prettyJSON(name, body))
+			s.add(name, Location{Client: ClientDesktop, Scope: ScopeUser}, desktop.Path, SpecFromClaude(body), true, prettyJSON(name, body))
 			desktop.Count++
 		}
 	}
-	inv.Sources = append(inv.Sources, desktop)
+	s.sources = append(s.sources, desktop)
+}
 
+func reconcileParked(entries []Entry, meta []config.MCPMeta) ([]Entry, map[string]config.MCPMeta) {
 	// Entries Hatch disabled (Claude has no off switch, so they are parked).
 	live := map[string]bool{}
 	for _, e := range entries {
 		live[e.Name+"\x00"+e.LocationKey] = true
 	}
 	metaByName := map[string]config.MCPMeta{}
-	for _, m := range opt.Meta {
+	for _, m := range meta {
 		metaByName[m.Name] = m
 		for key, raw := range m.Parked {
 			if live[m.Name+"\x00"+key] {
@@ -238,10 +272,10 @@ func Scan(opt ScanOptions) Inventory {
 		}
 	}
 
-	if opt.IncludeCLI {
-		entries = append(entries, cliEntries(entries)...)
-	}
+	return entries, metaByName
+}
 
+func annotateEntries(entries []Entry, metaByName map[string]config.MCPMeta) {
 	for i := range entries {
 		if entries[i].ReadOnly && entries[i].ReadOnlyReason == "" {
 			entries[i].ReadOnlyReason = readOnlyReason(entries[i].Location)
@@ -253,18 +287,20 @@ func Scan(opt ScanOptions) Inventory {
 			}
 		}
 	}
-	inv.Rows = groupRows(entries, metaByName)
+}
+
+func sortedProjects(projects map[string]*ProjectRef) []ProjectRef {
+	var out []ProjectRef
 	for _, r := range projects {
-		inv.Projects = append(inv.Projects, *r)
+		out = append(out, *r)
 	}
-	sort.Slice(inv.Projects, func(i, j int) bool {
-		if inv.Projects[i].HasServers != inv.Projects[j].HasServers {
-			return inv.Projects[i].HasServers
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].HasServers != out[j].HasServers {
+			return out[i].HasServers
 		}
-		return inv.Projects[i].Path < inv.Projects[j].Path
+		return out[i].Path < out[j].Path
 	})
-	inv.Legacy = legacyDrafts(opt.Legacy, entries)
-	return inv
+	return out
 }
 
 func readOnlyReason(loc Location) string {

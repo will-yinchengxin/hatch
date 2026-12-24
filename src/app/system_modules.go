@@ -14,11 +14,25 @@ import (
 // external editor apply on the next refresh/focus) and returns the effective
 // visibility. At least one module is always visible.
 func (a *App) GetModuleSettings() config.Modules {
+	a.backupMu.Lock()
+	defer a.backupMu.Unlock()
+	a.mu.RLock()
+	if a.recoveryRequired {
+		defer a.mu.RUnlock()
+		return a.cfg.Modules.Normalized()
+	}
+	before := a.cfg
+	a.mu.RUnlock()
 	mods, err := config.LoadModules()
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	if err == nil {
-		a.cfg.Modules = mods
+	if err != nil {
+		return a.cfg.Modules.Normalized()
 	}
-	return a.cfg.Modules.Normalized()
+	// A config commit may have loaded the modules again while this read ran.
+	if a.cfg == before {
+		a.cfg.Modules = mods
+		a.modulesEpoch++
+	}
+	return mods.Normalized()
 }

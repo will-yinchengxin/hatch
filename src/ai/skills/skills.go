@@ -4,14 +4,18 @@ package skills
 
 import (
 	"bufio"
-	"crypto/md5"
+	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
+	"time"
+	"unicode"
 
 	"hatch/ai/agent"
 	"hatch/core/fsutil"
@@ -82,6 +86,9 @@ func Open(dir string) (Store, error) {
 		}
 		dir = d
 	}
+	if err := fsutil.CheckDirPath(dir); err != nil {
+		return Store{}, err
+	}
 	return Store{Dir: dir}, os.MkdirAll(dir, 0o755)
 }
 
@@ -89,6 +96,9 @@ func Open(dir string) (Store, error) {
 func TargetDir(target string) (string, error) {
 	dir, err := targetPath(target)
 	if err != nil {
+		return "", err
+	}
+	if err := fsutil.CheckDirPath(dir); err != nil {
 		return "", err
 	}
 	return dir, os.MkdirAll(dir, 0o755)
@@ -109,7 +119,44 @@ func targetPath(target string) (string, error) {
 
 // InvalidName rejects empty names and anything that could escape the store.
 func InvalidName(name string) bool {
-	return strings.Contains(name, "..") || strings.Contains(name, "/") || strings.TrimSpace(name) == ""
+	return strings.HasPrefix(name, ".") || strings.EqualFold(name, "synced") || strings.Contains(name, "..") || strings.ContainsAny(name, "/\\") ||
+		strings.TrimSpace(name) == "" || strings.IndexFunc(name, unicode.IsControl) >= 0
+}
+
+// Missing copies are harmless. Existing directories require a real marker.
+func checkSkill(root, name string, creating bool) error {
+	if err := checkName(name); err != nil {
+		return err
+	}
+	if err := fsutil.CheckDirPath(root); err != nil {
+		return err
+	}
+	path := filepath.Join(root, name)
+	info, err := os.Lstat(path)
+	if os.IsNotExist(err) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if !info.IsDir() {
+		return fmt.Errorf("unsafe skill directory %s", path)
+	}
+	marker, err := os.Lstat(filepath.Join(path, "SKILL.md"))
+	if creating && os.IsNotExist(err) {
+		return nil
+	}
+	if err != nil || !marker.Mode().IsRegular() {
+		return fmt.Errorf("missing or unsafe SKILL.md in %s", path)
+	}
+	return nil
+}
+
+func removeSkill(root, name string) error {
+	if err := checkSkill(root, name, false); err != nil {
+		return err
+	}
+	return os.RemoveAll(filepath.Join(root, name))
 }
 
 func checkName(name string) error {
@@ -117,6 +164,36 @@ func checkName(name string) error {
 		return fmt.Errorf("invalid skill name")
 	}
 	return nil
+}
+
+// Snapshot shares the list and counts requested together by the skills page.
+type Snapshot struct {
+	mu    sync.Mutex
+	dir   string
+	until time.Time
+	list  []Entry
+}
+
+func (s *Snapshot) Invalidate() {
+	s.mu.Lock()
+	s.until = time.Time{}
+	s.list = nil
+	s.mu.Unlock()
+}
+
+func (s *Snapshot) List(store Store) ([]Entry, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.dir == store.Dir && time.Now().Before(s.until) {
+		return slices.Clone(s.list), nil
+	}
+	list, err := store.List()
+	if err != nil {
+		s.until = time.Time{}
+		return nil, err
+	}
+	s.dir, s.list, s.until = store.Dir, slices.Clone(list), time.Now().Add(time.Second)
+	return list, nil
 }
 
 // List returns every skill (a subdir with SKILL.md) newest first.
@@ -181,10 +258,19 @@ func (s Store) Exists(name string) bool {
 
 // Content returns SKILL.md for one skill.
 func (s Store) Content(name string) (string, error) {
-	if err := checkName(name); err != nil {
+	if err := checkSkill(s.Dir, name, false); err != nil {
 		return "", err
 	}
-	data, err := os.ReadFile(filepath.Join(s.Dir, name, "SKILL.md"))
+	return readMarker(filepath.Join(s.Dir, name))
+}
+
+func readMarker(dir string) (string, error) {
+	f, err := fsutil.OpenRegularNoFollow(filepath.Join(dir, "SKILL.md"))
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	data, err := io.ReadAll(f)
 	if err != nil {
 		return "", err
 	}
@@ -193,14 +279,16 @@ func (s Store) Content(name string) (string, error) {
 
 // Save creates or updates SKILL.md; existing sub-dirs are preserved.
 func (s Store) Save(name, content string) error {
-	if err := checkName(name); err != nil {
+	syncMu.Lock()
+	defer syncMu.Unlock()
+	if err := checkSkill(s.Dir, name, true); err != nil {
 		return err
 	}
 	skillDir := filepath.Join(s.Dir, name)
 	if err := os.MkdirAll(skillDir, 0o755); err != nil {
 		return err
 	}
-	return os.WriteFile(filepath.Join(skillDir, "SKILL.md"), []byte(content), 0o644)
+	return fsutil.AtomicWriteFile(filepath.Join(skillDir, "SKILL.md"), []byte(content), 0o644)
 }
 
 // Delete removes a skill from the master store only.
@@ -208,7 +296,9 @@ func (s Store) Delete(name string) error {
 	if err := checkName(name); err != nil {
 		return err
 	}
-	return os.RemoveAll(filepath.Join(s.Dir, name))
+	syncMu.Lock()
+	defer syncMu.Unlock()
+	return removeSkill(s.Dir, name)
 }
 
 // DeleteEverywhere removes a skill from the master store and all sync targets.
@@ -218,16 +308,25 @@ func (s Store) DeleteEverywhere(name string) error {
 	}
 	syncMu.Lock()
 	defer syncMu.Unlock()
+	roots := []string{s.Dir}
 	for _, target := range []string{TargetClaude, TargetCodex, TargetAntigravity} {
 		dir, err := targetPath(target)
 		if err != nil {
 			return err
 		}
-		if err := os.RemoveAll(filepath.Join(dir, name)); err != nil {
+		roots = append(roots, dir)
+	}
+	for _, dir := range roots {
+		if err := checkSkill(dir, name, false); err != nil {
 			return err
 		}
 	}
-	return s.Delete(name)
+	for _, dir := range roots {
+		if err := removeSkill(dir, name); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // SetSync copies master/name → target/name (enabled) or removes target/name.
@@ -238,7 +337,7 @@ func (s Store) SetSync(name, target string, enabled bool) error {
 	syncMu.Lock()
 	defer syncMu.Unlock()
 	src := filepath.Join(s.Dir, name)
-	srcInfo, err := os.Stat(src)
+	srcInfo, err := os.Lstat(src)
 	if err != nil {
 		return fmt.Errorf("skill not found in master store: %s", name)
 	}
@@ -258,12 +357,17 @@ func (s Store) SetSync(name, target string, enabled bool) error {
 		return fmt.Errorf("同步目标就是 Hatch 主库，无法单独移除")
 	}
 	if !enabled {
-		return os.RemoveAll(dst)
+		return removeSkill(base, name)
 	}
 	return replaceSkillCopy(src, dst, dstInfo != nil)
 }
 
 func replaceSkillCopy(src, dst string, exists bool) error {
+	for _, path := range []string{src, dst} {
+		if err := checkSkill(filepath.Dir(path), filepath.Base(path), false); err != nil {
+			return err
+		}
+	}
 	staging, err := os.MkdirTemp(filepath.Dir(dst), ".hatch-skill-")
 	if err != nil {
 		return err
@@ -300,6 +404,11 @@ func replaceSkillCopy(src, dst string, exists bool) error {
 // master store. Same-name skills are fingerprinted; matching content is
 // skipped, while differing content is returned as a conflict for user choice.
 func (s Store) ImportFrom(source string) (ImportResult, error) {
+	syncMu.Lock()
+	defer syncMu.Unlock()
+	if err := fsutil.CheckDirPath(s.Dir); err != nil {
+		return ImportResult{}, err
+	}
 	srcBase, err := TargetDir(source)
 	if err != nil {
 		return ImportResult{}, err
@@ -318,7 +427,7 @@ func (s Store) ImportFrom(source string) (ImportResult, error) {
 		}
 		dst := filepath.Join(s.Dir, e.Name())
 		if !fsutil.DirExists(dst) {
-			if err := fsutil.CopyDir(src, dst); err != nil {
+			if err := replaceSkillCopy(src, dst, false); err != nil {
 				result.Skipped = append(result.Skipped, e.Name()+" (error: "+err.Error()+")")
 				continue
 			}
@@ -353,6 +462,8 @@ func (s Store) ImportFrom(source string) (ImportResult, error) {
 
 // ResolveConflict replaces the master copy with source's when useSource is true.
 func (s Store) ResolveConflict(name, source string, useSource bool) error {
+	syncMu.Lock()
+	defer syncMu.Unlock()
 	if err := checkName(name); err != nil {
 		return err
 	}
@@ -368,10 +479,7 @@ func (s Store) ResolveConflict(name, source string, useSource bool) error {
 		return fmt.Errorf("skill not found in %s: %s", source, name)
 	}
 	dst := filepath.Join(s.Dir, name)
-	if err := os.RemoveAll(dst); err != nil {
-		return err
-	}
-	return fsutil.CopyDir(src, dst)
+	return replaceSkillCopy(src, dst, fsutil.DirExists(dst))
 }
 
 // TargetMatchesMaster reports whether target's copy of name is absent or
@@ -438,15 +546,19 @@ func Fingerprint(dir string) (string, int64, error) {
 		return "", 0, err
 	}
 	sort.Strings(files)
-	h := md5.New()
+	h := sha256.New()
 	for _, rel := range files {
-		data, err := os.ReadFile(filepath.Join(dir, rel))
+		f, err := fsutil.OpenRegularNoFollow(filepath.Join(dir, rel))
 		if err != nil {
 			return "", 0, err
 		}
 		h.Write([]byte(rel))
 		h.Write([]byte{0})
-		h.Write(data)
+		_, err = io.Copy(h, f)
+		f.Close()
+		if err != nil {
+			return "", 0, err
+		}
 		h.Write([]byte{0})
 	}
 	if len(files) == 0 {
@@ -459,20 +571,19 @@ func Fingerprint(dir string) (string, int64, error) {
 
 // isSkillDir reports whether e is a visible directory holding a SKILL.md.
 func isSkillDir(path string, e os.DirEntry) bool {
-	if !e.IsDir() || strings.HasPrefix(e.Name(), ".") {
+	if !e.IsDir() || InvalidName(e.Name()) {
 		return false
 	}
-	_, err := os.Stat(filepath.Join(path, "SKILL.md"))
-	return err == nil
+	marker, err := os.Lstat(filepath.Join(path, "SKILL.md"))
+	return err == nil && marker.Mode().IsRegular()
 }
 
 // parseDescription reads the description field from SKILL.md YAML frontmatter.
 func parseDescription(skillDir string) string {
-	data, err := os.ReadFile(filepath.Join(skillDir, "SKILL.md"))
+	content, err := readMarker(skillDir)
 	if err != nil {
 		return ""
 	}
-	content := string(data)
 	if !strings.HasPrefix(content, "---") {
 		return ""
 	}

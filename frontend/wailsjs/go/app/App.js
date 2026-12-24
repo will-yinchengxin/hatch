@@ -170,8 +170,16 @@ export function GetAIProviders() {
   return window['go']['app']['App']['GetAIProviders']();
 }
 
+export function GetAITraceDetail(arg1) {
+  return window['go']['app']['App']['GetAITraceDetail'](arg1);
+}
+
 export function GetAITraceStorageInfo() {
   return window['go']['app']['App']['GetAITraceStorageInfo']();
+}
+
+export function GetAITraceSummaries(arg1, arg2) {
+  return window['go']['app']['App']['GetAITraceSummaries'](arg1, arg2);
 }
 
 export function GetAITraces() {
@@ -294,6 +302,10 @@ export function GetHostProcesses() {
   return window['go']['app']['App']['GetHostProcesses']();
 }
 
+export function GetHostProcessesTop(arg1) {
+  return window['go']['app']['App']['GetHostProcessesTop'](arg1);
+}
+
 export function GetHostSnapshot() {
   return window['go']['app']['App']['GetHostSnapshot']();
 }
@@ -308,6 +320,10 @@ export function GetMCPInventory(arg1) {
 
 export function GetMemoAttachmentPreview(arg1) {
   return window['go']['app']['App']['GetMemoAttachmentPreview'](arg1);
+}
+
+export function GetMemoAttachmentThumbnail(arg1, arg2) {
+  return window['go']['app']['App']['GetMemoAttachmentThumbnail'](arg1, arg2);
 }
 
 export function GetMemoDashboard() {
@@ -336,6 +352,10 @@ export function GetRetentionPolicy() {
 
 export function GetRunLog(arg1, arg2) {
   return window['go']['app']['App']['GetRunLog'](arg1, arg2);
+}
+
+export function GetRunLogChunk(arg1, arg2, arg3, arg4) {
+  return window['go']['app']['App']['GetRunLogChunk'](arg1, arg2, arg3, arg4);
 }
 
 export function GetScriptsByDir(arg1) {
@@ -560,6 +580,10 @@ export function PreviewVPNEnhanceEdit(arg1, arg2) {
 
 export function ProbeMCP(arg1, arg2) {
   return window['go']['app']['App']['ProbeMCP'](arg1, arg2);
+}
+
+export function ProbeMCPBatch(arg1) {
+  return window['go']['app']['App']['ProbeMCPBatch'](arg1);
 }
 
 export function ReadScriptFile(arg1) {

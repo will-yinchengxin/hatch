@@ -177,7 +177,7 @@
                     <div class="ai-dash-err-line">
                       <span class="ai-dash-err-op" x-text="t.op"></span>
                       <span class="muted text-xs" x-text="t.at"></span>
-                      <span class="ai-dash-err-msg text-xs" x-text="t.error"></span>
+                      <button class="btn-sm" @click="openRecentTraceError(t)">查看详情</button>
                     </div>
                   </template>
                 </div>

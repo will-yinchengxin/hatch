@@ -2,6 +2,7 @@ package config
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -234,6 +235,7 @@ func (m Modules) Normalized() Modules {
 }
 
 type Config struct {
+	readOnly                error
 	Host                    HostSettings          `json:"host,omitempty"`
 	Modules                 Modules               `json:"modules"`
 	Directories             []Directory           `json:"directories"`
@@ -279,10 +281,16 @@ func Default() *Config {
 	return &Config{Modules: DefaultModules(), OverrideMeta: map[string]ScriptMeta{}}
 }
 
+func degraded(err error) (*Config, error) {
+	cfg := Default()
+	cfg.readOnly = err
+	return cfg, err
+}
+
 func Load() (*Config, error) {
 	path, err := defaultPath()
 	if err != nil {
-		return nil, err
+		return degraded(err)
 	}
 
 	data, err := os.ReadFile(path)
@@ -290,14 +298,17 @@ func Load() (*Config, error) {
 		return Default(), nil
 	}
 	if err != nil {
-		return nil, err
+		return degraded(err)
 	}
 
 	// Unmarshal over defaults so absent keys (e.g. a missing "modules" entry
 	// or one module key) keep their default values.
 	cfg := Config{Modules: DefaultModules()}
 	if err := json.Unmarshal(data, &cfg); err != nil {
-		return nil, err
+		return degraded(fsutil.CorruptCopy(path, data, err))
+	}
+	if strings.TrimSpace(string(data)) == "null" {
+		return degraded(fsutil.CorruptCopy(path, data, fmt.Errorf("expected config object")))
 	}
 	if cfg.OverrideMeta == nil {
 		cfg.OverrideMeta = map[string]ScriptMeta{}
@@ -320,32 +331,15 @@ func readModules(path string) (Modules, error) {
 	if err != nil {
 		return DefaultModules(), err
 	}
-	wrapper := struct {
-		Modules Modules `json:"modules"`
-	}{Modules: DefaultModules()}
+	if strings.TrimSpace(string(data)) == "null" {
+		return DefaultModules(), fmt.Errorf("expected config object")
+	}
+	wrapper := Config{Modules: DefaultModules()}
 	if err := json.Unmarshal(data, &wrapper); err != nil {
 		return DefaultModules(), err
 	}
 	return wrapper.Modules, nil
 }
 
-// Save writes the config. The file on disk is the source of truth for
-// Modules (there is no in-app editor for them), so Save keeps whatever modules
-// are currently on disk instead of overwriting a hand edit with a stale copy.
-func (c *Config) Save() error {
-	path, err := defaultPath()
-	if err != nil {
-		return err
-	}
-	if onDisk, err := readModules(path); err == nil {
-		c.Modules = onDisk
-	}
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		return err
-	}
-	data, err := json.MarshalIndent(c, "", "  ")
-	if err != nil {
-		return err
-	}
-	return fsutil.AtomicWriteFile(path, data, 0o600)
-}
+// ReadOnlyError reports a failed load without changing the JSON surface.
+func (c *Config) ReadOnlyError() error { return c.readOnly }

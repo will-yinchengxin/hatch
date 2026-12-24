@@ -130,20 +130,18 @@ func (a *App) SuggestZshrcAnnotation(entry zshrc.Entry) (string, error) {
 // SuggestZshrcOrganization asks AI to reorganize ~/.zshrc and returns a preview;
 // ApplyZshrcOrganization writes it after user approval.
 func (a *App) SuggestZshrcOrganization(mode string) (ZshrcOrganizationSuggestion, error) {
-	ai, err := a.readyAI()
-	if err != nil {
-		return ZshrcOrganizationSuggestion{}, err
-	}
 	p, err := zshrc.ZshrcPath()
 	if err != nil {
 		return ZshrcOrganizationSuggestion{}, err
 	}
-	content, err := readZshrc()
+	content, err := organizationSource(p)
 	if err != nil {
 		return ZshrcOrganizationSuggestion{}, err
 	}
-	if len(content) > 24000 {
-		content = content[:24000]
+
+	ai, err := a.readyAI()
+	if err != nil {
+		return ZshrcOrganizationSuggestion{}, err
 	}
 	if strings.TrimSpace(mode) == "" {
 		mode = "按功能模块优先分组；同类 export/PATH/alias/function/source 放在相近区域。"

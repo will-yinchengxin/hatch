@@ -1234,6 +1234,24 @@ export namespace diagnostics {
 
 export namespace executor {
 	
+	export class LogChunk {
+	    content: string;
+	    nextOffset: number;
+	    totalSize: number;
+	    eof: boolean;
+	
+	    static createFrom(source: any = {}) {
+	        return new LogChunk(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.content = source["content"];
+	        this.nextOffset = source["nextOffset"];
+	        this.totalSize = source["totalSize"];
+	        this.eof = source["eof"];
+	    }
+	}
 	export class RunRecord {
 	    id: string;
 	    script: string;
@@ -2250,6 +2268,64 @@ export namespace llm {
 	        this.count = source["count"];
 	        this.bytes = source["bytes"];
 	    }
+	}
+	export class TraceSummary {
+	    id: string;
+	    at: string;
+	    op: string;
+	    model: string;
+	    failed: boolean;
+	    durationMs: number;
+	
+	    static createFrom(source: any = {}) {
+	        return new TraceSummary(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.id = source["id"];
+	        this.at = source["at"];
+	        this.op = source["op"];
+	        this.model = source["model"];
+	        this.failed = source["failed"];
+	        this.durationMs = source["durationMs"];
+	    }
+	}
+	export class TracePage {
+	    items: TraceSummary[];
+	    hasMore: boolean;
+	    nextCursor: string;
+	    totalCount: number;
+	
+	    static createFrom(source: any = {}) {
+	        return new TracePage(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.items = this.convertValues(source["items"], TraceSummary);
+	        this.hasMore = source["hasMore"];
+	        this.nextCursor = source["nextCursor"];
+	        this.totalCount = source["totalCount"];
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
 	}
 	export class TraceStorageInfo {
 	    dir: string;

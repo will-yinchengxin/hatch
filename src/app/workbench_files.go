@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 
+	"hatch/core/config"
 	"hatch/core/fsutil"
 	"hatch/core/macos"
 	"hatch/workbench/diagnostics"
@@ -34,7 +35,7 @@ func (a *App) WriteScriptFile(path, content string) error {
 	if err := os.WriteFile(path, []byte(content), 0755); err != nil {
 		return err
 	}
-	macos.SourceZshrcAsync()
+	macos.InvalidateCLICache()
 	return nil
 }
 
@@ -50,15 +51,18 @@ func (a *App) CreateScriptFile(dirPath, filename, content string) (string, error
 	if err := os.WriteFile(fullPath, []byte(content), 0755); err != nil {
 		return "", err
 	}
-	macos.SourceZshrcAsync()
+	macos.InvalidateCLICache()
 	return fullPath, nil
 }
 
 // TrashScriptFile moves a script inside a configured script directory to the
 // macOS Trash and drops its Hatch metadata. Returns the path in the Trash.
 func (a *App) TrashScriptFile(path string) (string, error) {
-	a.mu.Lock()
-	defer a.mu.Unlock()
+	return a.trashScriptFile(path, macos.MoveToTrash)
+}
+
+func (a *App) trashScriptFile(path string, move func(string) (string, error)) (string, error) {
+	a.mu.RLock()
 	inside := false
 	for _, d := range a.cfg.Directories {
 		if d.IsScriptDir && fsutil.IsPathInside(path, d.Path) {
@@ -66,25 +70,30 @@ func (a *App) TrashScriptFile(path string) (string, error) {
 			break
 		}
 	}
+	a.mu.RUnlock()
 	if !inside {
 		return "", fmt.Errorf("只能删除脚本目录中的文件: %s", path)
 	}
-	dst, err := macos.MoveToTrash(path)
+	dst, err := move(path)
 	if err != nil {
 		return "", err
 	}
-	delete(a.cfg.OverrideMeta, path)
-	for dir, order := range a.cfg.ScriptOrders {
-		kept := order[:0]
-		for _, p := range order {
-			if p != path {
-				kept = append(kept, p)
+	err = a.updateConfig(func(cfg *config.Config) error {
+		macos.InvalidateCLICache()
+		delete(cfg.OverrideMeta, path)
+		for dir, order := range cfg.ScriptOrders {
+			kept := order[:0]
+			for _, p := range order {
+				if p != path {
+					kept = append(kept, p)
+				}
 			}
+			cfg.ScriptOrders[dir] = kept
 		}
-		a.cfg.ScriptOrders[dir] = kept
-	}
-	go a.ApplyAllSchedules()
-	return dst, a.cfg.Save()
+		return nil
+	})
+	a.requestSchedules()
+	return dst, err
 }
 
 // RevealFile selects path in Finder.
@@ -100,8 +109,13 @@ func (a *App) OpenFile(path string) error {
 // CheckScriptHealth verifies @hatch.requires deps and @hatch.health URL for one script.
 func (a *App) CheckScriptHealth(path string) diagnostics.HealthCheckResult {
 	meta, hasOv, scanned, hasScanned := a.scriptMetas(path)
-	if (!hasOv || meta.Path == "") && hasScanned {
-		meta = scanned
+	if hasScanned {
+		if !hasOv || len(meta.Requires) == 0 {
+			meta.Requires = scanned.Requires
+		}
+		if !hasOv || meta.HealthURL == "" {
+			meta.HealthURL = scanned.HealthURL
+		}
 	}
 	return diagnostics.CheckScript(path, meta)
 }
@@ -113,5 +127,6 @@ func (a *App) CheckCommandAvailable(name string) bool {
 
 // CheckPathHealth inspects $PATH from a login zsh and reports missing/duplicate dirs.
 func (a *App) CheckPathHealth() diagnostics.PathHealth {
+	macos.InvalidateCLICache()
 	return diagnostics.CheckPath()
 }

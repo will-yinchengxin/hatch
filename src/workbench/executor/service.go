@@ -1,17 +1,23 @@
 package executor
 
 import (
-	"bufio"
+	"bytes"
 	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"sync"
 	"syscall"
 	"time"
+	"unicode/utf8"
+
+	"hatch/core/datadir"
+	"hatch/core/fsutil"
+	"hatch/core/macos"
 )
 
 // ServiceStatus represents the runtime state of a service script.
@@ -24,7 +30,7 @@ const (
 )
 
 // hatchPidDir holds Hatch-owned pid files and service logs.
-const hatchPidDir = "/tmp/hatch"
+const hatchPidDir = datadir.PIDDir
 
 // serviceActionTimeout bounds `<script> stop|status|reload` runs.
 const serviceActionTimeout = 15 * time.Second
@@ -40,21 +46,36 @@ const serviceActionTimeout = 15 * time.Second
 type ServiceManager struct {
 	scriptPath string
 	pidFile    string // Hatch-owned: process-group id of the last start
+	legacyFile string
 	em         *Emitter
 
+	op            *sync.Mutex
+	stopTimeout   time.Duration
 	mu            sync.Mutex
 	commands      []string // case arms detected in the script (start/stop/…)
 	scriptPidFile string   // optional pid file the script maintains itself
 }
 
 func NewServiceManager(scriptPath, pidFile string, em *Emitter) *ServiceManager {
-	if pidFile == "" {
+	managed, external := SplitPidFile(pidFile)
+	s := newManagedServiceManager(scriptPath, managed, em)
+	s.scriptPidFile = external
+	return s
+}
+
+func newManagedServiceManager(scriptPath, pidFile string, em *Emitter) *ServiceManager {
+	legacy := filepath.Join(hatchPidDir, filepath.Base(scriptPath)+".pid")
+	if pidFile == "" || filepath.Clean(pidFile) == legacy || pidFile == defaultPidFile(scriptPath) {
 		pidFile = defaultPidFile(scriptPath)
+	} else {
+		legacy = ""
 	}
 	return &ServiceManager{
-		scriptPath: scriptPath,
-		pidFile:    pidFile,
-		em:         em,
+		scriptPath: scriptPath, legacyFile: legacy,
+		pidFile:     filepath.Clean(pidFile),
+		op:          datadir.PIDLock(pidFile),
+		stopTimeout: 5 * time.Second,
+		em:          em,
 	}
 }
 
@@ -96,7 +117,16 @@ func (s *ServiceManager) Start(args []string) error {
 
 // StartWithEnv launches the service with optional env overrides.
 func (s *ServiceManager) StartWithEnv(args []string, env map[string]string) error {
-	if st, pid := s.Status(); st == StatusRunning {
+	s.op.Lock()
+	defer s.op.Unlock()
+	return s.start(args, env)
+}
+
+func (s *ServiceManager) start(args []string, env map[string]string) error {
+	if _, err := s.pidFromFile(); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	if st, pid := s.statusLocked(); st == StatusRunning {
 		return fmt.Errorf("service already running (pid %d)", pid)
 	}
 	if s.handles("start") {
@@ -108,11 +138,24 @@ func (s *ServiceManager) StartWithEnv(args []string, env map[string]string) erro
 		cmd.Env = mergeEnv(env)
 	}
 	logPath := s.logFile()
-	if err := os.MkdirAll(filepath.Dir(logPath), 0o755); err != nil {
+	if err := s.ensurePIDDir(); err != nil {
 		return err
 	}
-	logf, err := os.Create(logPath)
+	// Separate inodes keep a previous follower from truncating a restarted service.
+	tmp, err := os.CreateTemp(filepath.Dir(logPath), ".service-*")
 	if err != nil {
+		return err
+	}
+	logf, err := os.OpenFile(tmp.Name(), os.O_WRONLY|os.O_APPEND|syscall.O_NOFOLLOW, 0600)
+	if err == nil {
+		err = os.Rename(tmp.Name(), logPath)
+	}
+	if err != nil {
+		tmp.Close()
+		os.Remove(tmp.Name())
+		if logf != nil {
+			logf.Close()
+		}
 		return fmt.Errorf("open service log: %w", err)
 	}
 	cmd.Stdout, cmd.Stderr = logf, logf
@@ -121,74 +164,186 @@ func (s *ServiceManager) StartWithEnv(args []string, env map[string]string) erro
 	err = cmd.Start()
 	logf.Close() // the child keeps its own descriptor
 	if err != nil {
+		tmp.Close()
 		s.status("error")
 		return fmt.Errorf("start: %w", err)
 	}
 	pgid := cmd.Process.Pid // Setpgid: the leader's pid is the group id
 	if err := s.writePid(pgid); err != nil {
+		if pgid > 1 {
+			_ = syscall.Kill(-pgid, syscall.SIGKILL)
+		}
+		_ = cmd.Process.Kill()
+		_ = cmd.Wait()
+		tmp.Close()
 		return fmt.Errorf("write pidfile: %w", err)
 	}
 	s.status("running")
 
 	go func() { _ = cmd.Wait() }()
-	go s.follow(pgid, logPath)
+	go s.follow(pgid, tmp)
 	return nil
 }
 
-// follow streams new log lines to the console until the process group exits,
-// then reports the service stopped (unless a newer start replaced it).
-func (s *ServiceManager) follow(pgid int, logPath string) {
-	f, err := os.Open(logPath)
-	if err != nil {
-		return
+const serviceLogLimit = 10 << 20
+
+type serviceLines struct {
+	pending    []byte
+	fragmented bool
+}
+
+func (l *serviceLines) push(p []byte, emit func(string, string)) {
+	for len(p) > 0 {
+		n := min(len(p), outputTailLimit-len(l.pending))
+		if end := bytes.IndexByte(p[:n], '\n'); end >= 0 {
+			l.pending = append(l.pending, p[:end]...)
+			if len(l.pending) > 0 || !l.fragmented {
+				emit(string(bytes.TrimRight(l.pending, "\r")), "stdout")
+			}
+			l.pending = l.pending[:0]
+			l.fragmented = false
+			p = p[end+1:]
+			continue
+		}
+		l.pending = append(l.pending, p[:n]...)
+		p = p[n:]
+		if len(l.pending) == outputTailLimit {
+			split := len(l.pending)
+			for i := split - 1; i >= split-utf8.UTFMax; i-- {
+				if utf8.RuneStart(l.pending[i]) {
+					if !utf8.FullRune(l.pending[i:]) {
+						split = i
+					}
+					break
+				}
+			}
+			emit(string(l.pending[:split]), "stdout")
+			l.pending = l.pending[:copy(l.pending, l.pending[split:])]
+			l.fragmented = true
+		}
 	}
+}
+
+func serviceDelay(delay time.Duration, active bool) time.Duration {
+	if active {
+		return 250 * time.Millisecond
+	}
+	return min(4*time.Second, delay*2)
+}
+
+// The child uses O_APPEND. Truncate only the private inode opened at start,
+// never reopen an untrusted path or leave a sparse hole after truncation.
+func (s *ServiceManager) follow(pgid int, f *os.File) {
 	defer f.Close()
-	r := bufio.NewReader(f)
-	partial := ""
+	var lines serviceLines
+	var buf [32 << 10]byte
+	var offset, rotateAt int64
+	delay := 250 * time.Millisecond
 	for {
-		alive := groupAlive(pgid)
+		alive := macos.ProcessGroupAlive(pgid)
+		active := false
 		for {
-			chunk, err := r.ReadString('\n')
-			partial += chunk
-			if err != nil {
+			n, err := f.ReadAt(buf[:], offset)
+			if n > 0 {
+				active = true
+				lines.push(buf[:n], s.log)
+				offset += int64(n)
+			}
+			if offset >= serviceLogLimit && rotateAt == 0 {
+				// Drain the observed backlog before truncating, even if the writer
+				// crossed the threshold while the follower was asleep.
+				if fi, statErr := f.Stat(); statErr == nil {
+					rotateAt = fi.Size()
+				}
+			}
+			if rotateAt > 0 && offset >= rotateAt && f.Truncate(0) == nil {
+				offset, rotateAt = 0, 0
+			}
+			if err != nil || n == 0 {
 				break
 			}
-			s.log(strings.TrimRight(partial, "\r\n"), "stdout")
-			partial = ""
 		}
 		if !alive {
-			if partial != "" {
-				s.log(partial, "stdout")
+			if len(lines.pending) > 0 {
+				s.log(string(lines.pending), "stdout")
 			}
-			if current := s.readPid(); current == "" || current == strconv.Itoa(pgid) {
-				s.removePid()
+			s.op.Lock()
+			defer s.op.Unlock()
+			if current, err := s.readPID(s.pidFile); (err == nil && current.pid == pgid && current.Script == s.scriptPath && current.Started > 0) || os.IsNotExist(err) {
+				if err == nil {
+					s.removePid()
+				}
 				s.status("stopped")
 			}
 			return
 		}
-		time.Sleep(500 * time.Millisecond)
+		delay = serviceDelay(delay, active)
+		time.Sleep(delay)
 	}
 }
 
 // Stop runs the script's own `stop` branch when it has one, then sends SIGTERM
 // to whatever is left of the service's process group.
 func (s *ServiceManager) Stop() error {
-	if s.handles("stop") {
-		if err := s.RunAction("stop", nil); err != nil {
-			s.log("[hatch] stop command: "+err.Error(), "stderr")
+	s.op.Lock()
+	defer s.op.Unlock()
+	return s.stop()
+}
+
+func (s *ServiceManager) stop() error {
+	record, err := s.readPID(s.pidFile)
+	pid := record.pid
+	if errors.Is(err, os.ErrNotExist) && s.legacyFile != "" {
+		if old, e := s.readPID(s.legacyFile); e == nil && macos.ProcessGroupAlive(old.pid) {
+			return fmt.Errorf("无法验证进程归属，旧 PID 文件仅供查询")
 		}
 	}
-	if pid, err := s.pidFromFile(); err == nil {
-		if groupAlive(pid) {
-			s.log(fmt.Sprintf("[hatch] command: SIGTERM process group %d", pid), "stdout")
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	if pid > 1 {
+		if err := s.verifySignal(record); err != nil {
+			return err
+		}
+	}
+	var actionErr error
+	if s.handles("stop") {
+		actionErr = s.RunAction("stop", nil)
+		if actionErr != nil {
+			s.log("[hatch] stop command: "+actionErr.Error(), "stderr")
+		}
+	}
+	if pid > 1 {
+		if macos.ProcessGroupAlive(pid) {
+			if err := s.verifySignal(record); err != nil {
+				return err
+			}
 			if err := syscall.Kill(-pid, syscall.SIGTERM); err != nil && err != syscall.ESRCH {
 				return fmt.Errorf("signal: %w", err)
 			}
+			deadline := time.Now().Add(s.stopTimeout)
+			for macos.ProcessGroupAlive(pid) {
+				if !time.Now().Before(deadline) {
+					return fmt.Errorf("timeout waiting for process group %d to exit; PID retained", pid)
+				}
+				time.Sleep(50 * time.Millisecond)
+			}
 		}
-		s.removePid()
+		if current, err := s.readPID(s.pidFile); errors.Is(err, os.ErrNotExist) {
+			// The script already removed the record.
+		} else if err != nil {
+			return err
+		} else if current != record {
+			return fmt.Errorf("PID owner changed during stop")
+		} else if err := s.removePid(); err != nil {
+			return err
+		}
+	}
+	if st, pid := s.statusLocked(); st == StatusRunning {
+		return fmt.Errorf("script-owned PID %d still running", pid)
 	}
 	s.status("stopped")
-	return nil
+	return actionErr
 }
 
 // RunAction runs `<script> <action>` (stop, status, reload, …) to completion
@@ -201,6 +356,7 @@ func (s *ServiceManager) RunAction(action string, env map[string]string) error {
 		cmd.Env = mergeEnv(env)
 	}
 	s.log("[hatch] command: "+buildScriptCommandForLog(s.scriptPath, []string{action}), "stdout")
+	cmd.WaitDelay = time.Second
 	out, err := cmd.CombinedOutput()
 	for _, line := range strings.Split(strings.TrimRight(string(out), "\n"), "\n") {
 		if line != "" {
@@ -220,26 +376,39 @@ func (s *ServiceManager) Restart(args []string) error {
 
 // RestartWithEnv stops then starts the service with env overrides.
 func (s *ServiceManager) RestartWithEnv(args []string, env map[string]string) error {
-	_ = s.Stop()
-	return s.StartWithEnv(args, env)
+	s.op.Lock()
+	defer s.op.Unlock()
+	if err := s.stop(); err != nil {
+		return err
+	}
+	return s.start(args, env)
 }
 
 // Status reports running while the started process group has a live member,
 // or while the pid in the script's own pid file is alive (which also covers a
 // service started outside Hatch).
 func (s *ServiceManager) Status() (ServiceStatus, int) {
+	s.op.Lock()
+	defer s.op.Unlock()
+	return s.statusLocked()
+}
+
+func (s *ServiceManager) statusLocked() (ServiceStatus, int) {
 	if pid, err := s.pidFromFile(); err == nil {
-		if groupAlive(pid) {
+		if macos.ProcessGroupAlive(pid) {
 			return StatusRunning, pid
 		}
-		s.removePid()
+	} else if errors.Is(err, os.ErrNotExist) && s.legacyFile != "" {
+		if old, e := s.readPID(s.legacyFile); e == nil && macos.ProcessGroupAlive(old.pid) {
+			return StatusRunning, old.pid
+		}
 	}
 	s.mu.Lock()
 	scriptPidFile := s.scriptPidFile
 	s.mu.Unlock()
 	if scriptPidFile != "" {
-		if data, err := os.ReadFile(scriptPidFile); err == nil {
-			if pid, err := strconv.Atoi(strings.TrimSpace(string(data))); err == nil && pid > 0 {
+		if data, err := macos.ReadPIDFile(scriptPidFile); err == nil {
+			if pid, err := macos.ParsePID(string(data)); err == nil {
 				if err := syscall.Kill(pid, 0); err == nil || err == syscall.EPERM {
 					return StatusRunning, pid
 				}
@@ -247,15 +416,6 @@ func (s *ServiceManager) Status() (ServiceStatus, int) {
 		}
 	}
 	return StatusStopped, 0
-}
-
-// groupAlive reports whether any process in process group pgid exists.
-func groupAlive(pgid int) bool {
-	if pgid <= 0 {
-		return false
-	}
-	err := syscall.Kill(-pgid, 0)
-	return err == nil || err == syscall.EPERM
 }
 
 func (s *ServiceManager) log(line, stream string) {
@@ -276,38 +436,87 @@ func (s *ServiceManager) logFile() string {
 	return strings.TrimSuffix(s.pidFile, ".pid") + ".log"
 }
 
-func (s *ServiceManager) writePid(pid int) error {
-	if err := os.MkdirAll(filepath.Dir(s.pidFile), 0o755); err != nil {
-		return err
-	}
-	return os.WriteFile(s.pidFile, []byte(strconv.Itoa(pid)), 0o644)
+func (s *ServiceManager) ensurePIDDir() error {
+	dir := filepath.Dir(s.pidFile)
+	return datadir.EnsurePIDDir(dir)
 }
 
-func (s *ServiceManager) readPid() string {
-	data, err := os.ReadFile(s.pidFile)
-	if err != nil {
-		return ""
+type pidOwner struct {
+	Script  string
+	Started int64
+}
+
+func (s *ServiceManager) writePid(pid int) error {
+	if pid <= 1 || pid > 1<<31-1 {
+		return fmt.Errorf("invalid PGID")
 	}
-	return strings.TrimSpace(string(data))
+	if err := s.ensurePIDDir(); err != nil {
+		return err
+	}
+	meta, err := json.Marshal(pidOwner{Script: s.scriptPath, Started: macos.ProcessStartTime(pid)})
+	if err != nil {
+		return err
+	}
+	return fsutil.AtomicWriteFile(s.pidFile, []byte(fmt.Sprintf("%d\n%s\n", pid, meta)), 0600)
+}
+
+type pidRecord struct {
+	pid int
+	pidOwner
+}
+
+func (s *ServiceManager) readPID(path string) (r pidRecord, err error) {
+	if err = datadir.CheckPIDDir(filepath.Dir(path)); err != nil {
+		return
+	}
+	info, err := os.Lstat(path)
+	if err != nil {
+		return
+	}
+	if !info.Mode().IsRegular() || int(info.Sys().(*syscall.Stat_t).Uid) != os.Geteuid() {
+		return r, fmt.Errorf("unsafe PID file")
+	}
+	data, err := macos.ReadPIDFile(path)
+	if err != nil {
+		return
+	}
+	if r.pid, err = macos.ParsePID(string(data)); err != nil {
+		return
+	}
+	_, meta, _ := strings.Cut(string(data), "\n")
+	if strings.TrimSpace(meta) != "" && (json.Unmarshal([]byte(meta), &r.pidOwner) != nil || r.Script != "" && r.Script != s.scriptPath) {
+		return r, fmt.Errorf("无法验证进程归属: PID owner mismatch for %s", s.scriptPath)
+	}
+	return
 }
 
 func (s *ServiceManager) pidFromFile() (int, error) {
-	raw := s.readPid()
-	if raw == "" {
-		return 0, fmt.Errorf("no pidfile at %s", s.pidFile)
-	}
-	pid, err := strconv.Atoi(raw)
-	if err != nil {
-		return 0, fmt.Errorf("invalid pid %q: %w", raw, err)
-	}
-	return pid, nil
+	r, err := s.readPID(s.pidFile)
+	return r.pid, err
 }
 
-func (s *ServiceManager) removePid() {
-	_ = os.Remove(s.pidFile)
+// Unverifiable groups are status-only. Recheck immediately before signaling,
+// even if the stop branch returned success and left the PGID unchanged.
+func (s *ServiceManager) verifySignal(before pidRecord) error {
+	r, err := s.readPID(s.pidFile)
+	if err != nil {
+		return fmt.Errorf("无法验证进程归属: %w", err)
+	}
+	group, err := syscall.Getpgid(r.pid)
+	if err != nil || group != r.pid || before != r || r.Script == "" || r.Script != s.scriptPath || r.Started <= 0 || macos.ProcessStartTime(r.pid) != r.Started || r.pid == syscall.Getpgrp() {
+		return fmt.Errorf("无法验证进程归属，拒绝终止进程组 %d", before.pid)
+	}
+	return nil
+}
+
+func (s *ServiceManager) removePid() error {
+	err := os.Remove(s.pidFile)
+	if os.IsNotExist(err) {
+		return nil
+	}
+	return err
 }
 
 func defaultPidFile(scriptPath string) string {
-	base := filepath.Base(scriptPath)
-	return filepath.Join(hatchPidDir, base+".pid")
+	return datadir.ServicePIDPath(scriptPath)
 }

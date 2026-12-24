@@ -6,6 +6,8 @@ import (
 	"strings"
 
 	"hatch/core/config"
+	"hatch/core/datadir"
+	"hatch/core/fsutil"
 )
 
 // ignoredExts are file extensions we never treat as scripts.
@@ -60,6 +62,25 @@ func ScanDir(dir string, overrides map[string]config.ScriptMeta) ([]config.Scrip
 	return scripts, nil
 }
 
+// AuthorizedScript uses the same flat-directory and script rules as ScanDir.
+// Never follow a link supplied by an imported cache or a replaced script.
+func AuthorizedScript(path string, dirs []config.Directory) bool {
+	if !filepath.IsAbs(path) || path != filepath.Clean(path) || strings.TrimSpace(path) != path {
+		return false
+	}
+	name, dir := filepath.Base(path), filepath.Dir(path)
+	if strings.HasPrefix(name, ".") || ignoredExts[strings.ToLower(filepath.Ext(name))] {
+		return false
+	}
+	for _, d := range dirs {
+		if d.IsScriptDir && filepath.Clean(d.Path) == dir && fsutil.CheckDirPath(dir) == nil {
+			fi, err := os.Lstat(path)
+			return err == nil && fi.Mode().IsRegular() && (isExecutable(fi) || isScript(name, path))
+		}
+	}
+	return false
+}
+
 // HeaderSchedule reads the original schedule without applying user overrides.
 func HeaderSchedule(path string) string {
 	meta, _ := parseHatchAnnotations(path)
@@ -84,7 +105,7 @@ func buildMeta(path, name string, info os.FileInfo) config.ScriptMeta {
 	}
 
 	if meta.Type == config.TypeService && meta.PidFile == "" {
-		meta.PidFile = "/tmp/hatch/" + name + ".pid"
+		meta.PidFile = datadir.ServicePIDPath(meta.Path)
 	}
 
 	return meta

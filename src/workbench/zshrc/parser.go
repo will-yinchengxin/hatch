@@ -20,144 +20,89 @@ type Entry struct {
 func ParseContent(content string, annotations map[string]string) []Entry {
 	lines := strings.Split(content, "\n")
 	var entries []Entry
-	i := 0
-
-	for i < len(lines) {
-		line := lines[i]
-		trimmed := strings.TrimSpace(line)
-		lineNum := i + 1
-		i++
-
-		if trimmed == "" {
-			continue
+	for i := 0; i < len(lines); {
+		trimmed := strings.TrimSpace(lines[i])
+		switch {
+		case trimmed == "" || trimmed == "#":
+			i++
+		case isManagedMarker(trimmed):
+			i = skipManagedBlock(lines, i+1)
+		default:
+			entry, next := parseUserEntry(lines, i, trimmed)
+			entry.Note = annotations[entry.Key]
+			entries = append(entries, entry)
+			i = next
 		}
-
-		// Skip Hatch managed block entirely.
-		if strings.Contains(trimmed, "Hatch managed block") {
-			for i < len(lines) {
-				l := strings.TrimSpace(lines[i])
-				i++
-				if strings.Contains(l, "Hatch managed block") {
-					break
-				}
-			}
-			continue
-		}
-
-		// Comments / section headers
-		if strings.HasPrefix(trimmed, "#") {
-			text := strings.TrimSpace(trimmed[1:])
-			if text == "" {
-				continue
-			}
-			key := fmt.Sprintf("comment:%d", lineNum)
-			entries = append(entries, Entry{
-				Type: "section", Key: key, Value: text,
-				Note: ann(annotations, key), LineNum: lineNum,
-			})
-			continue
-		}
-
-		// alias name=value
-		if strings.HasPrefix(trimmed, "alias ") {
-			rest := strings.TrimPrefix(trimmed, "alias ")
-			if eq := strings.Index(rest, "="); eq > 0 {
-				name := strings.TrimSpace(rest[:eq])
-				val := unquote(rest[eq+1:])
-				entries = append(entries, Entry{
-					Type: "alias", Key: name, Value: val,
-					Note: ann(annotations, name), LineNum: lineNum,
-				})
-				continue
-			}
-		}
-
-		// export VAR=value  or  export PATH=…
-		if strings.HasPrefix(trimmed, "export ") {
-			rest := strings.TrimPrefix(trimmed, "export ")
-			if eq := strings.Index(rest, "="); eq > 0 {
-				name := strings.TrimSpace(rest[:eq])
-				val := rest[eq+1:]
-				t := "export"
-				if name == "PATH" {
-					t = "path"
-				}
-				entries = append(entries, Entry{
-					Type: t, Key: name, Value: val,
-					Note: ann(annotations, name), LineNum: lineNum,
-				})
-				continue
-			}
-		}
-
-		// Bare PATH=…
-		if strings.HasPrefix(trimmed, "PATH=") {
-			entries = append(entries, Entry{
-				Type: "path", Key: "PATH",
-				Value:   strings.TrimPrefix(trimmed, "PATH="),
-				Note:    ann(annotations, "PATH"),
-				LineNum: lineNum,
-			})
-			continue
-		}
-
-		// source /path or . /path
-		if strings.HasPrefix(trimmed, "source ") {
-			key := fmt.Sprintf("source:%d", lineNum)
-			entries = append(entries, Entry{
-				Type: "source", Key: key,
-				Value:   strings.TrimPrefix(trimmed, "source "),
-				Note:    ann(annotations, key),
-				LineNum: lineNum,
-			})
-			continue
-		}
-		if len(trimmed) > 2 && trimmed[0] == '.' && trimmed[1] == ' ' {
-			key := fmt.Sprintf("source:%d", lineNum)
-			entries = append(entries, Entry{
-				Type: "source", Key: key,
-				Value:   trimmed[2:],
-				Note:    ann(annotations, key),
-				LineNum: lineNum,
-			})
-			continue
-		}
-
-		// Function definitions: function name { or name() {
-		if funcName := detectFuncName(trimmed); funcName != "" {
-			var bodyLines []string
-			bodyLines = append(bodyLines, line)
-			depth := strings.Count(line, "{") - strings.Count(line, "}")
-			for depth > 0 && i < len(lines) {
-				bodyLines = append(bodyLines, lines[i])
-				depth += strings.Count(lines[i], "{") - strings.Count(lines[i], "}")
-				i++
-			}
-			entries = append(entries, Entry{
-				Type: "function", Key: funcName,
-				Value:   strings.Join(bodyLines, "\n"),
-				Note:    ann(annotations, funcName),
-				LineNum: lineNum,
-			})
-			continue
-		}
-
-		// Everything else (nvm init, conda, eval, etc.)
-		key := fmt.Sprintf("other:%d", lineNum)
-		entries = append(entries, Entry{
-			Type: "other", Key: key, Value: trimmed,
-			Note: ann(annotations, key), LineNum: lineNum,
-		})
 	}
-
 	return entries
 }
 
-func ann(m map[string]string, key string) string {
-	if m == nil {
-		return ""
+func isManagedMarker(line string) bool {
+	return strings.Contains(line, "Hatch managed block")
+}
+
+func skipManagedBlock(lines []string, start int) int {
+	for i := start; i < len(lines); i++ {
+		if isManagedMarker(lines[i]) {
+			return i + 1
+		}
 	}
-	return m[key]
+	return len(lines)
+}
+
+func parseUserEntry(lines []string, i int, trimmed string) (Entry, int) {
+	lineNum := i + 1
+	if strings.HasPrefix(trimmed, "#") {
+		return Entry{Type: "section", Key: fmt.Sprintf("comment:%d", lineNum), Value: strings.TrimSpace(trimmed[1:]), LineNum: lineNum}, i + 1
+	}
+	if entry, ok := parseAssignment(trimmed, lineNum); ok {
+		return entry, i + 1
+	}
+	for _, prefix := range []string{"source ", ". "} {
+		if value, ok := strings.CutPrefix(trimmed, prefix); ok {
+			return Entry{Type: "source", Key: fmt.Sprintf("source:%d", lineNum), Value: value, LineNum: lineNum}, i + 1
+		}
+	}
+	if name := detectFuncName(trimmed); name != "" {
+		end := functionEnd(lines, i)
+		return Entry{Type: "function", Key: name, Value: strings.Join(lines[i:end], "\n"), LineNum: lineNum}, end
+	}
+	return Entry{Type: "other", Key: fmt.Sprintf("other:%d", lineNum), Value: trimmed, LineNum: lineNum}, i + 1
+}
+
+func parseAssignment(line string, lineNum int) (Entry, bool) {
+	if value, ok := strings.CutPrefix(line, "PATH="); ok {
+		return Entry{Type: "path", Key: "PATH", Value: value, LineNum: lineNum}, true
+	}
+	for _, kind := range []string{"alias", "export"} {
+		rest, ok := strings.CutPrefix(line, kind+" ")
+		if !ok {
+			continue
+		}
+		key, value, found := strings.Cut(rest, "=")
+		if !found || key == "" {
+			break
+		}
+		key = strings.TrimSpace(key)
+		if kind == "alias" {
+			value = unquote(value)
+		} else if key == "PATH" {
+			kind = "path"
+		}
+		return Entry{Type: kind, Key: key, Value: value, LineNum: lineNum}, true
+	}
+	return Entry{}, false
+}
+
+func functionEnd(lines []string, start int) int {
+	depth := 0
+	for i := start; i < len(lines); i++ {
+		depth += strings.Count(lines[i], "{") - strings.Count(lines[i], "}")
+		if depth <= 0 {
+			return i + 1
+		}
+	}
+	return len(lines)
 }
 
 func unquote(s string) string {

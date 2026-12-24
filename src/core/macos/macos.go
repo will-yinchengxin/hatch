@@ -9,15 +9,118 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
+
+	"hatch/core/fsutil"
+
+	"golang.org/x/sys/unix"
 )
+
+type cliKey struct {
+	name, home, path, zdot string
+	version                bool
+}
+type cliResult struct {
+	value string
+	until time.Time
+	info  os.FileInfo
+	ready chan struct{}
+}
+
+var cliCache = struct {
+	sync.Mutex
+	entries map[cliKey]*cliResult
+}{entries: map[cliKey]*cliResult{}}
+
+// InvalidateCLICache also detaches in-flight probes. They will only
+// publish to their original entries, never repopulate the new generation.
+func InvalidateCLICache() {
+	cliCache.Lock()
+	clear(cliCache.entries)
+	cliCache.Unlock()
+}
+
+func cachedCLI(name string, version bool) string {
+	key := cliKey{name, os.Getenv("HOME"), os.Getenv("PATH"), os.Getenv("ZDOTDIR"), version}
+	for {
+		cliCache.Lock()
+		old := cliCache.entries[key]
+		if old != nil {
+			if old.ready != nil {
+				done := old.ready
+				cliCache.Unlock()
+				<-done
+				continue
+			}
+			if time.Now().Before(old.until) {
+				cliCache.Unlock()
+				if old.value == "" {
+					return ""
+				}
+				path := old.value
+				if version {
+					path = name
+				}
+				if fi, err := os.Stat(path); err == nil && old.info != nil && os.SameFile(fi, old.info) && fi.Size() == old.info.Size() && fi.Mode() == old.info.Mode() && fi.ModTime().Equal(old.info.ModTime()) {
+					return old.value
+				}
+				cliCache.Lock()
+				if cliCache.entries[key] == old {
+					delete(cliCache.entries, key)
+				}
+				cliCache.Unlock()
+				continue
+			}
+		}
+		entry := &cliResult{ready: make(chan struct{})}
+		if len(cliCache.entries) >= 512 {
+			for k, v := range cliCache.entries {
+				if v.ready == nil {
+					delete(cliCache.entries, k)
+					break
+				}
+			}
+		}
+		cliCache.entries[key] = entry
+		cliCache.Unlock()
+		var value string
+		var probeErr error
+		if version {
+			value, probeErr = cliVersion(name)
+		} else {
+			value = findCLI(name)
+		}
+		ttl := 10 * time.Second
+		var info os.FileInfo
+		if value != "" {
+			if probeErr == nil {
+				ttl = time.Minute
+			}
+			path := value
+			if version {
+				path = name
+			}
+			info, _ = os.Stat(path)
+		}
+		cliCache.Lock()
+		entry.value, entry.until, entry.info = value, time.Now().Add(ttl), info
+		close(entry.ready)
+		entry.ready = nil
+		cliCache.Unlock()
+		return value
+	}
+}
 
 // FindCLI locates a user-installed command. Finder/Dock launches do not inherit
 // the interactive shell PATH, so check the native installer destination and
 // then a login zsh that also sources ~/.zshrc for user-managed PATH entries.
-func FindCLI(name string) string {
+func FindCLI(name string) string { return cachedCLI(name, false) }
+
+func findCLI(name string) string {
 	if path, err := exec.LookPath(name); err == nil && path != "" {
 		return path
 	}
@@ -47,13 +150,15 @@ func FindCLI(name string) string {
 }
 
 // CLIVersion runs `<path> --version` and returns the trimmed output.
-func CLIVersion(path string) string {
+func CLIVersion(path string) string { return cachedCLI(path, true) }
+
+func cliVersion(path string) (string, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, path, "--version")
 	cmd.WaitDelay = time.Second
-	out, _ := cmd.Output()
-	return strings.TrimSpace(string(out))
+	out, err := cmd.Output()
+	return strings.TrimSpace(string(out)), err
 }
 
 // LoginShellPATH returns $PATH as seen by a login zsh.
@@ -74,12 +179,12 @@ func SourceZshrcAsync() {
 
 // Open opens a file, directory or URL with the default macOS handler.
 func Open(target string) error {
-	return exec.Command("open", target).Start()
+	return startAsync(exec.Command("open", target))
 }
 
 // Reveal selects target in a Finder window.
 func Reveal(target string) error {
-	return exec.Command("open", "-R", target).Start()
+	return startAsync(exec.Command("open", "-R", target))
 }
 
 // MoveToTrash moves path into ~/.Trash (renaming on collision) so the user can
@@ -103,16 +208,31 @@ func MoveToTrash(path string) (string, error) {
 		// A file on another volume can't be renamed into ~/.Trash; let Finder
 		// move it to that volume's own trash instead.
 		if errors.Is(err, syscall.EXDEV) {
-			abs, _ := filepath.Abs(path)
-			script := fmt.Sprintf(`tell application "Finder" to delete (POSIX file %q as alias)`, abs)
-			if out, ferr := exec.Command("osascript", "-e", script).CombinedOutput(); ferr != nil {
-				return "", fmt.Errorf("移到废纸篓失败: %s", strings.TrimSpace(string(out)))
-			}
-			return "", nil
+			ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+			defer cancel()
+			return "", trashWithFinder(ctx, path)
 		}
 		return "", err
 	}
 	return dst, nil
+}
+
+func trashWithFinder(ctx context.Context, path string) error {
+	abs, err := filepath.Abs(path)
+	if err != nil {
+		return err
+	}
+	script := fmt.Sprintf("tell application \"Finder\" to delete (POSIX file %q as alias)", abs)
+	cmd := exec.CommandContext(ctx, "osascript", "-e", script)
+	cmd.WaitDelay = time.Second
+	out, err := cmd.CombinedOutput()
+	if ctx.Err() != nil {
+		return fmt.Errorf("移到废纸篓失败: %w", ctx.Err())
+	}
+	if err != nil {
+		return fmt.Errorf("移到废纸篓失败: %w %s", err, strings.TrimSpace(string(out)))
+	}
+	return nil
 }
 
 // Notify triggers a macOS notification banner via osascript. Best-effort:
@@ -132,7 +252,7 @@ func NotifyChecked(title, body string) error {
 
 // Beep plays the system alert sound.
 func Beep() {
-	_ = exec.Command("osascript", "-e", "beep").Start()
+	_ = startAsync(exec.Command("osascript", "-e", "beep"))
 }
 
 // Say speaks text with the macOS `say` command without blocking the caller.
@@ -145,7 +265,10 @@ func Say(text string) error {
 			return fmt.Errorf("macOS say command not found")
 		}
 	}
-	cmd := exec.Command(sayPath, text)
+	return startAsync(exec.Command(sayPath, text))
+}
+
+func startAsync(cmd *exec.Cmd) error {
 	if err := cmd.Start(); err != nil {
 		return err
 	}
@@ -177,25 +300,55 @@ func UtunInterfaces() (bool, []string) {
 	return len(interfaces) > 0, interfaces
 }
 
-// PIDAlive reports whether a decimal PID string names a running process.
-func PIDAlive(pidStr string) bool {
-	if pidStr == "" {
+// ProcessStartTime returns zero when the leader cannot be identified.
+func ProcessStartTime(pid int) int64 {
+	kp, err := unix.SysctlKinfoProc("kern.proc.pid", pid)
+	if err != nil || kp == nil || int(kp.Proc.P_pid) != pid {
+		return 0
+	}
+	return kp.Proc.P_starttime.Nano()
+}
+
+// ReadPIDFile bounds both legacy PID files and Hatch owner metadata.
+func ReadPIDFile(path string) ([]byte, error) {
+	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK|syscall.O_NOFOLLOW, 0)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	st, err := f.Stat()
+	if err != nil {
+		return nil, err
+	}
+	if !st.Mode().IsRegular() {
+		return nil, fmt.Errorf("not a regular PID file")
+	}
+	return fsutil.ReadLimited(f, 16384)
+}
+
+// ParsePID bounds the value before conversion to Darwin's signed pid_t.
+func ParsePID(raw string) (int, error) {
+	first, _, _ := strings.Cut(raw, "\n")
+	n, err := strconv.ParseUint(strings.TrimSpace(first), 10, 31)
+	if err != nil || n <= 1 {
+		return 0, fmt.Errorf("invalid or reserved PID")
+	}
+	return int(n), nil
+}
+
+func ProcessGroupAlive(pgid int) bool {
+	if pgid <= 1 || pgid > 1<<31-1 {
 		return false
 	}
-	pid := 0
-	for _, c := range pidStr {
-		if c < '0' || c > '9' {
-			return false
-		}
-		pid = pid*10 + int(c-'0')
-	}
-	if pid <= 0 {
-		return false
-	}
-	p, err := os.FindProcess(pid)
+	err := syscall.Kill(-pgid, 0)
+	return err == nil || err == syscall.EPERM
+}
+
+func PIDAlive(raw string) bool {
+	pid, err := ParsePID(raw)
 	if err != nil {
 		return false
 	}
-	// Sending signal 0 on darwin checks existence without delivering.
-	return p.Signal(syscall.Signal(0)) == nil
+	err = syscall.Kill(pid, 0)
+	return err == nil || err == syscall.EPERM
 }

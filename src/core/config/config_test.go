@@ -101,3 +101,22 @@ func TestExportVarInPath(t *testing.T) {
 		}
 	}
 }
+
+func TestCorruptConfigReadOnly(t *testing.T) {
+	for _, raw := range []string{"{", "null", "{\"ai\":42}"} {
+		path := writeConfigFile(t, raw)
+		cfg, err := Load()
+		if err == nil || cfg == nil || cfg.Save() == nil || Default().Save() == nil {
+			t.Fatal("missing read-only guard")
+		}
+		copies, _ := filepath.Glob(path + ".corrupt-*")
+		if len(copies) != 1 {
+			t.Fatal(copies)
+		}
+		for _, p := range []string{path, copies[0]} {
+			if b, err := os.ReadFile(p); err != nil || string(b) != raw {
+				t.Fatalf("corrupt bytes changed: %s", p)
+			}
+		}
+	}
+}

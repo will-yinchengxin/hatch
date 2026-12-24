@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"os"
 	"strings"
+	"sync"
 	"time"
 
 	"hatch/core/config"
@@ -44,8 +45,21 @@ func CheckScript(path string, meta config.ScriptMeta) HealthCheckResult {
 	r := HealthCheckResult{Script: path}
 	r.HasAnnotations = len(meta.Requires) > 0 || meta.HealthURL != ""
 
-	for _, dep := range meta.Requires {
-		if macos.FindCLI(dep) == "" {
+	missing := make([]bool, len(meta.Requires))
+	var wg sync.WaitGroup
+	workers := min(len(missing), 4)
+	for start := 0; start < workers; start++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for i := start; i < len(missing); i += workers {
+				missing[i] = macos.FindCLI(meta.Requires[i]) == ""
+			}
+		}()
+	}
+	wg.Wait()
+	for i, dep := range meta.Requires {
+		if missing[i] {
 			r.MissingDeps = append(r.MissingDeps, dep)
 		}
 	}

@@ -2,6 +2,8 @@ package app
 
 import (
 	"errors"
+	"maps"
+	"slices"
 	"strings"
 
 	"hatch/ai/prompts"
@@ -18,10 +20,10 @@ type AIProvidersResult struct {
 
 // SaveAIConfig persists OpenAI-compatible model settings.
 func (a *App) SaveAIConfig(ai config.AIConfig) error {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	a.cfg.AI = ai
-	return a.cfg.Save()
+	return a.updateConfig(func(cfg *config.Config) error {
+		cfg.AI = ai
+		return nil
+	})
 }
 
 func (a *App) GetAIProviders() AIProvidersResult {
@@ -35,19 +37,19 @@ func (a *App) GetAIProviders() AIProvidersResult {
 // SaveAIProviders replaces the provider list and mirrors the active provider
 // into the legacy cfg.AI fields.
 func (a *App) SaveAIProviders(providers []config.AIProvider, activeID string) error {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	a.cfg.AIProviders = providers
-	a.cfg.ActiveProviderID = activeID
-	for _, p := range providers {
-		if p.ID == activeID {
-			a.cfg.AI.BaseURL = p.BaseURL
-			a.cfg.AI.APIKey = p.APIKey
-			a.cfg.AI.Model = p.Model
-			break
+	return a.updateConfig(func(cfg *config.Config) error {
+		cfg.AIProviders = slices.Clone(providers)
+		cfg.ActiveProviderID = activeID
+		for _, p := range providers {
+			if p.ID == activeID {
+				cfg.AI.BaseURL = p.BaseURL
+				cfg.AI.APIKey = p.APIKey
+				cfg.AI.Model = p.Model
+				break
+			}
 		}
-	}
-	return a.cfg.Save()
+		return nil
+	})
 }
 
 // TestAIConfig sends a tiny request to the given OpenAI-compatible API.
@@ -96,8 +98,8 @@ func (a *App) GetDefaultPrompts() map[string]string {
 
 // SavePromptTemplates replaces the prompt overrides map.
 func (a *App) SavePromptTemplates(tpl map[string]string) error {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	a.cfg.PromptTemplates = tpl
-	return a.cfg.Save()
+	return a.updateConfig(func(cfg *config.Config) error {
+		cfg.PromptTemplates = maps.Clone(tpl)
+		return nil
+	})
 }

@@ -98,3 +98,148 @@ func TestAntigravitySkillLifecycle(t *testing.T) {
 		t.Fatalf("delete everywhere left skill behind: %v", err)
 	}
 }
+
+func TestSkillRootProtection(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	st := Store{Dir: t.TempDir()}
+	if err := st.Save("safe", "body"); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.SetSync("safe", TargetClaude, true); err != nil {
+		t.Fatal(err)
+	}
+	dir, _ := targetPath(TargetClaude)
+	for _, name := range []string{"", " ", ".", "..", "../x", "a/b", "a\\b", "a\x00b", "a\nb", "\u0085x"} {
+		if !InvalidName(name) || st.DeleteEverywhere(name) == nil || st.Delete(name) == nil || st.SetSync(name, TargetClaude, false) == nil || removeSkill(st.Dir, name) == nil {
+			t.Fatalf("accepted %q", name)
+		}
+	}
+	for _, root := range []string{dir, st.Dir} {
+		if _, err := os.Stat(filepath.Join(root, "safe", "SKILL.md")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := st.DeleteEverywhere("safe"); err != nil {
+		t.Fatal(err)
+	}
+	for _, root := range []string{dir, st.Dir} {
+		if _, err := os.Stat(filepath.Join(root, "safe")); !os.IsNotExist(err) {
+			t.Fatal("skill still present")
+		}
+	}
+}
+
+func TestSkillsPreflightAndWriteLinks(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	st := Store{Dir: t.TempDir()}
+	if err := st.Save("demo", "original"); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.SetSync("demo", TargetClaude, true); err != nil {
+		t.Fatal(err)
+	}
+	client, _ := targetPath(TargetClaude)
+	other, _ := targetPath(TargetCodex)
+	if err := os.MkdirAll(filepath.Join(other, "demo"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if st.DeleteEverywhere("demo") == nil {
+		t.Fatal("deleted unmanaged directory")
+	}
+	if _, err := os.Stat(filepath.Join(client, "demo", "SKILL.md")); err != nil {
+		t.Fatal("partial deletion", err)
+	}
+	for _, name := range []string{".system", ".trash", "synced"} {
+		if st.DeleteEverywhere(name) == nil {
+			t.Fatal(name)
+		}
+	}
+	alias := filepath.Join(home, "alias")
+	if err := os.Symlink(st.Dir, alias); err != nil {
+		t.Fatal(err)
+	}
+	linked := Store{Dir: alias}
+	if linked.Delete("demo") == nil || linked.Save("demo", "bad") == nil {
+		t.Fatal("followed root")
+	}
+	if err := os.Symlink(filepath.Join(st.Dir, "demo"), filepath.Join(st.Dir, "linked")); err != nil {
+		t.Fatal(err)
+	}
+	if st.Save("linked", "bad") == nil {
+		t.Fatal("followed directory")
+	}
+	if err := os.Mkdir(filepath.Join(st.Dir, "bad"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(st.Dir, "demo", "SKILL.md"), filepath.Join(st.Dir, "bad", "SKILL.md")); err != nil {
+		t.Fatal(err)
+	}
+	if st.Save("bad", "bad") == nil || st.Delete("bad") == nil {
+		t.Fatal("followed marker")
+	}
+	if got, err := st.Content("demo"); err != nil || got != "original" {
+		t.Fatal(got, err)
+	}
+}
+
+func TestContentAndSyncRefuseExternalLinks(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	st := Store{Dir: t.TempDir()}
+	if err := st.Save("demo", "original"); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.SetSync("demo", TargetClaude, true); err != nil {
+		t.Fatal(err)
+	}
+	outside := filepath.Join(t.TempDir(), "private")
+	if err := os.WriteFile(outside, []byte("private data"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	alias := filepath.Join(t.TempDir(), "alias")
+	if err := os.Symlink(st.Dir, alias); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := (Store{Dir: alias}).Content("demo"); err == nil || got != "" {
+		t.Fatal("followed store link")
+	}
+	if err := os.Symlink(filepath.Join(st.Dir, "demo"), filepath.Join(st.Dir, "alias")); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := st.Content("alias"); err == nil || got != "" {
+		t.Fatal("followed skill directory link")
+	}
+	if err := st.Save("demo", "updated"); err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(st.Dir, "demo")
+	if err := os.Mkdir(filepath.Join(dir, "refs"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, filepath.Join(dir, "refs", "file")); err != nil {
+		t.Fatal(err)
+	}
+	if st.SetSync("demo", TargetClaude, true) == nil {
+		t.Fatal("copied linked file")
+	}
+	client, err := targetPath(TargetClaude)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := (Store{Dir: client}).Content("demo"); err != nil || got != "original" {
+		t.Fatal("previous copy lost", err)
+	}
+	if _, err := os.Lstat(filepath.Join(client, "demo", "refs", "file")); !os.IsNotExist(err) {
+		t.Fatal("external file leaked", err)
+	}
+	marker := filepath.Join(dir, "SKILL.md")
+	if err := os.Remove(marker); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, marker); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := st.Content("demo"); err == nil || got != "" {
+		t.Fatal("read external marker")
+	}
+}

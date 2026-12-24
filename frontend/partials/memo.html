@@ -129,7 +129,7 @@
           </section>
 
           <!-- detail -->
-          <template x-if="memoDraft">
+          <template x-if="tab === 'memo' && ['today', 'upcoming', 'done'].includes(memoSubTab) && memoDraft">
             <aside class="memo-detail memo-todo-detail">
               <div class="memo-detail-head">
                 <button class="memo-check memo-check-lg" :class="{ checked: memoDraft.status === 'done' }" @click="toggleMemoDone(memoDraft)"><span x-show="memoDraft.status === 'done'">✓</span></button>
@@ -168,9 +168,9 @@
               <div class="memo-attachments">
                 <div class="memo-sub-head"><span>附件</span><span class="muted text-xs">本地文件会复制到托管目录</span></div>
                 <template x-for="att in memoDraft.attachments" :key="att.id">
-                  <div class="memo-att-row">
-                    <template x-if="att.kind === 'image' && memoPreviewCache[att.id]"><img class="memo-att-thumb" :src="memoPreviewCache[att.id]" :alt="att.label" /></template>
-                    <span x-show="!(att.kind === 'image' && memoPreviewCache[att.id])" x-text="attachmentIcon(att)"></span>
+                  <div class="memo-att-row" x-init="loadMemoThumbnail(att)">
+                    <template x-if="memoThumbnail(att)"><img class="memo-att-thumb" :src="memoThumbnail(att)" :alt="att.label" loading="lazy" /></template>
+                    <span x-show="!memoThumbnail(att)" x-text="attachmentIcon(att)"></span>
                     <button class="memo-att-label" @click="openMemoAttachment(att)" x-text="att.label || att.url || baseName(att.managedPath || att.sourcePath || '')"></button>
                     <button class="icon-btn danger" @click="removeMemoAttachment(att)" title="移除" aria-label="移除">✕</button>
                   </div>
@@ -275,7 +275,7 @@
 
         <!-- ══ 复习（闪卡）══════════════════════════════════════════════ -->
         <div x-show="memoSubTab==='review'">
-          <section class="settings-section review-stage" @keydown.window="reviewKey($event)">
+          <section class="settings-section review-stage">
             <template x-if="!review.queue.length">
               <div class="memo-empty review-start">
                 <p x-show="reviewDueEntries.length"><strong x-text="reviewDueEntries.length + ' 个单词等待复习'"></strong></p>

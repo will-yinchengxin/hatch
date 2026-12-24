@@ -2,8 +2,10 @@ package memo
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"sync"
 
 	"hatch/core/fsutil"
@@ -67,15 +69,17 @@ type Data struct {
 }
 
 type Store struct {
-	mu   sync.RWMutex
-	path string
-	data Data
+	mu       sync.RWMutex
+	path     string
+	data     Data
+	readOnly error
 }
 
 func New(path string) (*Store, error) {
 	s := &Store{path: path}
 	if err := s.load(); err != nil {
-		return nil, err
+		s.readOnly = err
+		return s, err
 	}
 	return s, nil
 }
@@ -88,8 +92,27 @@ func (s *Store) load() error {
 	if err != nil {
 		return err
 	}
-	if err := json.Unmarshal(data, &s.data); err != nil {
-		s.data = Data{}
+	var decoded *Data
+	if err := json.Unmarshal(data, &decoded); err != nil {
+		return fsutil.CorruptCopy(s.path, data, err)
+	}
+	if decoded == nil {
+		return fsutil.CorruptCopy(s.path, data, fmt.Errorf("expected memo object"))
+	}
+	s.data = *decoded
+	return nil
+}
+
+// commitLocked publishes the new snapshot only after a successful write.
+func (s *Store) commitLocked(next Data) error {
+	if s.readOnly != nil {
+		return s.readOnly
+	}
+	prev := s.data
+	s.data = next
+	if err := s.saveLocked(); err != nil {
+		s.data = prev
+		return err
 	}
 	return nil
 }
@@ -105,34 +128,82 @@ func (s *Store) saveLocked() error {
 	return fsutil.AtomicWriteFile(s.path, data, 0o600)
 }
 
+func cloneItem(v Item) Item {
+	v.Tags = slices.Clone(v.Tags)
+	v.Attachments = slices.Clone(v.Attachments)
+	return v
+}
+
+func cloneVocab(v VocabEntry) VocabEntry {
+	v.Tags = slices.Clone(v.Tags)
+	v.Collocations = slices.Clone(v.Collocations)
+	return v
+}
+
 func (s *Store) AllMemos() []Item {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	out := make([]Item, len(s.data.Memos))
-	copy(out, s.data.Memos)
+	for i, v := range s.data.Memos {
+		out[i] = cloneItem(v)
+	}
 	return out
 }
 
 func (s *Store) SaveMemo(item Item) (Item, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	for i := range s.data.Memos {
-		if s.data.Memos[i].ID == item.ID {
-			s.data.Memos[i] = item
-			return item, s.saveLocked()
+	next := s.data
+	next.Memos = slices.Clone(next.Memos)
+	for i, v := range next.Memos {
+		if v.ID == item.ID {
+			next.Memos[i] = cloneItem(item)
+			return item, s.commitLocked(next)
 		}
 	}
-	s.data.Memos = append(s.data.Memos, item)
-	return item, s.saveLocked()
+	next.Memos = append(next.Memos, cloneItem(item))
+	return item, s.commitLocked(next)
+}
+
+// UpdateMemo applies a conditional edit to the latest value without upserting.
+func (s *Store) UpdateMemo(id string, edit func(*Item) error) (Item, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.readOnly != nil {
+		return Item{}, s.readOnly
+	}
+	for i, v := range s.data.Memos {
+		if v.ID == id {
+			item := cloneItem(v)
+			if err := edit(&item); err != nil {
+				return Item{}, err
+			}
+			item.ID = id
+			next := s.data
+			next.Memos = slices.Clone(next.Memos)
+			next.Memos[i] = cloneItem(item)
+			return item, s.commitLocked(next)
+		}
+	}
+	return Item{}, fmt.Errorf("memo not found: %s", id)
 }
 
 func (s *Store) DeleteMemo(id string) (Item, bool, error) {
+	return s.DeleteMemoFiles(id, "")
+}
+
+func (s *Store) DeleteMemoFiles(id, root string) (Item, bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.readOnly != nil {
+		return Item{}, false, s.readOnly
+	}
 	for i, item := range s.data.Memos {
 		if item.ID == id {
-			s.data.Memos = append(s.data.Memos[:i], s.data.Memos[i+1:]...)
-			return item, true, s.saveLocked()
+			next := s.data
+			next.Memos = slices.Delete(slices.Clone(next.Memos), i, i+1)
+			_, err := s.commitFilesLocked(next, root, item.Attachments)
+			return cloneItem(item), true, err
 		}
 	}
 	return Item{}, false, nil
@@ -143,7 +214,7 @@ func (s *Store) Memo(id string) (Item, bool) {
 	defer s.mu.RUnlock()
 	for _, item := range s.data.Memos {
 		if item.ID == id {
-			return item, true
+			return cloneItem(item), true
 		}
 	}
 	return Item{}, false
@@ -153,30 +224,38 @@ func (s *Store) AllVocab() []VocabEntry {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	out := make([]VocabEntry, len(s.data.Vocab))
-	copy(out, s.data.Vocab)
+	for i, v := range s.data.Vocab {
+		out[i] = cloneVocab(v)
+	}
 	return out
 }
 
 func (s *Store) SaveVocab(entry VocabEntry) (VocabEntry, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	for i := range s.data.Vocab {
-		if s.data.Vocab[i].ID == entry.ID {
-			s.data.Vocab[i] = entry
-			return entry, s.saveLocked()
+	next := s.data
+	next.Vocab = slices.Clone(next.Vocab)
+	for i, v := range next.Vocab {
+		if v.ID == entry.ID {
+			next.Vocab[i] = cloneVocab(entry)
+			return entry, s.commitLocked(next)
 		}
 	}
-	s.data.Vocab = append(s.data.Vocab, entry)
-	return entry, s.saveLocked()
+	next.Vocab = append(next.Vocab, cloneVocab(entry))
+	return entry, s.commitLocked(next)
 }
 
 func (s *Store) DeleteVocab(id string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	for i := range s.data.Vocab {
-		if s.data.Vocab[i].ID == id {
-			s.data.Vocab = append(s.data.Vocab[:i], s.data.Vocab[i+1:]...)
-			return s.saveLocked()
+	if s.readOnly != nil {
+		return s.readOnly
+	}
+	for i, v := range s.data.Vocab {
+		if v.ID == id {
+			next := s.data
+			next.Vocab = slices.Delete(slices.Clone(next.Vocab), i, i+1)
+			return s.commitLocked(next)
 		}
 	}
 	return nil

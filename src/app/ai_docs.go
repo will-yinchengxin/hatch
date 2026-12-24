@@ -1,6 +1,10 @@
 package app
 
-import "hatch/core/config"
+import (
+	"slices"
+
+	"hatch/core/config"
+)
 
 // ─── AI · 文档链接 ───────────────────────────────────────────────────────────
 
@@ -15,8 +19,8 @@ func (a *App) GetDocLinks() []config.DocLink {
 
 // SaveDocLinks persists the doc links list.
 func (a *App) SaveDocLinks(links []config.DocLink) error {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	a.cfg.DocLinks = links
-	return a.cfg.Save()
+	return a.updateConfig(func(cfg *config.Config) error {
+		cfg.DocLinks = slices.Clone(links)
+		return nil
+	})
 }

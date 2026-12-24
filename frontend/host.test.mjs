@@ -84,15 +84,18 @@ test('ending a process gives SIGTERM time before refreshing inventory', async t 
   const ports = t.mock.method(host, 'hostLoadPorts', async () => {});
   const processes = t.mock.method(host, 'hostLoadProcesses', async () => {});
   for (const fromPort of [false, true]) {
-    const refresh = fromPort ? ports : processes;
+    processes.mock.resetCalls();
     const task = host.hostTerminate({ pid: 42, startToken: 'start', name: 'fixture', address: '127.0.0.1:1234' }, fromPort);
     await new Promise(resolve => setImmediate(resolve));
-    assert.equal(refresh.mock.callCount(), 0);
+    assert.equal(processes.mock.callCount(), 0);
+    assert.equal(ports.mock.callCount(), 0);
     t.mock.timers.tick(499);
-    assert.equal(refresh.mock.callCount(), 0);
+    assert.equal(processes.mock.callCount(), 0);
+    assert.equal(ports.mock.callCount(), 0);
     t.mock.timers.tick(1);
     await task;
-    assert.equal(refresh.mock.callCount(), 1);
+    assert.deepEqual(processes.mock.calls.map(call => call.arguments[0].full), [false, true]);
+    assert.equal(ports.mock.callCount(), Number(fromPort));
   }
 });
 
@@ -773,13 +776,13 @@ test('automatic samples probe external changes every 60 seconds while visible an
 
 test('setupEvents removes the previous listener and registers only the unified wake event', () => {
   const source = readFileSync(new URL('./src/main.js', import.meta.url), 'utf8');
-  const setup = source.slice(source.indexOf('    setupEvents() {'));
+  const setup = source.slice(source.indexOf('    setupEvents(enable = true) {'));
   const calls = [];
   const EventsOff = (...events) => calls.push(['off', ...events]);
   const EventsOn = (event, listener) => calls.push(['on', event, listener]);
-  const handler = Function('EventsOff', 'EventsOn', setup.slice(setup.indexOf('{') + 1, setup.indexOf('\n    },')));
+  const handler = Function('EventsOff', 'EventsOn', 'enable', setup.slice(setup.indexOf('{') + 1, setup.indexOf('\n    },')));
   const host = hostState();
-  handler.call(host, EventsOff, EventsOn);
+  handler.call(host, EventsOff, EventsOn, true);
   const registrations = calls.filter(([, event]) => event?.startsWith('host:') && event.endsWith(':changed'));
   assert.deepEqual(registrations.map(([action, event]) => [action, event]), [['on', 'host:caffeinate:changed']]);
   assert.equal(calls[0][0], 'off');
@@ -788,6 +791,10 @@ test('setupEvents removes the previous listener and registers only the unified w
   registrations[0][2]({ ...activeWake, checkedAt: 10 });
   registrations[0][2]({ ...idleWake, checkedAt: 9 });
   assert.equal(host.hostCaffeinate.active, true);
+  const originalOff = calls[0];
+  calls.length = 0;
+  handler.call(host, EventsOff, EventsOn, false);
+  assert.deepEqual(calls, [originalOff]);
 });
 
 test('header and overview control buttons bind click counts and render the diagnostic report', () => {

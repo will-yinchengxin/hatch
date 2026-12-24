@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -11,40 +12,189 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"sync"
+	"syscall"
 	"time"
 
+	"hatch/core/fsutil"
+
+	"golang.org/x/sys/unix"
 	"gopkg.in/yaml.v3"
 )
 
-// unixSocketPath returns the first reachable core socket. In service mode
-// Clash Verge Rev runs the core as root with its socket under
-// /var/run/clash-verge-service/users/<uid>/, and the external-controller-unix
-// in clash-verge.yaml is then stale, so every candidate is probed.
-func (m Manager) unixSocketPath() string {
+type coreKey struct{ socket, secret string }
+
+var errUntrustedSocket = errors.New("no trusted Mihomo Unix socket")
+
+type coreEndpoint struct {
+	key            coreKey
+	config, socket os.FileInfo
+	client         *http.Client
+}
+
+var corePool = struct {
+	sync.Mutex
+	entries map[string]*coreEndpoint
+}{entries: map[string]*coreEndpoint{}}
+
+func sameConfig(a, b os.FileInfo) bool {
+	if a == nil || b == nil {
+		return a == nil && b == nil
+	}
+	return os.SameFile(a, b) && a.Size() == b.Size() && a.ModTime().Equal(b.ModTime()) && a.Sys().(*syscall.Stat_t).Ctimespec == b.Sys().(*syscall.Stat_t).Ctimespec
+}
+
+func trustedUID(uid uint32) bool { return uid == 0 || int(uid) == os.Geteuid() }
+
+func trustedSocket(path string) os.FileInfo {
+	parent := filepath.Dir(path)
+	if filepath.Clean(path) != path || fsutil.CheckDirPath(parent) != nil {
+		return nil
+	}
+	for dir := parent; dir != "/"; dir = filepath.Dir(dir) {
+		fi, err := os.Stat(dir)
+		if err != nil || !trustedUID(fi.Sys().(*syscall.Stat_t).Uid) || (fi.Mode().Perm()&0022 != 0 && (dir == parent || fi.Mode()&os.ModeSticky == 0)) {
+			return nil
+		}
+	}
+	fi, err := os.Lstat(path)
+	if err != nil || fi.Mode()&os.ModeSocket == 0 || !trustedUID(fi.Sys().(*syscall.Stat_t).Uid) {
+		return nil
+	}
+	return fi
+}
+
+// Check the connected peer too, before net/http can write any headers.
+func dialCore(ctx context.Context, path string, expected os.FileInfo) (net.Conn, error) {
+	if expected == nil {
+		return nil, fmt.Errorf("untrusted Mihomo socket: %s", path)
+	}
+	conn, err := (&net.Dialer{Timeout: 300 * time.Millisecond}).DialContext(ctx, "unix", path)
+	if err != nil {
+		return nil, err
+	}
+	raw, err := conn.(*net.UnixConn).SyscallConn()
+	trusted := false
+	if err == nil {
+		err = raw.Control(func(fd uintptr) {
+			cred, e := unix.GetsockoptXucred(int(fd), unix.SOL_LOCAL, unix.LOCAL_PEERCRED)
+			trusted = e == nil && trustedUID(cred.Uid)
+		})
+	}
+	current := trustedSocket(path)
+	if err != nil || !trusted || current == nil || !os.SameFile(expected, current) {
+		conn.Close()
+		return nil, fmt.Errorf("Mihomo socket identity changed")
+	}
+	return conn, nil
+}
+
+// Each configuration owns one active (socket, secret) pair. Keep discovery
+// single-flight so concurrent status requests don't each dial a probe socket.
+func (m Manager) coreEndpoint(ctx context.Context, failed *coreEndpoint) (*coreEndpoint, error) {
+	var configPath, slot string
+	var fi os.FileInfo
 	if len(m.sockets) > 0 {
-		return m.sockets[0]
+		slot = "test:" + m.sockets[0]
+		if m.AppDir != "" {
+			configPath = filepath.Join(m.AppDir, "clash-verge.yaml")
+		}
+	} else {
+		if dir, _ := m.DataDir(); dir != "" {
+			configPath = filepath.Join(dir, "clash-verge.yaml")
+		}
+		slot = configPath
 	}
-	var candidates []string
-	if dir, _ := m.DataDir(); dir != "" {
-		if data, err := os.ReadFile(filepath.Join(dir, "clash-verge.yaml")); err == nil {
-			var cfg struct {
-				ExternalControllerUnix string `yaml:"external-controller-unix"`
-			}
-			if yaml.Unmarshal(data, &cfg) == nil && cfg.ExternalControllerUnix != "" {
-				candidates = append(candidates, cfg.ExternalControllerUnix)
+	if configPath != "" {
+		fi, _ = os.Stat(configPath)
+	}
+	corePool.Lock()
+	defer corePool.Unlock()
+	if old := corePool.entries[slot]; old != nil {
+		current := trustedSocket(old.key.socket)
+		if old != failed && sameConfig(old.config, fi) && old.socket != nil && current != nil && os.SameFile(old.socket, current) {
+			return old, nil
+		}
+		old.client.CloseIdleConnections()
+		delete(corePool.entries, slot)
+	}
+	var cfg struct {
+		Socket string `yaml:"external-controller-unix"`
+		Secret string `yaml:"secret"`
+	}
+	if fi != nil {
+		if data, err := os.ReadFile(configPath); err == nil {
+			if yaml.Unmarshal(data, &cfg) != nil {
+				cfg.Socket = ""
+				cfg.Secret = ""
 			}
 		}
 	}
-	candidates = append(candidates,
-		fmt.Sprintf("/var/run/clash-verge-service/users/%d/verge-mihomo.sock", os.Getuid()),
-		"/tmp/verge/verge-mihomo.sock")
-	for _, p := range candidates {
-		if conn, err := net.DialTimeout("unix", p, 300*time.Millisecond); err == nil {
-			conn.Close()
-			return p
+	candidates := m.sockets
+	if len(candidates) == 0 {
+		if cfg.Socket != "" {
+			candidates = append(candidates, cfg.Socket)
+		}
+		candidates = append(candidates, fmt.Sprintf("/var/run/clash-verge-service/users/%d/verge-mihomo.sock", os.Getuid()), "/tmp/verge/verge-mihomo.sock")
+	}
+	var path string
+	var socket os.FileInfo
+	discoveryErr := errCoreUnreachable
+	for _, candidate := range candidates {
+		checked := trustedSocket(candidate)
+		if checked == nil {
+			// A missing socket allows offline validation. An existing but
+			// untrusted endpoint must never be treated as an offline core.
+			if _, err := os.Lstat(candidate); !os.IsNotExist(err) {
+				discoveryErr = errUntrustedSocket
+			}
+			continue
+		}
+		if len(candidates) > 1 {
+			c, err := dialCore(ctx, candidate, checked)
+			if err != nil {
+				var op *net.OpError
+				if !errors.As(err, &op) || op.Op != "dial" {
+					discoveryErr = errUntrustedSocket
+				}
+				continue
+			}
+			c.Close()
+		}
+		path, socket = candidate, checked
+		break
+	}
+	if socket == nil {
+		return nil, discoveryErr
+	}
+	tr := &http.Transport{MaxIdleConns: 8, MaxIdleConnsPerHost: 8, IdleConnTimeout: 45 * time.Second,
+		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+			return dialCore(ctx, path, socket)
+		}}
+	client := &http.Client{Transport: tr, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+
+	endpoint := &coreEndpoint{coreKey{path, cfg.Secret}, fi, socket, client}
+	if len(corePool.entries) >= 16 {
+		for k, v := range corePool.entries {
+			v.client.CloseIdleConnections()
+			delete(corePool.entries, k)
+			break
 		}
 	}
-	return candidates[0]
+	corePool.entries[slot] = endpoint
+	return endpoint, nil
+}
+
+func (ep *coreEndpoint) invalidate() {
+	corePool.Lock()
+	defer corePool.Unlock()
+	for k, v := range corePool.entries {
+		if v == ep {
+			delete(corePool.entries, k)
+			break
+		}
+	}
+	ep.client.CloseIdleConnections()
 }
 
 // queryClashUnixAPI makes a GET request to the Clash core API via Unix socket.
@@ -53,34 +203,49 @@ func (m Manager) queryAPI(path string) ([]byte, error) {
 }
 
 func (m Manager) requestAPI(method, path string, payload map[string]string, timeout time.Duration) ([]byte, error) {
-	socketPath := m.unixSocketPath()
-	transport := &http.Transport{
-		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
-			return (&net.Dialer{}).DialContext(ctx, "unix", socketPath)
-		},
-	}
-	defer transport.CloseIdleConnections()
-	client := &http.Client{Timeout: timeout, Transport: transport, CheckRedirect: func(*http.Request, []*http.Request) error {
-		return http.ErrUseLastResponse
-	}}
-	var body io.Reader
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	return m.requestContext(ctx, method, path, payload)
+}
+
+func (m Manager) requestContext(ctx context.Context, method, path string, payload map[string]string) ([]byte, error) {
+	var data []byte
 	if payload != nil {
-		data, err := json.Marshal(payload)
+		var err error
+		data, err = json.Marshal(payload)
 		if err != nil {
 			return nil, err
 		}
-		body = bytes.NewReader(data)
 	}
-	req, err := http.NewRequest(method, "http://localhost"+path, body)
-	if err != nil {
-		return nil, err
-	}
-	if body != nil {
-		req.Header.Set("Content-Type", "application/json")
-	}
-	resp, err := client.Do(req)
-	if err != nil {
-		return nil, err
+	var endpoint *coreEndpoint
+	var resp *http.Response
+	for attempt := 0; ; attempt++ {
+		var err error
+		endpoint, err = m.coreEndpoint(ctx, endpoint)
+		if err != nil {
+			return nil, err
+		}
+		req, err := http.NewRequestWithContext(ctx, method, "http://localhost"+path, bytes.NewReader(data))
+		if err != nil {
+			return nil, err
+		}
+		if payload != nil {
+			req.Header.Set("Content-Type", "application/json")
+		}
+		if endpoint.key.secret != "" {
+			req.Header.Set("Authorization", "Bearer "+endpoint.key.secret)
+		}
+		resp, err = endpoint.client.Do(req)
+		if err == nil {
+			break
+		}
+		var op *net.OpError
+		// Never replay a mutation whose delivery is ambiguous.
+		retry := method == http.MethodGet || errors.As(err, &op) && op.Op == "dial"
+		if attempt > 0 || ctx.Err() != nil || !retry {
+			endpoint.invalidate()
+			return nil, err
+		}
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
@@ -90,7 +255,11 @@ func (m Manager) requestAPI(method, path string, payload map[string]string, time
 		_ = json.NewDecoder(io.LimitReader(resp.Body, 4096)).Decode(&result)
 		return nil, coreAPIError{status: resp.StatusCode, message: result.Message}
 	}
-	return io.ReadAll(resp.Body)
+	result, err := fsutil.ReadLimited(resp.Body, 32<<20)
+	if err != nil {
+		endpoint.invalidate()
+	}
+	return result, err
 }
 
 type coreAPIError struct {

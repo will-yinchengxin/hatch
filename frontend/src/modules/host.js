@@ -10,6 +10,7 @@ import {
   GetHostHardware,
   GetHostPortsByProtocol,
   GetHostProcesses,
+  GetHostProcessesTop,
   GetHostSnapshot,
   InstallHostLidSleepHelper,
   KillHostProcess,
@@ -27,6 +28,7 @@ import {
   TestHostAlertNotification,
   UninstallHostLidSleepHelper,
 } from '../api.js';
+import { createKeyedLoader } from '../lib/ipc-guard.js';
 
 function systemSleepConfirmed(status) {
   return status?.systemSleepDisabled === false && !status.residualSleepDisabled;
@@ -40,6 +42,9 @@ const hostAlertRanges = [
 ];
 
 export function hostState() {
+  const processReads = createKeyedLoader();
+  let processLoads = 0;
+  let processesSettling = false;
   return {
     hostSubTab: 'overview',
     hostTabs: [
@@ -79,6 +84,7 @@ export function hostState() {
     hostIncludeUDP: false,
     hostPortSearch: '',
     hostProcesses: null,
+    hostAllProcesses: null,
     hostProcessSort: 'cpu',
     hostProcessSearch: '',
     hostProcessBusy: false,
@@ -170,7 +176,7 @@ export function hostState() {
     },
 
     hostCanSample() {
-      return this.tab === 'host' && !this.hostPaused && !globalThis.document?.hidden;
+      return !this.rootDestroyed && this.tab === 'host' && !this.hostPaused && !globalThis.document?.hidden;
     },
 
     get hostSamplingStatus() {
@@ -542,7 +548,7 @@ export function hostState() {
     },
 
     async refreshHost(force = false) {
-      if (this.hostLoading || (!force && !this.hostCanSample())) return;
+      if (this.rootDestroyed || this.hostLoading || (!force && !this.hostCanSample())) return;
       clearTimeout(this.hostTimer);
       this.hostTimer = null;
       if (this.hostCanSample() && !this.hostCaffeinateBusy && !this.hostCaffeinateLoading &&
@@ -755,24 +761,39 @@ export function hostState() {
       if (port.localUrl) BrowserOpenURL(port.localUrl);
     },
 
-    async hostLoadProcesses() {
-      if (this.hostProcessBusy) return;
-      this.hostProcessBusy = true;
+    get hostUsesFullProcesses() {
+      return !!this.hostProcessSearch.trim() || this.hostProcessSort !== 'cpu';
+    },
+
+    clearHostProcessReads() { processReads.clear(); },
+
+    async hostLoadProcesses({ full = this.hostUsesFullProcesses } = {}) {
+      if (this.rootDestroyed || processesSettling) return;
+      const key = full ? 'full' : 'top';
+      this.hostProcessBusy = ++processLoads > 0;
       this.hostProcessAt = Date.now();
       try {
-        this.hostProcesses = (await GetHostProcesses()) || [];
+        const rows = await processReads.load(key, () => full ? GetHostProcesses() : GetHostProcessesTop(30));
+        if (rows === undefined) return;
+        if (full) this.hostAllProcesses = rows || [];
+        else this.hostProcesses = rows || [];
         this.hostProcessError = '';
       } catch (error) {
         this.hostProcessError = '读取进程失败：' + error;
       } finally {
-        this.hostProcessBusy = false;
+        this.hostProcessBusy = --processLoads > 0;
       }
+    },
+
+    hostProcessFiltersChanged() {
+      if (this.hostUsesFullProcesses && !this.hostAllProcesses) return this.hostLoadProcesses({ full: true });
     },
 
     get hostFilteredProcesses() {
       const query = this.hostProcessSearch.toLowerCase().trim();
       const key = this.hostProcessSort;
-      return (this.hostProcesses || []).filter(row =>
+      const rows = this.hostUsesFullProcesses ? this.hostAllProcesses : this.hostProcesses;
+      return (rows || []).filter(row =>
         [row.name, row.command, row.pid].some(value => String(value || '').toLowerCase().includes(query)))
         .sort((a, b) => b[key] - a[key] || a.pid - b.pid).slice(0, 30);
     },
@@ -788,13 +809,23 @@ export function hostState() {
           : '向 ' + description + ' 发送结束请求？进程内未保存的更改可能丢失。';
         if (!(await this.askConfirm(message, { title: '结束进程', confirmText: '发送结束请求' }))) return;
         await KillHostProcess(pid, token);
+        processesSettling = true;
+        this.clearHostProcessReads();
+        if (this.hostProcesses) this.hostProcesses = this.hostProcesses.filter(process => process.pid !== pid);
+        if (this.hostAllProcesses) this.hostAllProcesses = this.hostAllProcesses.filter(process => process.pid !== pid);
         this.showSuccess('已向 ' + description + ' 发送结束请求');
         await new Promise(resolve => setTimeout(resolve, 500));
-        if (port) await this.hostLoadPorts();
-        else await this.hostLoadProcesses();
+        processesSettling = false;
+        if (this.rootDestroyed) return;
+        await Promise.all([
+          this.hostLoadProcesses({ full: false }),
+          this.hostLoadProcesses({ full: true }),
+          port && this.hostLoadPorts(),
+        ]);
       } catch (error) {
         this.showError('结束进程失败：' + error);
       } finally {
+        processesSettling = false;
         this.hostEndingProcess = false;
       }
     },

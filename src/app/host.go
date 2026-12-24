@@ -5,12 +5,12 @@ import (
 	"fmt"
 	"path/filepath"
 
-	"golang.org/x/sys/unix"
 	"hatch/core/config"
 	"hatch/core/macos"
+	"hatch/hostmonitor"
 	"hatch/workbench/executor"
 
-	"hatch/hostmonitor"
+	"golang.org/x/sys/unix"
 )
 
 func (a *App) GetHostSnapshot() hostmonitor.Snapshot {
@@ -160,20 +160,25 @@ func (a *App) GetHostAlertSettings() config.HostAlertSettings {
 }
 
 func (a *App) SaveHostAlertSettings(settings config.HostAlertSettings) (config.HostAlertSettings, error) {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	if a.shuttingDown {
-		return a.cfg.Host.Alerts.Normalized(), fmt.Errorf("Hatch 正在退出")
+	a.configMu.Lock()
+	defer a.configMu.Unlock()
+	a.mu.RLock()
+	shuttingDown := a.shuttingDown
+	next := a.cfg.Clone()
+	a.mu.RUnlock()
+	previous := next.Host.Alerts.Normalized()
+	if shuttingDown {
+		return previous, fmt.Errorf("Hatch 正在退出")
 	}
-	previous := a.cfg.Host.Alerts
 	settings = settings.Normalized()
-	a.cfg.Host.Alerts = settings
-	if err := a.cfg.Save(); err != nil {
-		a.cfg.Host.Alerts = previous
-		return previous.Normalized(), err
+	next.Host.Alerts = settings
+	if err := a.commitConfig(next); err != nil {
+		return previous, err
 	}
-	if previous.Normalized() != settings {
+	if previous != settings {
+		a.mu.Lock()
 		a.syncHostAlertsLocked()
+		a.mu.Unlock()
 	}
 	return settings, nil
 }
@@ -202,4 +207,16 @@ func (a *App) syncHostAlertsLocked() {
 			a.emit("host:alert", alert)
 		}
 	})
+}
+
+func (a *App) GetHostProcessesTop(limit int) ([]hostmonitor.ProcessInfo, error) {
+	read := a.processReader
+	if read == nil {
+		read = hostmonitor.ReadProcesses
+	}
+	rows, err := read()
+	if err != nil {
+		return nil, err
+	}
+	return hostmonitor.TopProcesses(rows, limit), nil
 }

@@ -219,11 +219,11 @@ type subscriptionInfo struct {
 	hasFakeIP bool
 }
 
-func readSubscription(path string) subscriptionInfo {
+func readSubscription(path string) (subscriptionInfo, error) {
 	var info subscriptionInfo
 	data, err := os.ReadFile(path)
 	if err != nil {
-		return info
+		return info, fmt.Errorf("读取订阅: %w", err)
 	}
 	var raw struct {
 		Rules       []string `yaml:"rules"`
@@ -234,13 +234,15 @@ func readSubscription(path string) subscriptionInfo {
 			FakeIPFilter []string `yaml:"fake-ip-filter"`
 		} `yaml:"dns"`
 	}
-	if yaml.Unmarshal(data, &raw) != nil {
-		return info
+	if err := yaml.Unmarshal(data, &raw); err != nil {
+		return info, fmt.Errorf("解析订阅: %w", err)
 	}
 	var probe struct {
 		DNS map[string]interface{} `yaml:"dns"`
 	}
-	_ = yaml.Unmarshal(data, &probe)
+	if err := yaml.Unmarshal(data, &probe); err != nil {
+		return info, err
+	}
 	_, info.hasFakeIP = probe.DNS["fake-ip-filter"]
 	info.rules = raw.Rules
 	info.fakeIP = raw.DNS.FakeIPFilter
@@ -249,14 +251,14 @@ func readSubscription(path string) subscriptionInfo {
 			info.groups = append(info.groups, g.Name)
 		}
 	}
-	return info
+	return info, nil
 }
 
 // runtimeRules returns the rules list of the generated clash-verge.yaml.
-func readRuntime(path string) (*yaml.Node, []string, []string) {
+func readRuntime(path string) (*yaml.Node, []string, []string, error) {
 	doc, err := loadYAMLDoc(path)
 	if err != nil {
-		return nil, nil, nil
+		return nil, nil, nil, err
 	}
 	root := doc.Content[0]
 	rules := scalarList(mapGet(root, "rules"))
@@ -268,7 +270,7 @@ func readRuntime(path string) (*yaml.Node, []string, []string) {
 			}
 		}
 	}
-	return doc, rules, groups
+	return doc, rules, groups, nil
 }
 
 // stripCustom removes the old prepend prefix / append suffix from the runtime
@@ -324,18 +326,23 @@ func sameStrings(a, b []string) bool {
 	return true
 }
 
-func (m Manager) vergeDNSOverride() bool {
+func (m Manager) vergeDNSOverride() (bool, error) {
 	dir, err := m.DataDir()
 	if err != nil {
-		return false
+		return false, err
 	}
 	data, err := os.ReadFile(filepath.Join(dir, "verge.yaml"))
+	if os.IsNotExist(err) {
+		return false, nil
+	}
 	if err != nil {
-		return false
+		return false, err
 	}
 	var v struct {
 		EnableDNSSettings bool `yaml:"enable_dns_settings"`
 	}
-	_ = yaml.Unmarshal(data, &v)
-	return v.EnableDNSSettings
+	if err := yaml.Unmarshal(data, &v); err != nil {
+		return false, fmt.Errorf("verge.yaml: %w", err)
+	}
+	return v.EnableDNSSettings, nil
 }

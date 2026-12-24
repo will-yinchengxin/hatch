@@ -18,11 +18,11 @@ import (
 
 const (
 	cacheVersion = 2
-	keepEntries  = 50                 // rows kept per board; the UI shows 20 by default
-	freshFor     = 12 * time.Hour     // Arena publishes roughly weekly, Epoch daily
-	retryAfter   = time.Minute        // failed feeds are not retried sooner than this
-	maxBody      = 16 << 20           // Epoch's archive is ~2.4 MiB and grows over time
-	fetchTimeout = 90 * time.Second   // whole refresh, all feeds in parallel
+	keepEntries  = 50               // rows kept per board; the UI shows 20 by default
+	freshFor     = 12 * time.Hour   // Arena publishes roughly weekly, Epoch daily
+	retryAfter   = time.Minute      // failed feeds are not retried sooner than this
+	maxBody      = 16 << 20         // Epoch's archive is ~2.4 MiB and grows over time
+	fetchTimeout = 90 * time.Second // whole refresh, all feeds in parallel
 )
 
 type Entry struct {
@@ -194,6 +194,11 @@ func (s *Service) Refresh(ctx context.Context, force bool) Snapshot {
 		} else {
 			st.Error, st.SyncedAt = "", s.now().Unix()
 			for id, data := range results[i].boards {
+				// A valid feed can still contain a broken individual category.
+				if old := s.cache.Boards[id]; data.Error != "" && len(old.Entries) > 0 {
+					old.Error = data.Error
+					data = old
+				}
 				s.cache.Boards[id] = data
 			}
 		}
@@ -213,11 +218,19 @@ func (s *Service) Refresh(ctx context.Context, force bool) Snapshot {
 	return s.snapshot()
 }
 
+var parseSlots = make(chan struct{}, 2)
+
 // load downloads one feed and parses every board defined on it.
 func (s *Service) load(ctx context.Context, feedID string) (map[string]boardData, error) {
 	body, err := s.get(ctx, s.urls[feedID])
 	if err != nil {
 		return nil, err
+	}
+	select {
+	case parseSlots <- struct{}{}:
+		defer func() { <-parseSlots }()
+	case <-ctx.Done():
+		return nil, ctx.Err()
 	}
 	picks := map[string]string{} // board id → category / csv
 	for _, d := range definitions {

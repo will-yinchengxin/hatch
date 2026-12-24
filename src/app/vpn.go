@@ -1,10 +1,11 @@
 package app
 
 import (
-	"encoding/json"
+	"context"
 	"strings"
 
 	"hatch/ai/prompts"
+	"hatch/core/config"
 	"hatch/core/macos"
 	"hatch/vpn"
 
@@ -25,11 +26,11 @@ func (a *App) GetVPNSettings() vpn.Settings { return a.vpn().ResolvedSettings() 
 
 // SaveVPNSettings sets the Clash data dir and backup dir ("" = auto/default).
 func (a *App) SaveVPNSettings(appDir, backupDir string) error {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	a.cfg.VPNAppDir = strings.TrimSpace(appDir)
-	a.cfg.VPNBackupDir = strings.TrimSpace(backupDir)
-	return a.cfg.Save()
+	return a.updateConfig(func(cfg *config.Config) error {
+		cfg.VPNAppDir = strings.TrimSpace(appDir)
+		cfg.VPNBackupDir = strings.TrimSpace(backupDir)
+		return nil
+	})
 }
 
 func (a *App) ValidateVPNSettings(appDir, backupDir string) vpn.PathValidation {
@@ -92,9 +93,6 @@ func (a *App) TestVPNRule(input string, draft vpn.RulesDraft) (vpn.RuleMatch, er
 	return a.vpn().TestRule(input, draft)
 }
 
-// vpnAIAttempts bounds the generate → verify → feedback loop of VPN AI edits.
-const vpnAIAttempts = 3
-
 // SuggestVPNRuleChange turns a natural-language request into a verified change
 // set for the custom-rules draft. Only an effective, valid, tested change is
 // returned; failures are fed back to the model for another attempt.
@@ -103,31 +101,10 @@ func (a *App) SuggestVPNRuleChange(instruction string, draft vpn.RulesDraft) (vp
 	if err != nil {
 		return vpn.RuleAIPreview{}, err
 	}
-	st, err := a.vpn().ReadRules()
-	if err != nil {
-		return vpn.RuleAIPreview{}, err
-	}
-	feedback := ""
-	for i := 0; ; i++ {
-		input, _ := json.Marshal(map[string]any{
-			"instruction": instruction, "groups": st.Groups, "current": draft, "feedback": feedback,
+	return a.vpn().SuggestRuleChange(a.ctx, instruction, draft, prompts.VPNRuleChange,
+		func(ctx context.Context, sysPrompt, userPrompt string) (string, error) {
+			return a.callAIOpContext(ctx, prompts.OpSuggestVPNRuleChange, ai, sysPrompt, userPrompt)
 		})
-		raw, err := a.callAIOp(prompts.OpSuggestVPNRuleChange, ai, prompts.VPNRuleChange, string(input))
-		if err != nil {
-			return vpn.RuleAIPreview{}, err
-		}
-		s, err := vpn.ParseRuleSuggestion(raw)
-		if err == nil {
-			var p vpn.RuleAIPreview
-			if p, err = a.vpn().VerifyRuleSuggestion(draft, s); err == nil {
-				return p, nil
-			}
-		}
-		if i+1 >= vpnAIAttempts {
-			return vpn.RuleAIPreview{}, err
-		}
-		feedback = err.Error()
-	}
 }
 
 // GetVPNEnhanceInfo explains what an enhancement file is and what it does.
@@ -142,29 +119,10 @@ func (a *App) SuggestVPNEnhanceEdit(file, instruction string) (vpn.EnhanceEditPr
 	if err != nil {
 		return vpn.EnhanceEditPreview{}, err
 	}
-	ctx, err := a.vpn().EnhanceAIContext(file)
-	if err != nil {
-		return vpn.EnhanceEditPreview{}, err
-	}
-	feedback := ""
-	for i := 0; ; i++ {
-		input, _ := json.Marshal(map[string]any{
-			"kind": ctx.Info.Kind, "instruction": instruction, "content": ctx.Content,
-			"groups": ctx.Groups, "proxies": ctx.Proxies, "feedback": feedback,
+	return a.vpn().SuggestEnhanceEdit(a.ctx, file, instruction, prompts.VPNEnhanceEdit,
+		func(ctx context.Context, sysPrompt, userPrompt string) (string, error) {
+			return a.callAIOpContext(ctx, prompts.OpSuggestVPNEnhanceEdit, ai, sysPrompt, userPrompt)
 		})
-		raw, err := a.callAIOp(prompts.OpSuggestVPNEnhanceEdit, ai, prompts.VPNEnhanceEdit, string(input))
-		if err != nil {
-			return vpn.EnhanceEditPreview{}, err
-		}
-		p, err := a.vpn().PreviewEnhanceEdit(file, raw)
-		if err == nil {
-			return p, nil
-		}
-		if i+1 >= vpnAIAttempts {
-			return vpn.EnhanceEditPreview{}, err
-		}
-		feedback = err.Error()
-	}
 }
 
 // PreviewVPNEnhanceEdit validates given content and reports its real effect, without saving.

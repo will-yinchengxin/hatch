@@ -11,6 +11,8 @@ package scheduler
 
 import (
 	"fmt"
+	"log/slog"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -28,19 +30,27 @@ type Job struct {
 type nextFireFn func(now time.Time) time.Time
 
 type runningJob struct {
-	job      Job
-	nextFire nextFireFn
-	stop     chan struct{}
+	job          Job
+	nextFire     nextFireFn
+	nextDeadline time.Time
+	stop         chan struct{}
 }
 
 // Scheduler manages a set of jobs in their own goroutines.
 type Scheduler struct {
-	mu   sync.Mutex
-	jobs map[string]*runningJob
+	mu      sync.Mutex
+	jobs    map[string]*runningJob
+	active  map[string]bool
+	limit   int
+	pending []string // FIFO, at most one outstanding deadline per inactive script
 }
 
 func New() *Scheduler {
-	return &Scheduler{jobs: make(map[string]*runningJob)}
+	return NewWithLimit(8)
+}
+
+func NewWithLimit(limit int) *Scheduler {
+	return &Scheduler{jobs: make(map[string]*runningJob), active: map[string]bool{}, limit: max(1, min(64, limit))}
 }
 
 // Schedule adds (or replaces) a job. Schedule is parsed via ParseSchedule.
@@ -53,11 +63,13 @@ func (s *Scheduler) Schedule(id, schedule string, run func()) error {
 	defer s.mu.Unlock()
 	if existing, ok := s.jobs[id]; ok {
 		close(existing.stop)
+		s.cancelPending(id)
 	}
 	rj := &runningJob{
-		job:      Job{ID: id, Schedule: schedule, Run: run},
-		nextFire: next,
-		stop:     make(chan struct{}),
+		job:          Job{ID: id, Schedule: schedule, Run: run},
+		nextFire:     next,
+		nextDeadline: next(time.Now()),
+		stop:         make(chan struct{}),
 	}
 	s.jobs[id] = rj
 	go s.loop(rj)
@@ -71,6 +83,7 @@ func (s *Scheduler) Remove(id string) {
 	if rj, ok := s.jobs[id]; ok {
 		close(rj.stop)
 		delete(s.jobs, id)
+		s.cancelPending(id)
 	}
 }
 
@@ -82,6 +95,7 @@ func (s *Scheduler) Stop() {
 		close(job.stop)
 	}
 	clear(s.jobs)
+	s.pending = nil
 }
 
 // List returns the registered jobs (for inspection).
@@ -103,33 +117,66 @@ func (s *Scheduler) NextRun(id string) (time.Time, bool) {
 	if !ok {
 		return time.Time{}, false
 	}
-	return rj.nextFire(time.Now()), true
+	return rj.nextDeadline, true
 }
 
 func (s *Scheduler) loop(rj *runningJob) {
+	timer := time.NewTimer(time.Until(rj.nextDeadline))
+	defer timer.Stop()
 	for {
-		next := rj.nextFire(time.Now())
-		delay := time.Until(next)
-		if delay < 0 {
-			delay = time.Second
-		}
-		timer := time.NewTimer(delay)
 		select {
 		case <-rj.stop:
-			timer.Stop()
 			return
 		case <-timer.C:
-			select {
-			case <-rj.stop:
+			s.mu.Lock()
+			id := rj.job.ID
+			if s.jobs[id] != rj {
+				s.mu.Unlock()
 				return
-			default:
 			}
-			func() {
-				defer func() { _ = recover() }()
-				rj.job.Run()
-			}()
+			rj.nextDeadline = rj.nextFire(time.Now())
+			timer.Reset(time.Until(rj.nextDeadline))
+			s.due(id)
+			s.mu.Unlock()
 		}
 	}
+}
+
+// Caller holds mu. Coalesce deadlines while waiting for a global slot.
+func (s *Scheduler) due(id string) {
+	if s.active[id] || slices.Contains(s.pending, id) {
+		return
+	}
+	if len(s.active) >= s.limit {
+		s.pending = append(s.pending, id)
+		return
+	}
+	s.active[id] = true
+	go s.invoke(s.jobs[id].job)
+}
+
+func (s *Scheduler) cancelPending(id string) {
+	if i := slices.Index(s.pending, id); i >= 0 {
+		s.pending = slices.Delete(s.pending, i, i+1)
+	}
+}
+
+func (s *Scheduler) invoke(job Job) {
+	defer func() {
+		s.mu.Lock()
+		delete(s.active, job.ID)
+		if len(s.pending) > 0 {
+			id := s.pending[0]
+			s.pending = s.pending[1:]
+			s.active[id] = true
+			go s.invoke(s.jobs[id].job)
+		}
+		s.mu.Unlock()
+		if v := recover(); v != nil {
+			slog.Error("scheduled job panic", "script", job.ID, "panic", v)
+		}
+	}()
+	job.Run()
 }
 
 // ParseSchedule parses a Hatch schedule string and returns a "next fire" function.

@@ -2,10 +2,14 @@ package app
 
 import (
 	"fmt"
+	"os"
 	"path/filepath"
+	"slices"
 
+	"hatch/ai/mcp"
 	"hatch/core/config"
 	"hatch/core/fsutil"
+	"hatch/core/macos"
 	"hatch/workbench/zshrc"
 )
 
@@ -13,135 +17,131 @@ import (
 
 // AddDirectory adds a directory to the config and optionally writes an export to ~/.zshrc.
 func (a *App) AddDirectory(path, exportName string, isScriptDir bool) error {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-
-	for _, d := range a.cfg.Directories {
-		if d.Path == path {
-			return fmt.Errorf("directory already added: %s", path)
+	return a.updateExternal(func(cfg *config.Config, tx *externalEdit) error {
+		for _, d := range cfg.Directories {
+			if d.Path == path {
+				return fmt.Errorf("directory already added: %s", path)
+			}
 		}
-	}
-	a.cfg.Directories = append(a.cfg.Directories, config.Directory{
-		Path:        path,
-		IsScriptDir: isScriptDir,
-		ExportName:  exportName,
+		cfg.Directories = append(cfg.Directories, config.Directory{
+			Path:        path,
+			IsScriptDir: isScriptDir,
+			ExportName:  exportName,
+		})
+
+		if exportName != "" {
+			upsertExport(cfg, exportName, path)
+			if err := tx.syncZshrc(cfg.Exports); err != nil {
+				return err
+			}
+		}
+		return nil
 	})
-
-	if exportName != "" {
-		a.upsertExportLocked(exportName, path)
-		if err := a.syncZshrcLocked(); err != nil {
-			return err
-		}
-	}
-	return a.cfg.Save()
 }
 
 // RemoveDirectory removes a directory (and its export) from config.
 func (a *App) RemoveDirectory(path string) error {
-	a.mu.Lock()
-	defer a.mu.Unlock()
+	return a.updateExternal(func(cfg *config.Config, tx *externalEdit) error {
+		var kept []config.Directory
+		removedExport := ""
+		for _, d := range cfg.Directories {
+			if d.Path == path {
+				removedExport = d.ExportName
+			} else {
+				kept = append(kept, d)
+			}
+		}
+		cfg.Directories = kept
+		// Drop per-script settings of files that lived directly in this directory.
+		for p := range cfg.OverrideMeta {
+			if filepath.Dir(p) == filepath.Clean(path) {
+				delete(cfg.OverrideMeta, p)
+			}
+		}
+		delete(cfg.ScriptOrders, path)
 
-	var kept []config.Directory
-	removedExport := ""
-	for _, d := range a.cfg.Directories {
-		if d.Path == path {
-			removedExport = d.ExportName
-		} else {
-			kept = append(kept, d)
+		if removedExport != "" {
+			removeExport(cfg, removedExport)
+			if err := tx.syncZshrc(cfg.Exports); err != nil {
+				return err
+			}
 		}
-	}
-	a.cfg.Directories = kept
-	// Drop per-script settings of files that lived directly in this directory.
-	for p := range a.cfg.OverrideMeta {
-		if filepath.Dir(p) == filepath.Clean(path) {
-			delete(a.cfg.OverrideMeta, p)
-		}
-	}
-	delete(a.cfg.ScriptOrders, path)
-
-	if removedExport != "" {
-		a.removeExportLocked(removedExport)
-		if err := a.syncZshrcLocked(); err != nil {
-			return err
-		}
-	}
-	return a.cfg.Save()
+		return nil
+	})
 }
 
 // UpdateDirectoryExport sets (or clears) the export name for an existing directory
 // and syncs ~/.zshrc immediately.
 func (a *App) UpdateDirectoryExport(dirPath, exportName string) error {
-	a.mu.Lock()
-	defer a.mu.Unlock()
+	return a.updateExternal(func(cfg *config.Config, tx *externalEdit) error {
+		found := false
+		for i, d := range cfg.Directories {
+			if d.Path != dirPath {
+				continue
+			}
+			found = true
+			if d.ExportName != "" && d.ExportName != exportName {
+				removeExport(cfg, d.ExportName)
+			}
+			cfg.Directories[i].ExportName = exportName
+			break
+		}
+		if !found {
+			return fmt.Errorf("directory not found: %s", dirPath)
+		}
 
-	found := false
-	for i, d := range a.cfg.Directories {
-		if d.Path != dirPath {
-			continue
+		if exportName != "" {
+			upsertExport(cfg, exportName, dirPath)
 		}
-		found = true
-		if d.ExportName != "" && d.ExportName != exportName {
-			a.removeExportLocked(d.ExportName)
-		}
-		a.cfg.Directories[i].ExportName = exportName
-		break
-	}
-	if !found {
-		return fmt.Errorf("directory not found: %s", dirPath)
-	}
-
-	if exportName != "" {
-		a.upsertExportLocked(exportName, dirPath)
-		if err := a.syncZshrcLocked(); err != nil {
-			return err
-		}
-	}
-	return a.cfg.Save()
+		return tx.syncZshrc(cfg.Exports)
+	})
 }
 
 // SaveExports persists the exports list to config and rewrites the zshrc block.
 func (a *App) SaveExports(exports []config.ExportVar) error {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	a.cfg.Exports = exports
-	if err := a.syncZshrcLocked(); err != nil {
-		return err
-	}
-	return a.cfg.Save()
+	return a.updateExternal(func(cfg *config.Config, tx *externalEdit) error {
+		cfg.Exports = slices.Clone(exports)
+		if err := tx.syncZshrc(cfg.Exports); err != nil {
+			return err
+		}
+		return nil
+	})
 }
 
-// upsertExportLocked records a directory export; directories always join PATH.
-func (a *App) upsertExportLocked(name, value string) {
-	for i, e := range a.cfg.Exports {
+// upsertExport records a directory export; directories always join PATH.
+func upsertExport(cfg *config.Config, name, value string) {
+	for i, e := range cfg.Exports {
 		if e.Name == name {
-			a.cfg.Exports[i].Value = value
-			a.cfg.Exports[i].Kind = "path"
+			cfg.Exports[i].Value = value
+			cfg.Exports[i].Kind = "path"
 			return
 		}
 	}
-	a.cfg.Exports = append(a.cfg.Exports, config.ExportVar{Name: name, Value: value, Kind: "path"})
+	cfg.Exports = append(cfg.Exports, config.ExportVar{Name: name, Value: value, Kind: "path"})
 }
 
-func (a *App) removeExportLocked(name string) {
+func removeExport(cfg *config.Config, name string) {
 	var kept []config.ExportVar
-	for _, e := range a.cfg.Exports {
+	for _, e := range cfg.Exports {
 		if e.Name != name {
 			kept = append(kept, e)
 		}
 	}
-	a.cfg.Exports = kept
+	cfg.Exports = kept
 }
 
-// syncZshrcLocked rebuilds the managed ~/.zshrc block from cfg.Exports.
-// Caller must hold a.mu.
-func (a *App) syncZshrcLocked() error {
-	p, err := zshrc.ZshrcPath()
+// syncZshrc rebuilds the managed ~/.zshrc block from the staged exports.
+func (tx *externalEdit) syncZshrc(exports []config.ExportVar) error {
+	defer macos.InvalidateCLICache()
+	defer mcp.InvalidateLoginEnv()
+	home, err := os.UserHomeDir()
+	p := filepath.Join(home, ".zshrc")
 	if err != nil {
 		return err
 	}
-	vars := make([]zshrc.Var, 0, len(a.cfg.Exports))
-	seen := make(map[string]bool, len(a.cfg.Exports))
-	for _, e := range a.cfg.Exports {
+	vars := make([]zshrc.Var, 0, len(exports))
+	seen := make(map[string]bool, len(exports))
+	for _, e := range exports {
 		if e.Name == "" || seen[e.Name] {
 			continue
 		}
@@ -149,8 +149,13 @@ func (a *App) syncZshrcLocked() error {
 		// "~/x" would be single-quoted in the block, so expand it here.
 		vars = append(vars, zshrc.Var{Name: e.Name, Value: fsutil.ExpandHome(e.Value), InPath: e.InPath()})
 	}
-	if len(vars) == 0 {
-		return zshrc.RemoveBlock(p)
-	}
-	return zshrc.WriteVars(p, vars)
+	return tx.change(p, func() error {
+		if len(vars) == 0 {
+			if err := zshrc.RemoveBlock(p); !os.IsNotExist(err) {
+				return err
+			}
+			return nil
+		}
+		return zshrc.WriteVars(p, vars)
+	})
 }

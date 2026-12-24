@@ -9,24 +9,30 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"os"
 	"strings"
 	"time"
 )
 
 // ─── Core hot reload ─────────────────────────────────────────────────────────
 
-var errCoreUnreachable = errors.New("clash core unreachable")
+var errCoreUnreachable = errors.New("Mihomo Unix socket unavailable")
+
+// Only absence permits the rules editor's offline validation path.
+func (m Manager) runtimeEndpoint() (*coreEndpoint, error) {
+	ep, err := m.coreEndpoint(context.Background(), nil)
+	if errors.Is(err, errCoreUnreachable) {
+		return nil, nil
+	}
+	return ep, err
+}
 
 // reloadCore replaces the running config via PUT /configs (payload mode). The
 // core parses the payload first and keeps the old config when it is invalid.
-func reloadCore(socketPath string, payload []byte) error {
-	client := &http.Client{
-		Timeout: 15 * time.Second,
-		Transport: &http.Transport{
-			DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
-				return (&net.Dialer{Timeout: 2 * time.Second}).DialContext(ctx, "unix", socketPath)
-			},
-		},
+func (ep *coreEndpoint) reloadCore(payload []byte) error {
+	// Recheck even an idle connection before sending a configuration or undo.
+	if current := trustedSocket(ep.key.socket); current == nil || !os.SameFile(ep.socket, current) {
+		return errUntrustedSocket
 	}
 	body, _ := json.Marshal(map[string]string{"path": "", "payload": string(payload)})
 	req, err := http.NewRequest(http.MethodPut, "http://localhost/configs?force=true", bytes.NewReader(body))
@@ -34,7 +40,12 @@ func reloadCore(socketPath string, payload []byte) error {
 		return err
 	}
 	req.Header.Set("Content-Type", "application/json")
-	resp, err := client.Do(req)
+	if ep.key.secret != "" {
+		req.Header.Set("Authorization", "Bearer "+ep.key.secret)
+	}
+	ctx, cancel := context.WithTimeout(req.Context(), 15*time.Second)
+	defer cancel()
+	resp, err := ep.client.Do(req.WithContext(ctx))
 	if err != nil {
 		var opErr *net.OpError
 		if errors.As(err, &opErr) && opErr.Op == "dial" {

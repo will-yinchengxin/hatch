@@ -25,7 +25,7 @@ func (a *App) GetSkills() ([]skills.Entry, error) {
 	if err != nil {
 		return nil, err
 	}
-	return st.List()
+	return a.skillSnapshot.List(st)
 }
 
 // GetSkillsStats returns quick counts for the hero stats.
@@ -52,6 +52,7 @@ func (a *App) SaveSkillContent(name, content string) error {
 	if err != nil {
 		return err
 	}
+	defer a.skillSnapshot.Invalidate()
 	return st.Save(name, content)
 }
 
@@ -61,6 +62,7 @@ func (a *App) DeleteSkill(name string) error {
 	if err != nil {
 		return err
 	}
+	defer a.skillSnapshot.Invalidate()
 	return st.Delete(name)
 }
 
@@ -70,6 +72,7 @@ func (a *App) DeleteSkillEverywhere(name string) error {
 	if err != nil {
 		return err
 	}
+	defer a.skillSnapshot.Invalidate()
 	return st.DeleteEverywhere(name)
 }
 
@@ -79,6 +82,7 @@ func (a *App) SetSkillSync(name, target string, enabled bool) error {
 	if err != nil {
 		return err
 	}
+	defer a.skillSnapshot.Invalidate()
 	return st.SetSync(name, target, enabled)
 }
 
@@ -89,6 +93,7 @@ func (a *App) ImportSkillsFrom(source string) (skills.ImportResult, error) {
 	if err != nil {
 		return skills.ImportResult{}, err
 	}
+	defer a.skillSnapshot.Invalidate()
 	return st.ImportFrom(source)
 }
 
@@ -98,6 +103,7 @@ func (a *App) ResolveSkillImportConflict(name, source string, useSource bool) er
 	if err != nil {
 		return err
 	}
+	defer a.skillSnapshot.Invalidate()
 	return st.ResolveConflict(name, source, useSource)
 }
 

@@ -1,11 +1,15 @@
 package agent
 
 import (
+	"bufio"
+	"bytes"
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"hatch/core/macos"
@@ -157,38 +161,109 @@ type CodexRateLimitWindow struct {
 	Available     bool
 }
 
-// LoadLatestCodexRateLimitSnapshot scans rollout-*.jsonl files under
-// sessionsDir and returns the newest rate-limit snapshot.
-func LoadLatestCodexRateLimitSnapshot(sessionsDir string) (CodexRateLimitSnapshot, bool) {
-	var latest CodexRateLimitSnapshot
-	var found bool
+type rollout struct {
+	info   os.FileInfo
+	offset int64 // after the last newline; retry any unfinished final record
+	latest CodexRateLimitSnapshot
+	found  bool
+}
 
+var rollouts struct {
+	sync.Mutex
+	files map[string]rollout
+}
+
+func readRollout(path string, info os.FileInfo, prev rollout) (rollout, error) {
+	var r rollout
+	if prev.info != nil && os.SameFile(prev.info, info) {
+		if info.Size() == prev.info.Size() && info.ModTime().Equal(prev.info.ModTime()) {
+			return prev, nil
+		}
+		if info.Size() > prev.info.Size() {
+			r = prev
+		}
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return r, err
+	}
+	defer f.Close()
+	fi, err := f.Stat()
+	if err != nil {
+		return r, err
+	}
+	if !os.SameFile(fi, info) || fi.Size() < info.Size() {
+		r = rollout{}
+	}
+	r.info = fi
+	return readRolloutFrom(f, r)
+}
+
+func readRolloutFrom(f io.ReadSeeker, r rollout) (rollout, error) {
+	if _, err := f.Seek(r.offset, io.SeekStart); err != nil {
+		return r, err
+	}
+	return scanRolloutTail(io.LimitReader(f, r.info.Size()-r.offset), r)
+}
+
+func scanRolloutTail(src io.Reader, r rollout) (rollout, error) {
+	reader := bufio.NewReader(src)
+	var pending []byte
+	for {
+		line, err := reader.ReadSlice('\n')
+		if err == bufio.ErrBufferFull {
+			pending = append(pending, line...)
+			continue
+		}
+		if len(pending) > 0 {
+			line = append(pending, line...)
+			pending = nil
+		}
+		if err == nil {
+			r.offset += int64(len(line))
+		}
+		if bytes.Contains(line, []byte("token_count")) {
+			if s, ok := ParseCodexRateLimitLine(string(line)); ok && (!r.found || s.Timestamp > r.latest.Timestamp) {
+				r.latest = s
+				r.found = true
+			}
+		}
+		if err == io.EOF {
+			return r, nil
+		}
+		if err != nil {
+			return r, err
+		}
+	}
+}
+
+// Only retain files observed in the current tree. Failed or missing files
+// cannot contribute stale quota data to the next refresh.
+func LoadLatestCodexRateLimitSnapshot(sessionsDir string) (CodexRateLimitSnapshot, bool) {
+	rollouts.Lock()
+	defer rollouts.Unlock()
+	next := make(map[string]rollout, len(rollouts.files))
+	var best rollout
 	_ = filepath.WalkDir(sessionsDir, func(path string, d os.DirEntry, err error) error {
-		if err != nil || d.IsDir() || !strings.HasPrefix(d.Name(), "rollout-") || !strings.HasSuffix(d.Name(), ".jsonl") {
+		if err != nil || !d.Type().IsRegular() || !strings.HasPrefix(d.Name(), "rollout-") || !strings.HasSuffix(d.Name(), ".jsonl") {
 			return nil
 		}
-		data, err := os.ReadFile(path)
+		info, err := d.Info()
 		if err != nil {
 			return nil
 		}
-		for _, line := range strings.Split(string(data), "\n") {
-			line = strings.TrimSpace(line)
-			if line == "" {
-				continue
-			}
-			snapshot, ok := ParseCodexRateLimitLine(line)
-			if !ok {
-				continue
-			}
-			if !found || snapshot.Timestamp > latest.Timestamp {
-				latest = snapshot
-				found = true
-			}
+		r, err := readRollout(path, info, rollouts.files[path])
+		if err != nil {
+			return nil
+		}
+		next[path] = r
+		if r.found && (!best.found || r.latest.Timestamp > best.latest.Timestamp) {
+			best = r
 		}
 		return nil
 	})
-
-	return latest, found
+	rollouts.files = next
+	return best.latest, best.found
 }
 
 // ParseCodexRateLimitLine parses one rollout JSONL line; only token_count

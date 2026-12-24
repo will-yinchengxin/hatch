@@ -540,3 +540,26 @@ func TestWakeHelperUninstallFailure(t *testing.T) {
 		}
 	}
 }
+
+func TestCachedHelperKeepsLivePowerChecks(t *testing.T) {
+	f := newFakeWake(t)
+	_ = f.m.Status()
+	_ = f.m.Status()
+	probes, power := 0, 0
+	for _, cmd := range f.commands {
+		switch cmd {
+		case "/usr/bin/sudo -n -l":
+			probes++
+		case "/usr/bin/pmset -g":
+			power++
+		}
+	}
+	if probes != 1 || power != 2 {
+		t.Fatalf("helper=%d power=%d", probes, power)
+	}
+	f.m.env.helper.invalidate()
+	f.helper = false
+	if f.m.Status().HelperInstalled {
+		t.Fatal("stale helper")
+	}
+}

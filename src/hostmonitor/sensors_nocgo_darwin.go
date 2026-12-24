@@ -2,4 +2,5 @@
 
 package hostmonitor
 
-func readSensors() (*float64, []int) { return nil, nil }
+func sampleTemperature() *float64 { return nil }
+func sampleFans() []int           { return nil }

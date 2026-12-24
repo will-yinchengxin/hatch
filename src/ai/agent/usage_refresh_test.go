@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 )
 
@@ -59,5 +60,29 @@ func TestWriteClaudeUsageCacheKeepsPlanType(t *testing.T) {
 	}
 	if got.PlanType != "max" || got.RateLimits.FiveHour.UsedPercentage != 42.5 || got.RateLimits.SevenDay.ResetsAt != 2 {
 		t.Fatalf("cache = %s", data)
+	}
+}
+
+func TestUsageConcurrentTempFiles(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "last.json")
+	if err := os.WriteFile(path+".tmp", []byte("other"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	var wg sync.WaitGroup
+	for range 12 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if err := WriteClaudeUsageCache(path, ClaudeUsageWindow{}, ClaudeUsageWindow{}); err != nil {
+				t.Error(err)
+			}
+		}()
+	}
+	wg.Wait()
+	if b, _ := os.ReadFile(path); !json.Valid(b) {
+		t.Fatal("invalid cache")
+	}
+	if b, _ := os.ReadFile(path + ".tmp"); string(b) != "other" {
+		t.Fatal("temporary name collision")
 	}
 }

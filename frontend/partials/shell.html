@@ -39,11 +39,11 @@
           class="quick-ai-popover"
           x-show="quickAIOpen"
           x-transition
-          @click.outside="quickAIOpen=false"
+          @click.outside="closeQuickAI()"
         >
           <div class="quick-ai-header">
             <strong>✦ AI 快捷</strong>
-            <button class="icon-btn" @click="quickAIOpen=false" title="关闭快速 AI" aria-label="关闭快速 AI">✕</button>
+            <button class="icon-btn" @click="closeQuickAI()" title="关闭快速 AI" aria-label="关闭快速 AI">✕</button>
           </div>
 
           <!-- 模型切换 -->
@@ -56,7 +56,7 @@
               <option x-show="!aiProviders.length" disabled selected>未配置 provider — 请去 ✦ AI → 🔌 连接 添加</option>
             </select>
             <div class="quick-ai-manage-row">
-              <button class="btn-edit" @click="if (await openTab('ai', 'connect')) quickAIOpen = false">⚙ 管理 provider</button>
+              <button class="btn-edit" @click="if (await openTab('ai', 'connect')) closeQuickAI()">⚙ 管理 provider</button>
             </div>
           </div>
 
@@ -66,7 +66,7 @@
               <strong class="quick-ai-section-title">最近 AI 调用</strong>
               <span class="quick-ai-actions">
                 <button class="icon-btn" @click="loadAITraces(); loadTraceStorage()" title="刷新" aria-label="刷新">↻</button>
-                <button class="icon-btn" @click="if (await openTab('ai', 'connect')) { quickAIOpen = false; openAITraceLog() }" title="去完整日志页" aria-label="去完整日志页">↗</button>
+                <button class="icon-btn" @click="if (await openTab('ai', 'connect')) { closeQuickAI(); openAITraceLog() }" title="去完整日志页" aria-label="去完整日志页">↗</button>
               </span>
             </div>
             <template x-if="!(aiTraces || []).length">
@@ -76,22 +76,26 @@
               <div
                 class="quick-ai-trace"
                 :class="{'is-open': quickAITraceID === t.id}"
-                @click="quickAITraceID = quickAITraceID===t.id ? null : t.id"
+                @click="toggleAITrace(t.id, true)"
               >
                 <div class="quick-ai-trace-row">
                   <span>
-                    <span :class="t.error ? 'err-mark' : 'ok-mark'" x-text="t.error ? '✗' : '✓'"></span>
+                    <span :class="t.failed ? 'err-mark' : 'ok-mark'" x-text="t.failed ? '✗' : '✓'"></span>
                     <strong x-text="t.op"></strong>
                     <span class="muted" x-text="' ' + (t.model || '')"></span>
                   </span>
                   <span class="muted" x-text="t.at + ' · ' + t.durationMs + 'ms'"></span>
                 </div>
-                <div class="quick-ai-trace-err" x-show="t.error" x-text="t.error"></div>
-                <pre
-                  class="quick-ai-trace-pre"
-                  x-show="quickAITraceID === t.id"
-                  x-text="'[user]\n' + (t.userPrompt || '') + '\n\n[response]\n' + (t.rawResponse || t.error || '')"
-                ></pre>
+                <template x-if="quickAIOpen && quickAITraceID === t.id">
+                  <div>
+                    <p class="muted" role="status" x-show="aiTraceDetailBusy">加载调用详情中…</p>
+                    <p class="quick-ai-trace-err" role="status" x-show="aiTraceDetailError" x-text="aiTraceDetailError"></p>
+                    <template x-if="aiTraceDetail">
+                      <pre class="quick-ai-trace-pre"
+                        x-text="'[user]\n' + (aiTraceDetail.userPrompt || '') + '\n\n[response]\n' + (aiTraceDetail.rawResponse || aiTraceDetail.error || '')"></pre>
+                    </template>
+                  </div>
+                </template>
               </div>
             </template>
           </div>
@@ -118,6 +122,22 @@
       </button>
     </div>
   </header>
+
+  <div class="app-signature-watermark" aria-hidden="true">
+    <svg class="app-signature-mark" viewBox="0 0 154 48" xmlns="http://www.w3.org/2000/svg">
+      <g fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M5 22c0 4-1 12 2 12s7-9 10-12c-2 5-3 12 0 12s7-5 11-11" />
+        <path d="M28 25c-2 4-4 9-2 9 2 1 5-3 8-7m-3-8 .2-.4" />
+        <path d="M34 29c6-8 11-20 9-21-2-1-9 19-9 24 0 5 5 1 9-4" />
+        <path d="M43 29c6-8 11-20 9-21-2-1-9 19-9 24 0 5 6 1 10-4" />
+        <path d="M67 23c-2 4-4 10-2 11 2 1 6-4 9-10-2 6-5 15-9 18-2 2-5 2-5 0 0-3 7-6 13-9 5-2 7-4 9-7" />
+        <path d="M82 25c-2 4-4 9-2 9 2 1 5-3 8-7m-3-8 .2-.4" />
+        <path d="M88 33c1-4 3-8 5-10-1 3-2 6-2 8 3-4 7-9 9-8 2 1-2 9 0 10 3 2 8-3 11-6" />
+        <path d="M109 35c11-3 23-4 37-3" stroke-width=".75" />
+      </g>
+      <circle class="app-signature-accent" cx="149" cy="31.9" r="1.15" />
+    </svg>
+  </div>
 
   <div class="toast-stack" x-show="toasts.length">
     <template x-for="toast in toasts" :key="toast.id">

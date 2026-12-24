@@ -3,9 +3,13 @@ package app
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
+	"reflect"
+	"slices"
 	"strings"
 	"time"
 
@@ -103,20 +107,23 @@ func (a *App) SetMCPEnabled(name, locKey string, enabled bool) error {
 	a.mcpOpMu.Lock()
 	defer a.mcpOpMu.Unlock()
 	parked := a.mcpParked(name, locKey)
-	newParked, err := mcp.SetEnabled(name, loc, enabled, parked)
-	if err != nil {
+	persist := func(newParked string) error {
+		return a.updateMCPMeta(name, func(m *config.MCPMeta) {
+			if newParked == "" {
+				delete(m.Parked, locKey)
+			} else {
+				if m.Parked == nil {
+					m.Parked = map[string]string{}
+				}
+				m.Parked[locKey] = newParked
+			}
+		}, "")
+	}
+	next, err := mcp.SetEnabled(name, loc, enabled, parked, persist)
+	if err != nil || (loc.Client == mcp.ClientClaude && !enabled) {
 		return err
 	}
-	return a.updateMCPMeta(name, func(m *config.MCPMeta) {
-		if newParked == "" {
-			delete(m.Parked, locKey)
-		} else {
-			if m.Parked == nil {
-				m.Parked = map[string]string{}
-			}
-			m.Parked[locKey] = newParked
-		}
-	}, "")
+	return persist(next)
 }
 
 // RemoveMCPEntry deletes one entry (and any parked copy) at a location.
@@ -186,16 +193,16 @@ func (a *App) SetMCPDisabledTools(name, locKey string, disabled []string) error 
 
 // DiscardLegacyMCP drops a pre-redesign registry entry that was never synced.
 func (a *App) DiscardLegacyMCP(name string) error {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	kept := a.cfg.LegacyMCPServers[:0]
-	for _, s := range a.cfg.LegacyMCPServers {
-		if s.ID != name {
-			kept = append(kept, s)
+	return a.updateConfig(func(cfg *config.Config) error {
+		kept := cfg.LegacyMCPServers[:0]
+		for _, s := range cfg.LegacyMCPServers {
+			if s.ID != name {
+				kept = append(kept, s)
+			}
 		}
-	}
-	a.cfg.LegacyMCPServers = kept
-	return a.cfg.Save()
+		cfg.LegacyMCPServers = kept
+		return nil
+	})
 }
 
 // findMCPEntry locates a live (or parked) entry by name and location key.
@@ -229,20 +236,22 @@ func (a *App) mcpParked(name, locKey string) string {
 // overlays, mirrors parked entries to disk and, when dropLegacy is set, removes
 // the same-named legacy registry entry.
 func (a *App) updateMCPMeta(name string, edit func(m *config.MCPMeta), dropLegacy string) error {
-	a.mu.Lock()
-	defer a.mu.Unlock()
+	a.configMu.Lock()
+	defer a.configMu.Unlock()
+	next := a.GetConfig()
 	idx := -1
-	for i := range a.cfg.MCPMeta {
-		if a.cfg.MCPMeta[i].Name == name {
+	for i := range next.MCPMeta {
+		if next.MCPMeta[i].Name == name {
 			idx = i
 			break
 		}
 	}
 	if idx < 0 {
-		a.cfg.MCPMeta = append(a.cfg.MCPMeta, config.MCPMeta{Name: name})
-		idx = len(a.cfg.MCPMeta) - 1
+		next.MCPMeta = append(next.MCPMeta, config.MCPMeta{Name: name})
+		idx = len(next.MCPMeta) - 1
 	}
-	m := &a.cfg.MCPMeta[idx]
+	m := &next.MCPMeta[idx]
+	before := m.Clone()
 	edit(m)
 	if len(m.Parked) == 0 {
 		m.Parked = nil
@@ -250,36 +259,119 @@ func (a *App) updateMCPMeta(name string, edit func(m *config.MCPMeta), dropLegac
 	if len(m.LastProbe) == 0 {
 		m.LastProbe = nil
 	}
-	writeParkedMirror(*m)
+	mirrorChanged := !maps.Equal(before.Parked, m.Parked)
+	if mirrorChanged {
+		if err := writeParkedMirror(*m); err != nil {
+			return err
+		}
+	}
 	if m.Origin == "" && m.Notes == "" && m.Parked == nil && m.LastProbe == nil {
-		a.cfg.MCPMeta = append(a.cfg.MCPMeta[:idx], a.cfg.MCPMeta[idx+1:]...)
+		next.MCPMeta = append(next.MCPMeta[:idx], next.MCPMeta[idx+1:]...)
 	}
 	if dropLegacy != "" {
-		kept := a.cfg.LegacyMCPServers[:0]
-		for _, s := range a.cfg.LegacyMCPServers {
+		kept := next.LegacyMCPServers[:0]
+		for _, s := range next.LegacyMCPServers {
 			if s.ID != dropLegacy {
 				kept = append(kept, s)
 			}
 		}
-		a.cfg.LegacyMCPServers = kept
+		next.LegacyMCPServers = kept
 	}
-	return a.cfg.Save()
+	if err := a.commitConfig(next); err != nil {
+		if mirrorChanged {
+			return errors.Join(err, writeParkedMirror(before))
+		}
+		return err
+	}
+	return nil
 }
 
 // writeParkedMirror keeps a copy of parked entries outside config.json so a
 // disabled Claude server survives even if Hatch's config is lost.
-func writeParkedMirror(m config.MCPMeta) {
+func writeParkedMirror(m config.MCPMeta) error {
 	dir := fsutil.AppDataPath("mcp-parked")
 	path := filepath.Join(dir, strings.ReplaceAll(m.Name, string(os.PathSeparator), "_")+".json")
 	if len(m.Parked) == 0 {
-		_ = os.Remove(path)
-		return
+		err := os.Remove(path)
+		if os.IsNotExist(err) {
+			return nil
+		}
+		return err
 	}
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
 	}
 	data, err := json.MarshalIndent(m.Parked, "", "  ")
-	if err == nil {
-		_ = fsutil.AtomicWriteFile(path, data, 0o600)
+	if err != nil {
+		return err
 	}
+	return fsutil.AtomicWriteFile(path, data, 0600)
+}
+
+// ProbeMCPBatch accepts name|locationKey, for example docs|claude:user.
+func (a *App) ProbeMCPBatch(keys []string) (map[string]mcp.ProbeResult, error) {
+	if len(keys) == 0 {
+		return map[string]mcp.ProbeResult{}, nil
+	}
+	return a.probeMCPBatch(keys, a.GetMCPInventory)
+}
+
+func (a *App) probeMCPBatch(keys []string, scan func(bool) mcp.Inventory) (map[string]mcp.ProbeResult, error) {
+	initial := scan(false)
+	versions := make(map[string]*config.MCPMeta, len(initial.Rows))
+	for _, row := range initial.Rows {
+		versions[row.Name] = row.Meta
+	}
+	results, entries, err := mcp.ProbeBatch(initial, keys)
+	if err != nil {
+		return nil, err
+	}
+	a.mcpOpMu.Lock()
+	defer a.mcpOpMu.Unlock()
+	a.configMu.Lock()
+	defer a.configMu.Unlock()
+	// Re-read client files after slow network probes, under the config writer lock.
+	current := map[string]mcp.Entry{}
+	for _, row := range scan(false).Rows {
+		if !reflect.DeepEqual(versions[row.Name], row.Meta) {
+			continue
+		}
+		for _, e := range row.Entries {
+			e.Name = row.Name
+			current[e.Name+"|"+e.LocationKey] = e
+		}
+	}
+	next := a.GetConfig()
+	changed := false
+	byName := map[string]int{}
+	for i, m := range next.MCPMeta {
+		byName[m.Name] = i
+	}
+	for _, key := range keys {
+		e := entries[key]
+		if now, ok := current[key]; !ok || !reflect.DeepEqual(e, now) {
+			continue
+		}
+		changed = true
+		i, ok := byName[e.Name]
+		if !ok {
+			i = len(next.MCPMeta)
+			byName[e.Name] = i
+			next.MCPMeta = append(next.MCPMeta, config.MCPMeta{Name: e.Name})
+		}
+		meta := &next.MCPMeta[i]
+		if meta.LastProbe == nil {
+			meta.LastProbe = map[string]config.MCPProbe{}
+		}
+		result := results[key]
+		result.Tools = slices.Clone(result.Tools)
+		meta.LastProbe[e.LocationKey] = result
+	}
+	if !changed {
+		return results, nil
+	}
+	if err := a.commitConfig(next); err != nil {
+		return results, err
+	}
+	return results, nil
 }

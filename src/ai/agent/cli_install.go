@@ -71,6 +71,7 @@ func installAssistantCLI(ctx context.Context, name string, install func(context.
 		if err := install(ctx, installer); err != nil {
 			return "", err
 		}
+		macos.InvalidateCLICache()
 		path = macos.FindCLI(name)
 		if path == "" {
 			return "", fmt.Errorf("安装程序已退出，但未找到 %s 可执行文件", name)

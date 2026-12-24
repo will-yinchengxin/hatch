@@ -111,27 +111,32 @@ func ClaudeFile(loc Location) string {
 
 // claudeEntry returns the raw entry at loc, if any.
 func claudeEntry(loc Location, name string) (map[string]any, bool) {
+	m, ok, _ := readClaudeEntry(loc, name)
+	return m, ok
+}
+
+func readClaudeEntry(loc Location, name string) (map[string]any, bool, error) {
 	switch loc.Scope {
 	case ScopeProject:
 		servers, err := readMCPJSON(loc.Project)
 		if err != nil {
-			return nil, false
+			return nil, false, err
 		}
 		m, ok := servers[name]
-		return m, ok
+		return m, ok, nil
 	case ScopeUser, ScopeLocal:
 		st, _, err := readClaudeState()
 		if err != nil {
-			return nil, false
+			return nil, false, err
 		}
 		if loc.Scope == ScopeUser {
 			m, ok := st.User[name]
-			return m, ok
+			return m, ok, nil
 		}
 		m, ok := st.Projects[loc.Project].Servers[name]
-		return m, ok
+		return m, ok, nil
 	}
-	return nil, false
+	return nil, false, fmt.Errorf("unknown Claude scope")
 }
 
 // ClaudeWrite adds or replaces name at loc with body.

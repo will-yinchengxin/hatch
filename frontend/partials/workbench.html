@@ -82,8 +82,8 @@
                 </select>
               </div>
               <div class="wb-list-body">
-                <div class="loading-wrap wb-list-loading" x-show="loading && !allScripts.length"><progress></progress></div>
-                <p class="muted wb-list-empty" x-show="!loading && wbGroups.length===0">没有匹配的脚本</p>
+                <div class="loading-wrap wb-list-loading" x-show="(loading || wbInitialScanning) && !allScripts.length"><progress></progress></div>
+                <p class="muted wb-list-empty" x-show="!loading && !wbInitialScanning && wbGroups.length===0">没有匹配的脚本</p>
                 <template x-for="g in wbGroups" :key="g.key">
                   <div class="wb-group">
                     <div class="wb-group-label">
@@ -229,20 +229,22 @@
                       运行环境：登录 shell + <code>~/.zshrc</code>（含 <span x-text="exportCount"></span> 个全局变量）<template x-if="Object.keys(wbCurrent.env || {}).length"><span>，再叠加脚本变量 <code x-text="Object.keys(wbCurrent.env || {}).join(', ')"></code></span></template>
                     </p>
 
-                    <div class="wb-console">
-                      <div class="wb-console-bar">
-                        <span x-show="runningSet[wbCurrent.path]" class="log-status-running">● 运行中</span>
-                        <template x-if="!runningSet[wbCurrent.path] && scriptExitCodes[wbCurrent.path] !== undefined">
-                          <span :class="scriptExitCodes[wbCurrent.path]===0 ? 'log-status-ok' : 'log-status-err'" x-text="scriptExitCodes[wbCurrent.path]===0 ? '✓ 成功 · exit 0' : '✗ 失败 · exit ' + scriptExitCodes[wbCurrent.path]"></span>
-                        </template>
-                        <span class="log-status-default" x-show="!runningSet[wbCurrent.path] && scriptExitCodes[wbCurrent.path] === undefined" x-text="logLines(wbCurrent.path).length ? logLines(wbCurrent.path).length + ' 行输出' : '输出'"></span>
-                        <span class="wb-console-actions">
-                          <button class="icon-btn" @click="copyToClipboard(logLines(wbCurrent.path).map(l => l.line).join('\n'), '输出')" :disabled="!logLines(wbCurrent.path).length" title="复制输出" aria-label="复制输出">⧉</button>
-                          <button class="icon-btn" @click="clearLog(wbCurrent.path)" :disabled="!logLines(wbCurrent.path).length" title="清空" aria-label="清空">✕</button>
-                        </span>
+                    <template x-if="tab === 'scripts' && wbSubTab === 'scripts' && wbPane === 'run'">
+                      <div class="wb-console">
+                        <div class="wb-console-bar">
+                          <span x-show="runningSet[wbCurrent.path]" class="log-status-running">● 运行中</span>
+                          <template x-if="!runningSet[wbCurrent.path] && scriptExitCodes[wbCurrent.path] !== undefined">
+                            <span :class="scriptExitCodes[wbCurrent.path]===0 ? 'log-status-ok' : 'log-status-err'" x-text="scriptExitCodes[wbCurrent.path]===0 ? '✓ 成功 · exit 0' : '✗ 失败 · exit ' + scriptExitCodes[wbCurrent.path]"></span>
+                          </template>
+                          <span class="log-status-default" x-show="!runningSet[wbCurrent.path] && scriptExitCodes[wbCurrent.path] === undefined" x-text="logLines(wbCurrent.path).length ? logLines(wbCurrent.path).length + ' 行输出' : '输出'"></span>
+                          <span class="wb-console-actions">
+                            <button class="icon-btn" @click="copyToClipboard(logLines(wbCurrent.path).map(l => l.line).join('\n'), '输出')" :disabled="!logLines(wbCurrent.path).length" title="复制输出" aria-label="复制输出">⧉</button>
+                            <button class="icon-btn" @click="clearLog(wbCurrent.path)" :disabled="!logLines(wbCurrent.path).length" title="清空" aria-label="清空">✕</button>
+                          </span>
+                        </div>
+                        <pre class="log-pre wb-console-pre" :id="'log-' + safeId(wbCurrent.path)"><template x-if="!logLines(wbCurrent.path).length"><span class="log-empty" x-text="runningSet[wbCurrent.path] ? '等待输出…' : '运行后输出显示在这里'"></span></template><template x-for="l in logLines(wbCurrent.path)" :key="l.key"><span :class="l.stream==='stderr' ? 'log-stderr' : 'log-stdout'" x-text="l.line + '\n'"></span></template></pre>
                       </div>
-                      <pre class="log-pre wb-console-pre" :id="'log-' + safeId(wbCurrent.path)"><template x-if="!logLines(wbCurrent.path).length"><span class="log-empty" x-text="runningSet[wbCurrent.path] ? '等待输出…' : '运行后输出显示在这里'"></span></template><template x-for="(l, i) in logLines(wbCurrent.path)" :key="i"><span :class="l.stream==='stderr' ? 'log-stderr' : 'log-stdout'" x-text="l.line + '\n'"></span></template></pre>
-                    </div>
+                    </template>
                   </div>
 
                   <!-- ── 代码 ── -->
@@ -403,7 +405,15 @@
                               <button class="icon-btn danger" @click="deleteHistory(r)" title="删除运行记录" aria-label="删除运行记录">✕</button>
                             </span>
                           </div>
-                          <pre class="history-record-log" x-show="historyOpenId===r.id" x-text="historyLogText"></pre>
+                          <template x-if="wbPane === 'history' && historyOpenId === r.id">
+                            <div>
+                              <pre class="history-record-log" x-text="historyLogText"></pre>
+                              <p class="muted" role="status" x-show="historyLogBusy">加载日志中…</p>
+                              <p class="muted" role="status" x-show="historyLogError" x-text="historyLogError"></p>
+                              <button class="btn-sm" x-show="historyLogMore || historyLogError" :disabled="historyLogBusy"
+                                @click="loadHistoryLogChunk()" x-text="historyLogError ? '重试' : '加载更多'"></button>
+                            </div>
+                          </template>
                         </div>
                       </template>
                     </div>

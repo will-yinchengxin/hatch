@@ -25,6 +25,7 @@ const (
 )
 
 type wakeEnv struct {
+	helper            *sampleCache[bool]
 	command           func(context.Context, string, ...string) (string, error)
 	currentUser       func() (string, error)
 	acquireAssertions func(int, bool) (func(), error)
@@ -166,6 +167,7 @@ func (e wakeEnv) admin(shell string) error {
 }
 
 func (e wakeEnv) setSystemSleepDisabled(disabled, allowPrompt bool) error {
+	defer e.helper.invalidate()
 	value := "0"
 	if disabled {
 		value = "1"
@@ -186,6 +188,7 @@ var sudoAlias = regexp.MustCompile(`^[A-Z][A-Z0-9_]*$`)
 func wakeQuote(s string) string { return "'" + strings.ReplaceAll(s, "'", "'\\''") + "'" }
 
 func (e wakeEnv) installHelper() error {
+	defer e.helper.invalidate()
 	name, err := e.currentUser()
 	if err != nil {
 		return fmt.Errorf("无法获取当前用户名：%w", err)
@@ -308,6 +311,7 @@ const managedRuleCheck = `if [ -e "$target" ] || [ -L "$target" ]; then
 fi`
 
 func (e wakeEnv) uninstallHelper() error {
+	defer e.helper.invalidate()
 	return e.admin(strings.Join([]string{
 		"set -eu", wakeOff,
 		`power=$(/usr/bin/pmset -g)`,
@@ -369,7 +373,11 @@ func (e wakeEnv) inspect(s *CaffeinateStatus) {
 	raw, err := e.run(ctx, "/usr/sbin/ioreg", "-r", "-k", "AppleClamshellState", "-d", "1")
 	s.LidClosed = readWakeFlag(lidFlag, raw, err)
 	s.OnACPower, s.BatteryPercent = e.power(ctx)
-	s.HelperInstalled = e.helperInstalled()
+	if e.helper == nil {
+		s.HelperInstalled = e.helperInstalled()
+	} else {
+		s.HelperInstalled = e.helper.get(30*time.Second, e.helperInstalled)
+	}
 	s.CheckedAt = e.now().UnixMilli()
 }
 

@@ -24,10 +24,10 @@ func (a *App) ensureMemoStore() (*memo.Store, error) {
 		return a.memoStore, nil
 	}
 	st, err := memo.New(memo.DefaultStorePath())
+	a.memoStore = st
 	if err != nil {
 		return nil, err
 	}
-	a.memoStore = st
 	return st, nil
 }
 
@@ -76,7 +76,7 @@ func (a *App) SaveMemo(item memo.Item) (memo.Item, error) {
 	if err != nil {
 		return memo.Item{}, err
 	}
-	a.scheduleMemoReminder(saved)
+	a.memoReminders.Schedule(st, saved.ID, a.memoReminderCallback(st))
 	return saved, nil
 }
 
@@ -86,16 +86,11 @@ func (a *App) DeleteMemo(id string) error {
 	if err != nil {
 		return err
 	}
-	item, ok, err := st.DeleteMemo(id)
-	if err != nil || !ok {
-		return err
+	_, ok, err := st.DeleteMemoFiles(id, a.memoFilesDir())
+	if ok {
+		a.memoReminders.Schedule(st, id, a.memoReminderCallback(st))
 	}
-	a.removeMemoReminder(id)
-	filesDir := a.memoFilesDir()
-	for _, att := range item.Attachments {
-		memo.RemoveManagedFile(att, filesDir)
-	}
-	return nil
+	return err
 }
 
 func (a *App) MarkMemoDone(id string, done bool) (memo.Item, error) {
@@ -103,20 +98,18 @@ func (a *App) MarkMemoDone(id string, done bool) (memo.Item, error) {
 	if err != nil {
 		return memo.Item{}, err
 	}
-	item, ok := st.Memo(id)
-	if !ok {
-		return memo.Item{}, fmt.Errorf("memo not found: %s", id)
-	}
-	item.Status = "todo"
-	if done {
-		item.Status = "done"
-	}
-	item.UpdatedAt = time.Now().Unix()
-	saved, err := st.SaveMemo(item)
+	saved, err := st.UpdateMemo(id, func(item *memo.Item) error {
+		item.Status = "todo"
+		if done {
+			item.Status = "done"
+		}
+		item.UpdatedAt = time.Now().Unix()
+		return nil
+	})
 	if err != nil {
 		return memo.Item{}, err
 	}
-	a.scheduleMemoReminder(saved)
+	a.memoReminders.Schedule(st, saved.ID, a.memoReminderCallback(st))
 	return saved, nil
 }
 
@@ -128,65 +121,23 @@ func (a *App) ScheduleMemoReminders() {
 	if err != nil {
 		return
 	}
-	for _, item := range st.AllMemos() {
-		a.scheduleMemoReminder(item)
-	}
+	a.memoReminders.Sync(st, a.memoReminderCallback(st))
 }
 
-func (a *App) scheduleMemoReminder(item memo.Item) {
-	a.memoMu.Lock()
-	defer a.memoMu.Unlock()
-	if a.memoStopped {
-		return
-	}
-	a.removeMemoReminderLocked(item.ID)
-	if item.ID == "" || item.Status == "done" || item.ReminderAt <= time.Now().Unix() || item.ReminderSentAt > 0 {
-		return
-	}
-	delay := time.Until(time.Unix(item.ReminderAt, 0))
-	if delay <= 0 {
-		return
-	}
-	ready := make(chan struct{})
-	var timer *time.Timer
-	timer = time.AfterFunc(delay, func() {
-		<-ready
-		a.fireMemoReminder(item.ID, item.ReminderAt, timer)
+func (a *App) memoReminderCallback(st *memo.Store) func(memo.Item) {
+	return func(item memo.Item) { a.fireMemoReminder(st, item) }
+}
+
+func (a *App) fireMemoReminder(st *memo.Store, alarm memo.Item) {
+	item, err := st.UpdateMemo(alarm.ID, func(item *memo.Item) error {
+		if item.Status == "done" || item.ReminderSentAt > 0 || item.ReminderAt != alarm.ReminderAt {
+			return fmt.Errorf("obsolete reminder")
+		}
+		item.ReminderSentAt = time.Now().Unix()
+		item.UpdatedAt = item.ReminderSentAt
+		return nil
 	})
-	a.memoTimers[item.ID] = timer
-	close(ready)
-}
-
-func (a *App) removeMemoReminder(id string) {
-	a.memoMu.Lock()
-	defer a.memoMu.Unlock()
-	a.removeMemoReminderLocked(id)
-}
-
-func (a *App) removeMemoReminderLocked(id string) {
-	if timer, ok := a.memoTimers[id]; ok {
-		timer.Stop()
-		delete(a.memoTimers, id)
-	}
-}
-
-func (a *App) fireMemoReminder(id string, reminderAt int64, timer *time.Timer) {
-	a.memoReminderMu.Lock()
-	defer a.memoReminderMu.Unlock()
-	a.memoMu.Lock()
-	if a.memoStopped || a.memoTimers[id] != timer {
-		a.memoMu.Unlock()
-		return
-	}
-	delete(a.memoTimers, id)
-	a.memoMu.Unlock()
-
-	st, err := a.ensureMemoStore()
 	if err != nil {
-		return
-	}
-	item, ok := st.Memo(id)
-	if !ok || item.Status == "done" || item.ReminderSentAt > 0 || item.ReminderAt != reminderAt {
 		return
 	}
 	mode := item.ReminderMode
@@ -196,9 +147,6 @@ func (a *App) fireMemoReminder(id string, reminderAt int64, timer *time.Timer) {
 	if mode == "banner" || mode == "both" || mode == "" {
 		macos.Notify("Hatch 备忘录", item.Title)
 	}
-	item.ReminderSentAt = time.Now().Unix()
-	item.UpdatedAt = item.ReminderSentAt
-	_, _ = st.SaveMemo(item)
 	a.emit("memo:reminder", item)
 }
 
@@ -234,15 +182,16 @@ func (a *App) SaveMemoSettings(filesDir string, retainDays int, autoCleanup bool
 	if err := os.MkdirAll(filesDir, 0o755); err != nil {
 		return err
 	}
-	a.mu.Lock()
-	a.cfg.Memo = config.MemoSettings{FilesDir: filesDir, RetainDays: retainDays, AutoCleanup: autoCleanup}
-	err := a.cfg.Save()
-	a.mu.Unlock()
+	err := a.updateConfig(func(cfg *config.Config) error {
+		cfg.Memo = config.MemoSettings{FilesDir: filesDir, RetainDays: retainDays, AutoCleanup: autoCleanup}
+		return nil
+	})
 	if err != nil {
 		return err
 	}
 	if autoCleanup {
-		_, _ = a.CleanupMemoFiles()
+		_, err = a.CleanupMemoFiles()
+		return err
 	}
 	return nil
 }
@@ -250,6 +199,8 @@ func (a *App) SaveMemoSettings(filesDir string, retainDays int, autoCleanup bool
 // ImportMemoAttachment copies a local file into the managed directory (or
 // wraps a URL as a link) and returns the attachment for the memo form.
 func (a *App) ImportMemoAttachment(sourcePath, label, kind string) (memo.Attachment, error) {
+	a.backupMu.Lock()
+	defer a.backupMu.Unlock()
 	return memo.ImportAttachment(sourcePath, label, kind, a.memoFilesDir())
 }
 
@@ -258,22 +209,7 @@ func (a *App) DeleteMemoAttachment(memoID, attachmentID string) (memo.Item, erro
 	if err != nil {
 		return memo.Item{}, err
 	}
-	item, ok := st.Memo(memoID)
-	if !ok {
-		return memo.Item{}, fmt.Errorf("memo not found: %s", memoID)
-	}
-	filesDir := a.memoFilesDir()
-	next := make([]memo.Attachment, 0, len(item.Attachments))
-	for _, att := range item.Attachments {
-		if att.ID == attachmentID {
-			memo.RemoveManagedFile(att, filesDir)
-			continue
-		}
-		next = append(next, att)
-	}
-	item.Attachments = next
-	item.UpdatedAt = time.Now().Unix()
-	return st.SaveMemo(item)
+	return st.DeleteAttachment(memoID, attachmentID, a.memoFilesDir())
 }
 
 func (a *App) OpenMemoAttachment(att memo.Attachment) error {
@@ -308,5 +244,9 @@ func (a *App) cleanupMemoFiles(force bool) (int, error) {
 	if err != nil {
 		return 0, err
 	}
-	return st.CleanupAttachments(settings.FilesDir, settings.RetainDays), nil
+	return st.CleanupAttachmentsChecked(settings.FilesDir, settings.RetainDays)
+}
+
+func (a *App) GetMemoAttachmentThumbnail(att memo.Attachment, maxDim int) (string, error) {
+	return memo.ThumbnailPreview(att, a.memoFilesDir(), maxDim)
 }

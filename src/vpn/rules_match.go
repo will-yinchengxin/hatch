@@ -43,8 +43,14 @@ func (m Manager) TestRule(input string, d RulesDraft) (RuleMatch, error) {
 	if err != nil {
 		return RuleMatch{}, err
 	}
-	sub := readSubscription(ctx.subPath)
-	_, runtime, _ := readRuntime(ctx.runtimePath)
+	sub, err := readSubscription(ctx.subPath)
+	if err != nil {
+		return RuleMatch{}, err
+	}
+	_, runtime, _, err := readRuntime(ctx.runtimePath)
+	if err != nil {
+		return RuleMatch{}, err
+	}
 	middle := sub.rules
 	if len(runtime) > 0 {
 		middle = stripCustom(runtime, ruleStrings(old.draft.Prepend), ruleStrings(old.draft.Append))
@@ -80,6 +86,36 @@ func parseTestInput(input string) (host, port string) {
 }
 
 func matchRules(input string, d RulesDraft, middle []string) RuleMatch {
+	return newRuleSnapshot(d, middle).match(input)
+}
+
+type sourcedRule struct {
+	rule   string
+	source string
+	pos    int
+}
+type ruleSnapshot struct {
+	draft RulesDraft
+	all   []sourcedRule
+}
+
+func newRuleSnapshot(d RulesDraft, middle []string) ruleSnapshot {
+	all := make([]sourcedRule, 0, len(d.Prepend)+len(middle)+len(d.Append))
+	for i, r := range ruleStrings(d.Prepend) {
+		all = append(all, sourcedRule{r, "custom", i + 1})
+	}
+	for i, r := range middle {
+		all = append(all, sourcedRule{r, "subscription", i + 1})
+	}
+	for i, r := range ruleStrings(d.Append) {
+		all = append(all, sourcedRule{r, "append", i + 1})
+	}
+
+	return ruleSnapshot{d, all}
+}
+
+func (snapshot ruleSnapshot) match(input string) RuleMatch {
+	d := snapshot.draft
 	res := RuleMatch{Input: input, Uncertain: []string{}}
 	res.Host, res.Port = parseTestInput(input)
 	var ip net.IP
@@ -120,23 +156,7 @@ func matchRules(input string, d RulesDraft, middle []string) RuleMatch {
 		}
 	}
 
-	type sourced struct {
-		rule   string
-		source string
-		pos    int
-	}
-	var all []sourced
-	for i, r := range ruleStrings(d.Prepend) {
-		all = append(all, sourced{r, "custom", i + 1})
-	}
-	for i, r := range middle {
-		all = append(all, sourced{r, "subscription", i + 1})
-	}
-	for i, r := range ruleStrings(d.Append) {
-		all = append(all, sourced{r, "append", i + 1})
-	}
-
-	for _, r := range all {
+	for _, r := range snapshot.all {
 		hit, certain := evalRule(r.rule, res.Host, ip, res.Port)
 		if !certain {
 			res.UncertainCount++

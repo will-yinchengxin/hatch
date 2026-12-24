@@ -30,6 +30,10 @@ func (m Manager) Profiles() ([]Profile, error) {
 	}
 
 	data, err := os.ReadFile(filepath.Join(dir, "profiles.yaml"))
+	return parseProfiles(data, err)
+}
+
+func parseProfiles(data []byte, err error) ([]Profile, error) {
 	if err != nil {
 		return nil, fmt.Errorf("读取 profiles.yaml 失败: %w", err)
 	}

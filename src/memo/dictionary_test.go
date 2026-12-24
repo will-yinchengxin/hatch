@@ -1,6 +1,11 @@
 package memo
 
-import "testing"
+import (
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+)
 
 func TestParseDictionaryLookup(t *testing.T) {
 	got := parseDictionaryLookup("resilient", []dictionaryEntry{{
@@ -29,5 +34,15 @@ func TestParseDictionaryLookup(t *testing.T) {
 	}
 	if len(got.Definitions) != 1 || len(got.Collocations) != 1 {
 		t.Fatalf("expected definition and example colocation: %#v", got)
+	}
+}
+
+func TestDictionaryLimit(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Write([]byte("[]" + strings.Repeat(" ", 2<<20)))
+	}))
+	defer server.Close()
+	if _, err := lookupWord("test", server.URL+"/"); err == nil || !strings.Contains(err.Error(), "exceeds") {
+		t.Fatalf("limit: %v", err)
 	}
 }

@@ -1,6 +1,7 @@
 import '@picocss/pico/css/pico.min.css';
 import './style.css';
 import Alpine from 'alpinejs';
+import { createKeyedLoader } from './lib/ipc-guard.js';
 import { leaderboardState } from './leaderboards.js';
 import { workbenchState } from './modules/workbench.js';
 import { aiState } from './modules/ai.js';
@@ -19,10 +20,13 @@ import {
   EventsOff,
   EventsOn,
   GetModuleSettings,
-  GetVPNStatus,
 } from './api.js';
 
 window.hatchApp = function () {
+  const reads = createKeyedLoader();
+  let cleanup;
+  let lifecycle = 0;
+  let watchingSelection = false;
   const app = {
     // ── State ──────────────────────────────────────────────────────────
     tab: 'ai',
@@ -38,37 +42,89 @@ window.hatchApp = function () {
     confirmResolve: null,
     confirmReturnFocus: null,
 
+    rootDestroyed: false,
+
     async init() {
-      this.setupOverlayKeys();
-      this.applyInitialRoute();
-      await this.loadModules({ init: true });
-      if (this.moduleOn('ai')) this.loadAntigravityUsage();
-      await this.loadConfig();
-      await this.loadRecentRuns();
-      await this.scanAll();
-      // Selection can change via list clicks, ⌘K, ↑/↓ or a restored state.
-      this.$watch('wbSelected', () => this.wbCheckHealth(this.wbCurrent));
-      this.wbCheckHealth(this.wbCurrent);
-      if (this.tab === 'scripts' && this.wbSubTab === 'env') this.envLoad();
-      this.loadDataPaths();
-      this.loadDocLinks();
-      this.loadAIProviders();
-      if (this.tab === 'ai') { this.loadAIHeroStats(); this.aiGo(this.aiSubTab); }
-      if (this.tab === 'memo') this.loadMemoModule();
-      if (this.tab === 'vpn') {
-        if (this.vpnSubTab !== 'overview') this.loadVPNOverview();
-        this.vpnGo(this.vpnSubTab, { initial: true });
-      }
-      if (this.tab === 'host') this.openHost();
+      if (cleanup) return;
+      window.__hatchRootCleanup?.();
+      const version = ++lifecycle;
+      this.rootDestroyed = false;
+      cleanup = () => this.destroy();
+      window.__hatchRootCleanup = cleanup;
       this.setupEvents();
+      this.applyInitialRoute();
+      this.setupOverlayKeys();
       this.setupModuleReload();
       this.setupSearchShortcuts();
       this.setupWorkbenchKeys();
-      clearInterval(window.__hatchStatusTimer);
-      window.__hatchStatusTimer = setInterval(() => this.refreshStatuses(), 3000);
-      if (this.modules.vpn) {
-        try { this.vpnStatus = await GetVPNStatus(); } catch (_) {}
+      // Selection can change via list clicks, ⌘K, ↑/↓ or a restored state.
+      if (!watchingSelection) {
+        this.$watch('wbSelected', () => {
+          if (!this.rootDestroyed) this.wbCheckHealth(this.wbCurrent);
+        });
+        watchingSelection = true;
       }
+      await Promise.all([this.loadModules({ init: true }), this.loadConfig({ basic: true })]);
+      if (version !== lifecycle) return;
+
+      if (this.moduleOn('ai')) {
+        this.loadAntigravityUsage();
+        this.loadDataPaths();
+        if (this.tab !== 'ai') this.loadAIProviders();
+      }
+      if (this.moduleOn('vpn') && this.tab !== 'vpn') this.loadVPNStatus();
+      if (this.tab === 'ai') {
+        this.aiGo(this.aiSubTab, { checked: true });
+        this.loadAIHeroStats();
+        if (!['overview', 'docs'].includes(this.aiSubTab)) this.loadDocLinks();
+        if (!['overview', 'connect'].includes(this.aiSubTab)) this.loadAIProviders();
+      } else if (this.tab === 'memo') {
+        this.loadMemoModule();
+      } else if (this.tab === 'vpn') {
+        this.vpnGo(this.vpnSubTab, { entering: true, checked: true });
+      } else if (this.tab === 'host') {
+        this.openHost(this.hostSubTab, { checked: true });
+      } else {
+        this.wbGo(this.wbSubTab, { checked: true });
+      }
+      this.startWorkbench();
+      this.loadConfigExtras();
+    },
+
+    destroy() {
+      if (!cleanup) return;
+      this.rootDestroyed = true;
+      lifecycle++;
+      this.setupEvents(false);
+      reads.clear();
+      const listeners = [
+        ['focus', '__hatchModuleReload'],
+        ['keydown', '__hatchOverlayKeys', true],
+        ['keyup', '__hatchOverlayKeys', true],
+        ['keydown', '__hatchSearchKeys', true],
+        ['keydown', '__hatchWbKeys'],
+      ];
+      for (const [type, key, capture] of listeners) window.removeEventListener(type, window[key], capture);
+      for (const [, key] of listeners) delete window[key];
+      document.removeEventListener('visibilitychange', window.__hatchVisibility);
+      delete window.__hatchVisibility;
+      if (window.__hatchRootCleanup === cleanup) delete window.__hatchRootCleanup;
+      cleanup = undefined;
+      this.destroyWorkbench();
+      this.stopVPNConnectionPolling();
+      this.clearVPNReads();
+      this.hostStopSampling();
+      this.clearHostProcessReads();
+      this.clearAITraceState();
+      this.clearSkillReads();
+      this.clearHookReads();
+      this.clearMemoReads();
+      for (const toast of this.toasts) clearTimeout(toast.timer);
+      this.toasts = [];
+      this.confirmResolve?.(false);
+      this.confirmResolve = null;
+      this.confirmReturnFocus = null;
+      this.confirmDialog.open = false;
     },
 
     // ── Modules (config.json "modules") ───────────────────────────────────
@@ -127,15 +183,15 @@ window.hatchApp = function () {
       if (previous === 'vpn' && tab !== 'vpn') this.stopVPNConnectionPolling();
       if (previous === 'host' && tab !== 'host') this.hostStopSampling();
       this.tab = tab;
+      if (previous === 'scripts' && tab !== 'scripts') this.closeHistory();
+      if (previous === 'ai' && tab !== 'ai') this.closeAITraceDetail();
+      this.syncServicePolling(tab === 'scripts');
       this.scrollPageTop();
       if (tab === 'ai') {
-        this.loadAITraces();
-        this.loadAIHeroStats();
         await this.aiGo(sub || this.aiSubTab, { checked: true });
+        this.loadAIHeroStats();
       } else if (tab === 'vpn') {
-        const destination = sub || this.vpnSubTab;
-        if (previous !== 'vpn' && destination !== 'overview') this.loadVPNOverview();
-        await this.vpnGo(destination, { initial: previous !== 'vpn', checked: true });
+        await this.vpnGo(sub || this.vpnSubTab, { entering: previous !== 'vpn', checked: true });
       } else if (tab === 'memo') {
         await this.memoGo(sub || this.memoSubTab, { checked: true });
       } else if (tab === 'host') {
@@ -152,7 +208,8 @@ window.hatchApp = function () {
     // tab is switched — init() itself loads the landing page.
     async loadModules({ init = false } = {}) {
       try {
-        const m = await GetModuleSettings();
+        const m = await reads.load('modules', GetModuleSettings);
+        if (this.rootDestroyed) return;
         if (m) {
           this.modules = {
             workbench: m.workbench !== false,
@@ -163,6 +220,8 @@ window.hatchApp = function () {
           };
         }
       } catch (_) {}
+      if (this.rootDestroyed) return;
+      this.syncServicePolling();
       if (this.moduleOn(this.tab)) return;
       const next = ['ai', 'scripts', 'vpn', 'memo', 'host'].find(t => this.moduleOn(t)) || 'scripts';
       if (init) {
@@ -178,6 +237,13 @@ window.hatchApp = function () {
       if (window.__hatchModuleReload) window.removeEventListener('focus', window.__hatchModuleReload);
       window.__hatchModuleReload = () => this.loadModules();
       window.addEventListener('focus', window.__hatchModuleReload);
+      window.__hatchVisibility = () => {
+        this.syncServicePolling(!document.hidden);
+        if (document.hidden) this.stopVPNConnectionPolling();
+        else if (this.vpnConnections.polling) this.pollVPNConnections();
+        this.hostSamplingChanged();
+      };
+      document.addEventListener('visibilitychange', window.__hatchVisibility);
     },
 
     applyInitialRoute() {
@@ -215,8 +281,10 @@ window.hatchApp = function () {
     },
 
     // ── Events ─────────────────────────────────────────────────────────
-    setupEvents() {
-      EventsOff('executor:log', 'executor:done', 'executor:status', 'ai:trace', 'memo:reminder', 'host:storage:progress', 'host:caffeinate:changed', 'host:alert');
+    setupEvents(enable = true) {
+      EventsOff('executor:log', 'executor:done', 'executor:status', 'workbench:scan-warning',
+        'ai:trace', 'memo:reminder', 'host:storage:progress', 'host:caffeinate:changed', 'host:alert');
+      if (!enable) return;
       EventsOn('host:storage:progress', progress => {
         if (this.hostStorageBusy) this.hostStorageProgress = progress;
       });
@@ -224,44 +292,27 @@ window.hatchApp = function () {
       EventsOn('host:alert', alert => {
         if (this.moduleOn('host')) this.showError(alert.message);
       });
-      EventsOn('ai:trace', (trace) => {
-        this.aiTraces = [trace, ...this.aiTraces].slice(0, 50);
-      });
+      EventsOn('ai:trace', trace => this.mergeLiveTrace(trace));
 
-      EventsOn('memo:reminder', (item) => {
+      EventsOn('memo:reminder', item => {
         this.showSuccess(`备忘提醒：${item.title || '待办事项'}`);
-        this.loadMemoModule({ includeSettings: false });
+        this.onMemoReminder(item);
       });
 
-      EventsOn('executor:log', (ev) => {
-        const { id, line, stream } = ev;
-        if (!this.scriptLogs[id]) this.scriptLogs[id] = [];
-        this.scriptLogs[id].push({ line, stream });
-        if (this.scriptLogs[id].length > 500) {
-          this.scriptLogs[id] = this.scriptLogs[id].slice(-500);
-        }
-        this.scrollLog(id);
-      });
+      EventsOn('executor:log', ev => this.queueScriptLog(ev));
 
-      EventsOn('executor:done', (ev) => {
+      EventsOn('executor:done', ev => {
         delete this.runningSet[ev.id];
         this.runningSet = { ...this.runningSet };
         this.scriptExitCodes = { ...this.scriptExitCodes, [ev.id]: ev.exitCode };
-        this.loadRecentRuns();
-        if (this.historyTarget?.path === ev.id && this.wbPane === 'history') this.openHistory(this.historyTarget);
-      });
-
-      EventsOn('executor:status', (ev) => {
-        this.statuses = { ...this.statuses, [ev.id]: ev.status };
-        if (ev.status === 'running') {
-          if (!this.runningSet[ev.id] && this.allScripts.some(script => script.path === ev.id && script.type === 'oneshot')) {
-            this.runningSet = { ...this.runningSet, [ev.id]: true };
-          }
-        } else {
-          delete this.runningSet[ev.id];
-          this.runningSet = { ...this.runningSet };
+        this.loadRecentRuns({ afterWrite: true });
+        if (this.historyTarget?.path === ev.id && this.wbPane === 'history') {
+          this.openHistory(this.historyTarget, { refresh: true });
         }
       });
+
+      EventsOn('executor:status', ev => this.onScriptStatus(ev));
+      EventsOn('workbench:scan-warning', warnings => this.onWorkbenchScanWarning(warnings));
     },
 
     get topModal() {
@@ -295,6 +346,7 @@ window.hatchApp = function () {
         }
         if (e.key !== 'Escape') {
           this.handleViewShortcut(e);
+          if (!e.defaultPrevented) this.reviewKey(e);
           return;
         }
         if (e.repeat && escapeConsumed) {
@@ -311,7 +363,7 @@ window.hatchApp = function () {
         else if (scopedSearch && search.dataset.clearSearch !== 'overlay') close = () => {};
         else if (modal) close = () => this[modal.dataset.escapeModal]();
         else if (this.searchOpen) close = () => this.closeSearchBar();
-        else if (this.quickAIOpen) close = () => { this.quickAIOpen = false; };
+        else if (this.quickAIOpen) close = () => this.toggleQuickAI();
         else if (this.tab === 'memo' && this.vocabDraft) close = () => this.closeVocabDetail();
         else if (this.tab === 'memo' && this.memoDraft) close = () => this.closeMemoDetail();
         if (!close) return;
@@ -403,9 +455,10 @@ window.hatchApp = function () {
 
     showError(msg) { this.pushToast('error', msg, 6000); },
     showSuccess(msg) { this.pushToast('success', msg, 3000); },
+    showWarning(msg) { this.pushToast('warning', msg, 6000); },
 
     pushToast(type, message, duration) {
-      if (!message) return;
+      if (!message || this.rootDestroyed) return;
       const id = ++this.nextToastID;
       this.toasts.push({ id, type, message, remaining: duration, timer: null, deadline: 0 });
       this.resumeToast(this.toasts[this.toasts.length - 1]);
@@ -496,15 +549,14 @@ window.hatchApp = function () {
           }
         } else if (tab === 'vpn') {
           this.refreshVPNStatus();
-          await this.vpnGo(sub, { initial: true, checked: true });
+          await this.vpnGo(sub, { refresh: true, checked: true });
         } else if (tab === 'memo') {
           await this.loadMemoModule();
         } else if (tab === 'host') {
           this.refreshHostPage();
         } else if (tab === 'ai') {
-          this.loadAITraces();
-          this.loadAIHeroStats();
           await this.aiGo(sub, { checked: true });
+          this.loadAIHeroStats();
         }
       } finally {
         this.headerRefreshing = false;

@@ -78,3 +78,58 @@ func TestMCPCodexToggleThroughApp(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestClaudeParkBeforeRemoveAndRollback(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("ZDOTDIR", home)
+	t.Setenv("PATH", home)
+	client := filepath.Join(home, ".claude.json")
+	original := "{\"mcpServers\":{\"safe\":{\"command\":\"fake-server\"}}}"
+	if err := os.WriteFile(client, []byte(original), 0600); err != nil {
+		t.Fatal(err)
+	}
+	a := NewApp()
+	a.cfg = config.Default()
+	key := mcp.Location{Client: mcp.ClientClaude, Scope: mcp.ScopeUser}.Key()
+	dir := fsutil.AppDataPath("mcp-parked")
+	if err := os.MkdirAll(filepath.Dir(dir), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(dir, []byte("block"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	cli := filepath.Join(home, "claude")
+	mock := "#!/bin/sh\n[ -s \"$HOME/Library/Application Support/Hatch/mcp-parked/safe.json\" ] || exit 9\n[ -s \"$HOME/Library/Application Support/Hatch/config.json\" ] || exit 10\necho seen > \"$HOME/called\"\n"
+	writeCLI := func(action string) {
+		if err := os.WriteFile(cli, []byte(mock+action), 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeCLI("exit 1\n")
+	if err := a.SetMCPEnabled("safe", key, false); err == nil {
+		t.Fatal("parking failure swallowed")
+	}
+	if _, err := os.Stat(filepath.Join(home, "called")); !os.IsNotExist(err) {
+		t.Fatal("removed before save")
+	}
+	if err := os.Remove(dir); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.SetMCPEnabled("safe", key, false); err == nil || a.mcpParked("safe", key) != "" {
+		t.Fatal("CLI failure did not roll back")
+	}
+	if _, err := os.Stat(filepath.Join(home, "called")); err != nil {
+		t.Fatal("missing durable copy at CLI invocation")
+	}
+	if b, _ := os.ReadFile(client); string(b) != original {
+		t.Fatal("client changed")
+	}
+	writeCLI("echo '{}' > \"$HOME/.claude.json\"\n")
+	if err := a.SetMCPEnabled("safe", key, false); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(a.mcpParked("safe", key), "fake-server") {
+		t.Fatal("lost parked entry")
+	}
+}

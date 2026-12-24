@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"hatch/core/backup"
 	"hatch/core/fsutil"
 )
 
@@ -45,7 +46,7 @@ func (m Manager) exportBackup(prefix string) (BackupResult, error) {
 				return walkErr
 			}
 			if path != clashDir && d.IsDir() {
-				if d.Name() == "logs" || path == backupDir {
+				if strings.HasPrefix(d.Name(), ".hatch-restore-") || d.Name() == "logs" || path == backupDir {
 					return filepath.SkipDir
 				}
 				return nil
@@ -104,6 +105,9 @@ func (m Manager) PreviewBackup(zipPath string) (BackupPreview, error) {
 	}
 	defer r.Close()
 
+	if err := backup.CheckZIP(r.File); err != nil {
+		return BackupPreview{}, err
+	}
 	preview := BackupPreview{Path: zipPath}
 	keySet := map[string]bool{}
 	hasConfig := false
@@ -157,11 +161,11 @@ func (m Manager) ImportBackup(zipPath string) (string, error) {
 		}
 	}
 
-	r, err := zip.OpenReader(zipPath)
+	plan, err := backup.PrepareTree(zipPath, clashDir)
 	if err != nil {
-		return "", fmt.Errorf("打开 zip 失败: %w", err)
+		return "", err
 	}
-	defer r.Close()
+	defer plan.Close()
 
 	if canBackupCurrent {
 		backup, err := m.exportBackup("clash-verge-pre-restore-")
@@ -171,16 +175,10 @@ func (m Manager) ImportBackup(zipPath string) (string, error) {
 		backupNote = "；恢复前备份: " + backup.Path
 	}
 
-	restored := 0
-	for _, f := range r.File {
-		name := filepath.Clean(f.Name)
-		if !f.Mode().IsRegular() || !validBackupPath(name) {
-			continue
-		}
-		if err := restoreBackupEntry(clashDir, name, f); err != nil {
-			return "", fmt.Errorf("恢复 %s 失败（已恢复 %d 个文件%s）: %w", name, restored, backupNote, err)
-		}
-		restored++
+	result, err := plan.Commit()
+	restored := result.Count
+	if err != nil {
+		return "", fmt.Errorf("恢复失败（已恢复 %d 个文件%s）: %w", restored, backupNote, err)
 	}
 	if restored == 0 {
 		return "", fmt.Errorf("备份没有可恢复的文件")
@@ -191,35 +189,6 @@ func (m Manager) ImportBackup(zipPath string) (string, error) {
 
 func validBackupPath(name string) bool {
 	return name != "." && filepath.IsLocal(name)
-}
-
-func restoreBackupEntry(root, name string, entry *zip.File) error {
-	dir := root
-	for _, part := range strings.Split(filepath.Dir(name), string(filepath.Separator)) {
-		dir = filepath.Join(dir, part)
-		if dir == root {
-			continue
-		}
-		if err := os.Mkdir(dir, 0o700); err != nil && !os.IsExist(err) {
-			return err
-		}
-		info, err := os.Lstat(dir)
-		if err != nil {
-			return err
-		}
-		if !info.IsDir() {
-			return fmt.Errorf("目标目录不可用: %s", dir)
-		}
-	}
-	return fsutil.AtomicWrite(filepath.Join(root, name), 0o600, func(out io.Writer) error {
-		in, err := entry.Open()
-		if err != nil {
-			return err
-		}
-		defer in.Close()
-		_, err = io.Copy(out, in)
-		return err
-	})
 }
 
 func isBackupName(name string) bool {

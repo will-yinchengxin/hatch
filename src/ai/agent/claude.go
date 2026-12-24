@@ -60,10 +60,7 @@ func WriteClaudeSettings(content string) error {
 	if err != nil {
 		return err
 	}
-	if err := fsutil.BackupIfExists(path); err != nil {
-		return err
-	}
-	return os.WriteFile(path, []byte(content), 0644)
+	return fsutil.WriteWithBackup(path, []byte(content), 0644)
 }
 
 // ReadClaudeCodeConfig reads the default model and applicable saved effort.

@@ -1,3 +1,23 @@
+/* Decorative signature stays beneath the app's overlays and never takes input. */
+.app-signature-watermark {
+  position: fixed;
+  right: 20px;
+  bottom: 14px;
+  z-index: 10;
+  width: 116px;
+  color: var(--text-muted);
+  opacity: 0.34;
+  pointer-events: none;
+  user-select: none;
+  -webkit-user-select: none;
+}
+.app-signature-mark { display: block; width: 100%; height: auto; }
+.app-signature-accent { fill: var(--primary); }
+
+@media (max-width: 760px) {
+  .app-signature-watermark { right: 12px; bottom: 10px; width: 94px; }
+}
+
 /* ── Header ───────────────────────────────────────────────────────────── */
 .app-header {
   display: flex;
@@ -225,6 +245,7 @@ button.active { background: var(--primary); border-color: var(--primary); color:
 
 .app-toast-error { --toast-accent: var(--red); }
 .app-toast-success { --toast-accent: var(--green); }
+.app-toast-warning { --toast-accent: var(--yellow); }
 
 .app-toast-icon {
   font-weight: 700;

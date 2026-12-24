@@ -13,9 +13,10 @@ import (
 
 // Store persists the scanned script list between app restarts.
 type Store struct {
-	mu   sync.RWMutex
-	path string
-	data storeData
+	mu     sync.RWMutex
+	path   string
+	data   storeData
+	byPath map[string]int
 }
 
 type storeData struct {
@@ -43,13 +44,28 @@ func New() (*Store, error) {
 // NewWithPath creates a store backed by the given file path.
 func NewWithPath(path string) (*Store, error) {
 	s := &Store{path: path}
-	if err := s.load(); err != nil {
+	if err := s.load(false); err != nil {
 		return nil, err
 	}
+	s.reindex()
 	return s, nil
 }
 
-func (s *Store) load() error {
+// ReloadStrict must not silently turn a failed restore into an empty cache.
+func ReloadStrict() (*Store, error) {
+	path, err := defaultPath()
+	if err != nil {
+		return nil, err
+	}
+	s := &Store{path: path}
+	if err := s.load(true); err != nil {
+		return nil, err
+	}
+	s.reindex()
+	return s, nil
+}
+
+func (s *Store) load(strict bool) error {
 	data, err := os.ReadFile(s.path)
 	if os.IsNotExist(err) {
 		return nil
@@ -59,6 +75,9 @@ func (s *Store) load() error {
 	}
 	// Corrupt JSON → start fresh rather than crash.
 	if err := json.Unmarshal(data, &s.data); err != nil {
+		if strict {
+			return err
+		}
 		s.data = storeData{}
 	}
 	return nil
@@ -140,5 +159,52 @@ func (s *Store) commit(next []config.ScriptMeta) error {
 		return err
 	}
 	s.data = data
+	s.reindex()
 	return nil
+}
+
+func (s *Store) reindex() {
+	s.byPath = make(map[string]int, len(s.data.Scripts))
+	for i, m := range s.data.Scripts {
+		if _, ok := s.byPath[m.Path]; !ok {
+			s.byPath[m.Path] = i
+		}
+	}
+}
+
+func (s *Store) Get(path string) (config.ScriptMeta, bool) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	i, ok := s.byPath[path]
+	if !ok {
+		return config.ScriptMeta{}, false
+	}
+	return s.data.Scripts[i].Clone(), true
+}
+
+// ReplaceDir commits a successful scan, including an empty result.
+func (s *Store) ReplaceDir(dir string, updates []config.ScriptMeta) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	next := make([]config.ScriptMeta, 0, len(s.data.Scripts))
+	for _, m := range s.data.Scripts {
+		if filepath.Dir(m.Path) != filepath.Clean(dir) {
+			next = append(next, m)
+		}
+	}
+	for _, m := range updates {
+		next = append(next, m.Clone())
+	}
+	return s.commit(next)
+}
+
+// SchedulePaths avoids cloning unrelated environment, arguments and presets.
+func (s *Store) SchedulePaths() []string {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	paths := make([]string, len(s.data.Scripts))
+	for i, m := range s.data.Scripts {
+		paths[i] = m.Path
+	}
+	return paths
 }

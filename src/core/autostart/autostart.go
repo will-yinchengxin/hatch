@@ -5,6 +5,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+
+	"hatch/core/fsutil"
 )
 
 const label = "com.hatch.app"
@@ -33,8 +35,10 @@ func SetEnabled(enabled bool) error {
 	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
 		return err
 	}
-	return os.WriteFile(p, []byte(plist(target)), 0o644)
+	return fsutil.AtomicWriteFile(p, []byte(plist(target)), 0o644)
 }
+
+func Path() string { return plistPath() }
 
 func plistPath() string {
 	home, _ := os.UserHomeDir()

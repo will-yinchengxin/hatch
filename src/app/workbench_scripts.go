@@ -1,41 +1,84 @@
 package app
 
 import (
+	"errors"
+	"path/filepath"
+	"slices"
+	"time"
+
 	"hatch/core/config"
+	"hatch/core/macos"
 	"hatch/workbench/executor"
 	"hatch/workbench/scanner"
-	"slices"
 )
 
 // ─── 工作台 · 脚本扫描与元信息 ───────────────────────────────────────────────
 
+var errScanRecovery = errors.New("备份待恢复，暂停扫描及写入脚本缓存")
+
 // ScanAll rescans every configured script directory and returns the full list.
 func (a *App) ScanAll() ([]config.ScriptMeta, error) {
+	return a.scanAll(a.emit)
+}
+
+func (a *App) scanAll(emit func(string, any)) ([]config.ScriptMeta, error) {
 	a.backupMu.Lock()
 	defer a.backupMu.Unlock()
 	a.mu.RLock()
+	if a.recoveryRequired {
+		a.mu.RUnlock()
+		return nil, errScanRecovery
+	}
 	dirs := make([]config.Directory, len(a.cfg.Directories))
 	copy(dirs, a.cfg.Directories)
 	overrides := config.CloneScriptMetas(a.cfg.OverrideMeta)
 	a.mu.RUnlock()
 
+	macos.InvalidateCLICache()
+	started := time.Now()
 	var all []config.ScriptMeta
+	var failures []error
+	var warnings []map[string]string
+	successes := 0
+	failed := map[string]bool{}
 	for _, d := range dirs {
 		if !d.IsScriptDir {
 			continue
 		}
 		scripts, err := scanner.ScanDir(d.Path, overrides)
 		if err != nil {
+			failures = append(failures, err)
+			warnings = append(warnings, map[string]string{"directory": d.Path, "error": err.Error()})
+			failed[filepath.Clean(d.Path)] = true
 			continue
 		}
+		successes++
 		all = append(all, scripts...)
 	}
-	a.trackServices(all)
-
+	scanned := all
 	if a.store != nil {
-		_ = a.store.Replace(all)
+		if len(failed) > 0 {
+			for _, m := range a.store.All() {
+				if failed[filepath.Dir(m.Path)] {
+					all = append(all, m)
+				}
+			}
+		}
+		if successes > 0 || len(failures) == 0 {
+			if err := a.store.Replace(all); err != nil {
+				warnings = append(warnings, map[string]string{"error": err.Error()})
+			}
+		}
 	}
-	go a.ApplyAllSchedules()
+	if len(failures) > 0 && successes == 0 && len(all) == 0 {
+		return nil, errors.Join(failures...)
+	}
+	if len(warnings) > 0 {
+		emit("workbench:scan-warning", warnings)
+	}
+	a.rememberSchedules(scanned, overrides, started)
+	a.trackServices(all)
+	a.requestSchedules()
 	return all, nil
 }
 
@@ -45,10 +88,15 @@ func (a *App) GetScriptsByDir(dirPath string) ([]config.ScriptMeta, error) {
 	a.backupMu.Lock()
 	defer a.backupMu.Unlock()
 	a.mu.RLock()
+	if a.recoveryRequired {
+		a.mu.RUnlock()
+		return nil, errScanRecovery
+	}
 	overrides := config.CloneScriptMetas(a.cfg.OverrideMeta)
 	order := slices.Clone(a.cfg.ScriptOrders[dirPath])
 	a.mu.RUnlock()
 
+	started := time.Now()
 	scripts, err := scanner.ScanDir(dirPath, overrides)
 	if err != nil {
 		return nil, err
@@ -56,78 +104,109 @@ func (a *App) GetScriptsByDir(dirPath string) ([]config.ScriptMeta, error) {
 	if len(order) > 0 {
 		scripts = scanner.ApplyOrder(scripts, order)
 	}
-	a.trackServices(scripts)
-
 	if a.store != nil {
-		_ = a.store.UpdateMetas(scripts)
+		if err := a.store.ReplaceDir(dirPath, scripts); err != nil {
+			return scripts, err
+		}
 	}
-	go a.ApplyAllSchedules()
+	a.rememberSchedules(scripts, overrides, started)
+	a.reconcileServices(scripts, filepath.Clean(dirPath))
+	a.requestSchedules()
 	return scripts, nil
 }
 
 // SaveScriptMeta stores user-edited metadata into config.OverrideMeta and
 // re-applies schedules (Schedule may have changed).
 func (a *App) SaveScriptMeta(meta config.ScriptMeta) error {
-	a.mu.Lock()
-	if a.cfg.OverrideMeta == nil {
-		a.cfg.OverrideMeta = make(map[string]config.ScriptMeta)
-	}
-	meta.ScheduleOverride = true
-	a.cfg.OverrideMeta[meta.Path] = meta.Clone()
-	err := a.cfg.Save()
-	a.mu.Unlock()
+	err := a.updateConfig(func(cfg *config.Config) error {
+		if cfg.OverrideMeta == nil {
+			cfg.OverrideMeta = make(map[string]config.ScriptMeta)
+		}
+		meta.ScheduleOverride = true
+		cfg.OverrideMeta[meta.Path] = meta.Clone()
+		return nil
+	})
 	if err != nil {
 		return err
 	}
-	go a.ApplyAllSchedules()
+	a.requestSchedules()
 	return nil
 }
 
 // SetScriptFavorite pins or unpins a script without touching other overrides.
 func (a *App) SetScriptFavorite(path string, favorite bool) error {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	if a.cfg.OverrideMeta == nil {
-		a.cfg.OverrideMeta = make(map[string]config.ScriptMeta)
-	}
-	ov, ok := a.cfg.OverrideMeta[path]
-	if !ok {
-		ov = config.ScriptMeta{Path: path}
-	}
-	ov.Favorite = favorite
-	a.cfg.OverrideMeta[path] = ov
-	return a.cfg.Save()
+	return a.updateConfig(func(cfg *config.Config) error {
+		if cfg.OverrideMeta == nil {
+			cfg.OverrideMeta = make(map[string]config.ScriptMeta)
+		}
+		ov, ok := cfg.OverrideMeta[path]
+		if !ok {
+			ov = config.ScriptMeta{Path: path}
+		}
+		ov.Favorite = favorite
+		cfg.OverrideMeta[path] = ov
+		return nil
+	})
 }
 
 // DeleteScriptMeta removes a user override so auto-detection resumes.
 func (a *App) DeleteScriptMeta(path string) error {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	if ov, ok := a.cfg.OverrideMeta[path]; ok && ov.Favorite {
-		a.cfg.OverrideMeta[path] = config.ScriptMeta{Path: path, Favorite: true}
-	} else {
-		delete(a.cfg.OverrideMeta, path)
-	}
-	if err := a.cfg.Save(); err != nil {
+	if err := a.updateConfig(func(cfg *config.Config) error {
+		if ov, ok := cfg.OverrideMeta[path]; ok && ov.Favorite {
+			cfg.OverrideMeta[path] = config.ScriptMeta{Path: path, Favorite: true}
+		} else {
+			delete(cfg.OverrideMeta, path)
+		}
+		return nil
+	}); err != nil {
 		return err
 	}
-	go a.ApplyAllSchedules()
+	a.requestSchedules()
 	return nil
 }
 
 // SaveScriptOrder persists the display order for scripts in a directory.
 func (a *App) SaveScriptOrder(dirPath string, paths []string) error {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	if a.cfg.ScriptOrders == nil {
-		a.cfg.ScriptOrders = make(map[string][]string)
-	}
-	a.cfg.ScriptOrders[dirPath] = slices.Clone(paths)
-	return a.cfg.Save()
+	return a.updateConfig(func(cfg *config.Config) error {
+		if cfg.ScriptOrders == nil {
+			cfg.ScriptOrders = make(map[string][]string)
+		}
+		cfg.ScriptOrders[dirPath] = slices.Clone(paths)
+		return nil
+	})
 }
 
 // trackServices creates a ServiceManager for every newly seen service script.
-func (a *App) trackServices(scripts []config.ScriptMeta) {
+func (a *App) trackServices(scripts []config.ScriptMeta) { a.reconcileServices(scripts, "") }
+
+func (a *App) reconcileServices(scripts []config.ScriptMeta, dir string) {
+	keep := make(map[string]bool)
+	for _, m := range scripts {
+		if m.Type == config.TypeService {
+			keep[m.Path] = true
+		}
+	}
+	// ServiceAction marks pending launches before releasing mu. Do PID I/O outside mu.
+	for path, sm := range a.serviceSnapshot() {
+		if keep[path] || dir != "" && filepath.Dir(path) != dir {
+			continue
+		}
+		a.mu.RLock()
+		epoch := a.serviceEpoch
+		busy := a.serviceBusy[path] > 0
+		a.mu.RUnlock()
+		if busy {
+			continue
+		}
+		if status, _ := sm.Status(); status == executor.StatusStopped {
+			a.mu.Lock()
+			if a.serviceEpoch == epoch && a.services[path] == sm {
+				delete(a.services, path)
+			}
+			a.mu.Unlock()
+		}
+	}
+
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	for _, s := range scripts {
@@ -162,11 +241,7 @@ func (a *App) scriptMetas(path string) (override config.ScriptMeta, hasOverride 
 	st := a.store
 	a.mu.RUnlock()
 	if st != nil {
-		for _, s := range st.All() {
-			if s.Path == path {
-				return override, hasOverride, s, true
-			}
-		}
+		scanned, hasScanned = st.Get(path)
 	}
-	return override, hasOverride, config.ScriptMeta{}, false
+	return
 }

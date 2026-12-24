@@ -3,6 +3,8 @@ package hostmonitor
 import (
 	"math"
 	"os"
+	"sync"
+	"sync/atomic"
 	"testing"
 )
 
@@ -29,4 +31,31 @@ func TestLiveSensors(t *testing.T) {
 		t.Fatal("fan speeds unavailable")
 	}
 	t.Logf("temperature=%.1f C fans=%v rpm", *temperature, fans)
+}
+
+func TestTemperatureOnlyCoalesces(t *testing.T) {
+	var calls atomic.Int32
+	s := sensorReader{readTemp: func() *float64 { calls.Add(1); return validTemperature(45) }, readFans: func() []int { panic("unexpected fan access") }}
+	var wg sync.WaitGroup
+	for i := 0; i < 20; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			v := s.temperatures()
+			if v == nil || *v != 45 {
+				t.Error("temperature")
+				return
+			}
+			*v = 0
+		}()
+	}
+	wg.Wait()
+	if calls.Load() != 1 {
+		t.Fatal(calls.Load())
+	}
+	s.temperature.invalidate()
+	s.readTemp = func() *float64 { return nil }
+	if s.temperatures() != nil {
+		t.Fatal("unsupported temperature fabricated")
+	}
 }

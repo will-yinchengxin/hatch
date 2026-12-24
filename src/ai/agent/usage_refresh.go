@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"hatch/core/fsutil"
 	"hatch/core/macos"
 )
 
@@ -147,11 +148,7 @@ func WriteClaudeUsageCache(path string, fiveHour, sevenDay ClaudeUsageWindow) er
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return err
 	}
-	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, append(data, '\n'), 0o644); err != nil {
-		return err
-	}
-	return os.Rename(tmp, path)
+	return fsutil.ReplaceFile(path, append(data, '\n'), 0600)
 }
 
 // utilizationPct converts a 0–1 utilization into a percentage with one decimal.

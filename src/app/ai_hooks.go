@@ -2,9 +2,10 @@ package app
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
+	"slices"
 	"sort"
-	"time"
 
 	"hatch/ai/hooks"
 	"hatch/ai/prompts"
@@ -32,20 +33,27 @@ func (a *App) GetHookTemplates() []config.HookDef {
 func (a *App) ListHooks() ([]config.HookDef, error) {
 	a.hookOpMu.Lock()
 	defer a.hookOpMu.Unlock()
-	a.mu.Lock()
-	if !a.cfg.HooksSeeded {
-		def := hooks.DefaultHello()
-		if conflict, err := hooks.ClaudeEntryExists(def); err == nil && !conflict {
-			if werr := hooks.WriteClaude(def, true); werr == nil {
-				def.EnabledInClaude = true
+	a.mu.RLock()
+	seeded := a.cfg.HooksSeeded
+	a.mu.RUnlock()
+	if !seeded {
+		err := a.updateExternal(func(cfg *config.Config, tx *externalEdit) error {
+			def := hooks.DefaultHello()
+			cfg.Hooks = append(cfg.Hooks, def)
+			cfg.HooksSeeded = true
+			err := tx.toggleHook(cfg, def.ID, hooks.TargetClaude, true)
+			if errors.Is(err, hooks.ErrConflict) {
+				return nil
 			}
+			return err
+		})
+		if err != nil {
+			return nil, err
 		}
-		a.cfg.Hooks = append(a.cfg.Hooks, def)
-		a.cfg.HooksSeeded = true
-		_ = a.cfg.Save()
 	}
+	a.mu.RLock()
 	out := hooks.Clone(a.cfg.Hooks)
-	a.mu.Unlock()
+	a.mu.RUnlock()
 	sort.Slice(out, func(i, j int) bool {
 		if out[i].UpdatedAt == out[j].UpdatedAt {
 			return out[i].ID < out[j].ID
@@ -71,18 +79,18 @@ func (a *App) SaveHook(hook config.HookDef) error {
 	if err != nil {
 		return err
 	}
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	for i, h := range a.cfg.Hooks {
-		if h.ID == hook.ID {
-			hook.EnabledInClaude = h.EnabledInClaude
-			hook.EnabledInCodex = h.EnabledInCodex
-			a.cfg.Hooks[i] = hook
-			return a.cfg.Save()
+	return a.updateConfig(func(cfg *config.Config) error {
+		for i, h := range cfg.Hooks {
+			if h.ID == hook.ID {
+				hook.EnabledInClaude = h.EnabledInClaude
+				hook.EnabledInCodex = h.EnabledInCodex
+				cfg.Hooks[i] = hook
+				return nil
+			}
 		}
-	}
-	a.cfg.Hooks = append(a.cfg.Hooks, hook)
-	return a.cfg.Save()
+		cfg.Hooks = append(cfg.Hooks, hook)
+		return nil
+	})
 }
 
 // DeleteHook removes a hook from the registry and from any target it was synced to.
@@ -92,35 +100,22 @@ func (a *App) DeleteHook(id string) error {
 	if !hooks.ValidID(id) {
 		return fmt.Errorf("invalid hook id")
 	}
-	a.mu.Lock()
-	removed, found := hooks.Find(a.cfg.Hooks, id)
-	if !found {
-		a.mu.Unlock()
+	return a.updateExternal(func(cfg *config.Config, tx *externalEdit) error {
+		if _, ok := hooks.Find(cfg.Hooks, id); !ok {
+			return nil
+		}
+		for _, target := range []string{hooks.TargetClaude, hooks.TargetCodex} {
+			path, err := hooks.TargetPath(target)
+			if err != nil {
+				return err
+			}
+			if err := tx.change(path, func() error { return hooks.RemoveFrom(path, id) }); err != nil {
+				return err
+			}
+		}
+		cfg.Hooks = slices.DeleteFunc(cfg.Hooks, func(h config.HookDef) bool { return h.ID == id })
 		return nil
-	}
-	keep := a.cfg.Hooks[:0]
-	for _, h := range a.cfg.Hooks {
-		if h.ID != id {
-			keep = append(keep, h)
-		}
-	}
-	a.cfg.Hooks = keep
-	err := a.cfg.Save()
-	remaining := hooks.Clone(a.cfg.Hooks)
-	a.mu.Unlock()
-	if err != nil {
-		return err
-	}
-
-	if removed.EnabledInClaude {
-		if err := hooks.WriteClaude(removed, false); err != nil {
-			return err
-		}
-	}
-	if removed.EnabledInCodex {
-		return hooks.WriteCodex(remaining)
-	}
-	return nil
+	})
 }
 
 // SetHookEnabled syncs (or removes) one hook to/from target ("claude" | "codex").
@@ -129,82 +124,22 @@ func (a *App) DeleteHook(id string) error {
 func (a *App) SetHookEnabled(id, target string, enabled bool) error {
 	a.hookOpMu.Lock()
 	defer a.hookOpMu.Unlock()
-	if !hooks.ValidID(id) {
-		return fmt.Errorf("invalid hook id")
-	}
-	if target != hooks.TargetClaude && target != hooks.TargetCodex {
-		return fmt.Errorf("unknown hook target: %s", target)
-	}
+	return a.updateExternal(func(cfg *config.Config, tx *externalEdit) error { return tx.toggleHook(cfg, id, target, enabled) })
+}
 
-	a.mu.RLock()
-	hook, found := hooks.Find(a.cfg.Hooks, id)
-	a.mu.RUnlock()
-	if !found {
-		return fmt.Errorf("hook not found: %s", id)
+func (tx *externalEdit) toggleHook(cfg *config.Config, id, target string, enabled bool) error {
+	path, err := hooks.TargetPath(target)
+	if err != nil {
+		return err
 	}
-
-	if enabled && !hooks.SupportedBy(hook.Event, target) {
-		label := "Codex"
-		if target == hooks.TargetClaude {
-			label = "Claude Code"
-		}
-		return fmt.Errorf("事件「%s」不被 %s 支持", hook.Event, label)
-	}
-
-	switch target {
-	case hooks.TargetClaude:
-		// Re-syncing an already-enabled hook (edit/update) overwrites its own marked handler.
-		if enabled && !hook.EnabledInClaude {
-			exists, err := hooks.ClaudeEntryExists(hook)
-			if err != nil {
-				return err
-			}
-			if exists {
-				return fmt.Errorf("Claude Code 配置中已存在匹配的手写钩子，已跳过以避免覆盖；如需 Hatch 接管请先在 ~/.claude/settings.json 中删除该条目")
-			}
-		}
-		if err := hooks.WriteClaude(hook, enabled); err != nil {
+	return tx.change(path, func() error {
+		result, err := hooks.SetEnabled(cfg.Hooks, id, target, enabled)
+		if err != nil {
 			return err
 		}
-	case hooks.TargetCodex:
-		if enabled && !hook.EnabledInCodex {
-			exists, err := hooks.CodexEntryExists(hook)
-			if err != nil {
-				return err
-			}
-			if exists {
-				return fmt.Errorf("Codex 配置中已存在匹配的手写钩子，已跳过以避免覆盖；如需 Hatch 接管请先在 ~/.codex/hooks.json 中删除该条目")
-			}
-		}
-		// Codex's file is regenerated from the whole registry with the flag applied.
-		a.mu.RLock()
-		list := hooks.Clone(a.cfg.Hooks)
-		a.mu.RUnlock()
-		for i := range list {
-			if list[i].ID == id {
-				list[i].EnabledInCodex = enabled
-			}
-		}
-		if err := hooks.WriteCodex(list); err != nil {
-			return err
-		}
-	}
-
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	for i := range a.cfg.Hooks {
-		if a.cfg.Hooks[i].ID != id {
-			continue
-		}
-		if target == hooks.TargetClaude {
-			a.cfg.Hooks[i].EnabledInClaude = enabled
-		} else {
-			a.cfg.Hooks[i].EnabledInCodex = enabled
-		}
-		a.cfg.Hooks[i].UpdatedAt = time.Now().Unix()
-		break
-	}
-	return a.cfg.Save()
+		cfg.Hooks = result.Hooks
+		return nil
+	})
 }
 
 // SuggestHookFromDescription asks the configured AI to draft a command hook

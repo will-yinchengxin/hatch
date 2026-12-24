@@ -1,52 +1,57 @@
 package memo
 
 import (
-	"encoding/json"
 	"errors"
-	"os"
+	"fmt"
 	"path/filepath"
+	"time"
 )
 
-// Restore prevents memo updates while a backup writes the store. Managed
-// attachments are flat and use unique names, so restored files can be moved
-// between configured attachment roots.
-func (s *Store) Restore(filesDir string, restore func() (int, error)) (int, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	count, restoreErr := restore()
-	if count == 0 {
-		return 0, restoreErr
-	}
-	raw, err := os.ReadFile(s.path)
-	if os.IsNotExist(err) {
-		return count, restoreErr
-	}
-	if err != nil {
-		return count, errors.Join(restoreErr, err)
-	}
-	var restored Data
-	if err := json.Unmarshal(raw, &restored); err != nil {
-		return count, errors.Join(restoreErr, err)
-	}
-	s.data = restored
-	rebased := false
-	for i := range s.data.Memos {
-		for j := range s.data.Memos[i].Attachments {
-			att := &s.data.Memos[i].Attachments[j]
+// Rebase preserves monthly ImportAttachment folders and older flat copies.
+func (d *Data) Rebase(root string) error {
+	for i := range d.Memos {
+		for j := range d.Memos[i].Attachments {
+			att := &d.Memos[i].Attachments[j]
 			if att.ManagedPath == "" {
 				continue
 			}
-			path := filepath.Join(filesDir, filepath.Base(att.ManagedPath))
-			if path != att.ManagedPath {
-				if info, err := os.Lstat(path); err == nil && info.Mode().IsRegular() {
-					att.ManagedPath = path
-					rebased = true
-				}
+			base := filepath.Base(att.ManagedPath)
+			if base == "." || base == ".." || base == "/" {
+				return fmt.Errorf("invalid managed attachment path")
 			}
+			month := filepath.Base(filepath.Dir(att.ManagedPath))
+			if date, err := time.Parse("2006-01", month); err == nil && date.Format("2006-01") == month {
+				base = filepath.Join(month, base)
+			}
+			att.ManagedPath = filepath.Join(root, base)
 		}
 	}
-	if rebased {
-		restoreErr = errors.Join(restoreErr, s.saveLocked())
+	return nil
+}
+
+// ErrRecoveryRequired freezes mutations when the disk snapshot is uncertain.
+var ErrRecoveryRequired = errors.New("备忘录存储需人工恢复")
+
+// Restore holds the same lock as attachment quarantine and metadata writes.
+// The transaction invokes reload before releasing its rollback evidence.
+func (s *Store) Restore(transaction func(reload func() error) error) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	candidate := &Store{path: s.path}
+	if err := transaction(candidate.load); err != nil {
+		if errors.Is(err, ErrRecoveryRequired) {
+			s.readOnly = err
+		}
+		return err
 	}
-	return count, restoreErr
+	s.data = candidate.data
+	s.readOnly = nil
+	return nil
+}
+
+// WithSnapshot prevents export from observing quarantined files.
+func (s *Store) WithSnapshot(export func() error) error {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return export()
 }

@@ -8,6 +8,7 @@ import {
   ParseMCPInput,
   PreviewMCPApply,
   ProbeMCP,
+  ProbeMCPBatch,
   RemoveMCPEntry,
   SearchMCPRegistry,
   SetMCPDisabledTools,
@@ -116,6 +117,7 @@ export function mcpState() {
     },
 
     async probeMCPEntry(row, e, quiet = false) {
+      if (this.mcpProbingAll) return;
       return this.mcpRun(row.name, e.locationKey, 'probe', async () => {
         try {
           const res = await ProbeMCP(row.name, e.locationKey);
@@ -141,27 +143,51 @@ export function mcpState() {
     },
 
     async probeAllMCP() {
-      if (this.mcpProbingAll || this.mcpLoading || this.mcpCLILoading) return;
-      const targets = [];
-      for (const r of this.filteredMCPRows) {
-        for (const e of r.entries) {
-          const clientMatches = !this.skillClients.some(client => client.id === this.mcpFilter) || e.location.client === this.mcpFilter;
-          if (clientMatches && !e.readOnly && !e.stale && e.enabled) targets.push([r, e]);
+      if (this.mcpProbingAll || this.mcpLoading || this.mcpCLILoading ||
+          Object.keys(this.mcpBusy).some(key => key.endsWith('|probe'))) return;
+      const targets = new Set();
+      const filterByClient = this.skillClients.some(client => client.id === this.mcpFilter);
+      for (const row of this.filteredMCPRows) {
+        for (const entry of row.entries) {
+          const clientMatches = !filterByClient || entry.location.client === this.mcpFilter;
+          if (clientMatches && !entry.readOnly && !entry.stale && entry.enabled) {
+            targets.add(`${row.name}|${entry.locationKey}`);
+          }
         }
       }
-      if (!targets.length) { this.showError('没有可测试的已启用 MCP'); return; }
-      this.mcpProbeProgress = { done: 0, total: targets.length };
+      const keys = [...targets];
+      if (!keys.length) { this.showError('没有可测试的已启用 MCP'); return; }
+      return this.probeMCPKeys(keys);
+    },
+
+    async probeMCPKeys(keys, { quiet = false } = {}) {
+      if (this.mcpProbingAll) return;
+      this.mcpProbeProgress = { done: 0, total: keys.length };
       this.mcpProbingAll = true;
-      let ok = 0;
       try {
-        for (const [r, e] of targets) {
-          const res = await this.probeMCPEntry(r, e, true);
-          if (res && res.status === 'ok') ok++;
-          this.mcpProbeProgress.done++;
+        const results = await ProbeMCPBatch(keys);
+        const inventory = this.mcpInventory;
+        if (inventory) {
+          this.mcpInventory = {
+            ...inventory,
+            rows: inventory.rows.map(row => ({
+              ...row,
+              entries: row.entries.map(entry => {
+                const probe = results?.[`${row.name}|${entry.locationKey}`];
+                return probe ? { ...entry, probe } : entry;
+              }),
+            })),
+          };
         }
+        this.mcpProbeProgress.done = keys.length;
+        if (!quiet) {
+          const failures = keys.filter(key => results?.[key]?.status !== 'ok').length;
+          if (failures) this.showError(`已测试 ${keys.length} 项，${failures} 项未通过`);
+          else this.showSuccess(`已测试 ${keys.length} 项，全部连接成功`);
+        }
+      } catch (error) {
+        this.showError(`批量测试失败: ${error}`);
       } finally { this.mcpProbingAll = false; }
-      const bad = targets.length - ok;
-      bad ? this.showError(`已测试 ${targets.length} 项，${bad} 项未通过`) : this.showSuccess(`已测试 ${targets.length} 项，全部连接成功`);
     },
 
     async removeMCPEntry(row, e) {
@@ -490,7 +516,11 @@ export function mcpState() {
         if (row) {
           this.mcpExpanded = { ...this.mcpExpanded, [row.name]: true };
           const keys = new Set(req.targets.map(t => this.mcpLocKey(t)));
-          for (const e of row.entries) if (keys.has(e.locationKey) && e.enabled) this.probeMCPEntry(row, e, true);
+          const targets = row.entries.filter(entry => keys.has(entry.locationKey) && entry.enabled);
+          if (targets.length === 1) this.probeMCPEntry(row, targets[0], true);
+          else if (targets.length > 1) {
+            this.probeMCPKeys(targets.map(entry => `${row.name}|${entry.locationKey}`), { quiet: true });
+          }
         }
       } catch (err) {
         this.showError(`写入失败: ${err}`);

@@ -1,12 +1,20 @@
 package executor
 
 import (
+	"encoding/json"
+	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
+	"syscall"
 	"testing"
 	"time"
+	"unicode/utf8"
+
+	"hatch/core/macos"
 )
 
 // TestMain points HOME at a temp dir so run-history archives written by the
@@ -153,7 +161,7 @@ func TestServiceManager_StartStop(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	svc := NewServiceManager(script, pidFile, nil)
+	svc := newManagedServiceManager(script, pidFile, nil)
 
 	if err := svc.Start(nil); err != nil {
 		t.Fatalf("start: %v", err)
@@ -187,7 +195,7 @@ func TestServiceManager_DoubleStart(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	svc := NewServiceManager(script, pidFile, nil)
+	svc := newManagedServiceManager(script, pidFile, nil)
 	if err := svc.Start(nil); err != nil {
 		t.Fatal(err)
 	}
@@ -199,7 +207,7 @@ func TestServiceManager_DoubleStart(t *testing.T) {
 	}
 }
 
-func TestServiceManager_StaleStopCleansUp(t *testing.T) {
+func TestServiceManager_StaleStatusReadOnly(t *testing.T) {
 	dir := t.TempDir()
 	pidFile := filepath.Join(dir, "stale.pid")
 	// Write a PID that definitely doesn't exist
@@ -207,13 +215,13 @@ func TestServiceManager_StaleStopCleansUp(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	svc := NewServiceManager("/nonexistent", pidFile, nil)
+	svc := newManagedServiceManager("/nonexistent", pidFile, nil)
 	status, _ := svc.Status()
 	if status != StatusStopped {
 		t.Errorf("stale pid should report stopped, got %s", status)
 	}
-	if _, err := os.Stat(pidFile); !os.IsNotExist(err) {
-		t.Error("stale pidfile should have been removed")
+	if _, err := os.Stat(pidFile); err != nil {
+		t.Error("status mutated a legacy file")
 	}
 }
 
@@ -225,7 +233,7 @@ func TestServiceManager_Restart(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	svc := NewServiceManager(script, pidFile, nil)
+	svc := newManagedServiceManager(script, pidFile, nil)
 	if err := svc.Start(nil); err != nil {
 		t.Fatal(err)
 	}
@@ -271,7 +279,7 @@ func runOneshotWithTestEmitter(id, scriptPath string, args []string, em *testEmi
 }
 
 // A start branch that backgrounds the real server and exits (the common
-// `nohup … &` shape) must stay "running", and stop must reach the script.
+// `nohup … &` shape) stays visible, but its leader no longer proves identity.
 func TestServiceManager_DaemonizingStartAndScriptStop(t *testing.T) {
 	dir := t.TempDir()
 	script := filepath.Join(dir, "svc.sh")
@@ -280,24 +288,35 @@ func TestServiceManager_DaemonizingStartAndScriptStop(t *testing.T) {
 	if err := os.WriteFile(script, []byte(body), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	svc := NewServiceManager(script, filepath.Join(dir, "svc.pid"), nil)
+	svc := newManagedServiceManager(script, filepath.Join(dir, "svc.pid"), nil)
 	svc.Configure([]string{"start", "stop"}, "")
 	if err := svc.Start(nil); err != nil {
 		t.Fatal(err)
 	}
-	time.Sleep(700 * time.Millisecond) // the start branch itself has exited by now
-	if st, _ := svc.Status(); st != StatusRunning {
-		t.Fatalf("backgrounded child should keep the service running, got %s", st)
+	pid, err := svc.pidFromFile()
+	if err != nil || pid <= 1 {
+		t.Fatal("lost daemon group", err)
 	}
-	if err := svc.Stop(); err != nil {
-		t.Fatal(err)
+	defer syscall.Kill(-pid, syscall.SIGKILL)
+	deadline := time.Now().Add(5 * time.Second)
+	for syscall.Kill(pid, 0) != syscall.ESRCH || macos.ProcessStartTime(pid) != 0 {
+		if time.Now().After(deadline) {
+			t.Fatal("start branch did not exit")
+		}
+		time.Sleep(10 * time.Millisecond)
 	}
-	if _, err := os.Stat(marker); err != nil {
-		t.Error("stop should run the script's stop branch")
+	if st, group := svc.Status(); st != StatusRunning || group != pid {
+		t.Fatalf("lost leaderless group %d: %s", pid, st)
+	}
+	if err := svc.Stop(); err == nil || !strings.Contains(err.Error(), "归属") {
+		t.Fatalf("unverifiable leader: %v", err)
+	}
+	if _, err := os.Stat(marker); !os.IsNotExist(err) {
+		t.Error("unverified stop branch ran")
 	}
 	time.Sleep(200 * time.Millisecond)
-	if st, _ := svc.Status(); st != StatusStopped {
-		t.Errorf("expected stopped after Stop, got %s", st)
+	if st, _ := svc.Status(); st != StatusRunning {
+		t.Errorf("unverified group was killed: %s", st)
 	}
 }
 
@@ -313,7 +332,7 @@ func TestServiceManager_ScriptOwnedPidFile(t *testing.T) {
 	if err := os.WriteFile(own, []byte(strconv.Itoa(os.Getpid())), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	svc := NewServiceManager(filepath.Join(dir, "none.sh"), filepath.Join(dir, "hatch.pid"), nil)
+	svc := newManagedServiceManager(filepath.Join(dir, "none.sh"), filepath.Join(dir, "hatch.pid"), nil)
 	svc.Configure(nil, own)
 	if st, _ := svc.Status(); st != StatusRunning {
 		t.Errorf("live pid in the script's own pid file should count as running, got %s", st)
@@ -336,5 +355,473 @@ func TestRunOneshotStreamsLongOutput(t *testing.T) {
 	}
 	if len(result.Stdout) > 64<<10 || !strings.HasSuffix(result.Stdout, "after\n") {
 		t.Fatal("captured stdout must have a bounded tail")
+	}
+}
+
+func TestServicePIDGuardsAndConcurrentStart(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "test.pid")
+	script := filepath.Join(dir, "svc.sh")
+	if err := os.WriteFile(script, []byte("#!/bin/sh\nexec /bin/sleep 30\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	svc := newManagedServiceManager(script, path, nil)
+	for _, raw := range []string{"-1", "0", "1", "4294967297", "abc", "999999999\n{\"Script\":\"another\"}"} {
+		if err := os.WriteFile(path, []byte(raw), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if svc.Stop() == nil || svc.Restart(nil) == nil {
+			t.Fatal("accepted invalid PID or owner", raw)
+		}
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	defer svc.Stop()
+	result := make(chan error, 2)
+	for range 2 {
+		go func() { result <- newManagedServiceManager(script, path, nil).Start(nil) }()
+	}
+	if a, b := <-result, <-result; (a == nil) == (b == nil) {
+		t.Fatalf("expected one winner: %v %v", a, b)
+	}
+	for p, mode := range map[string]os.FileMode{dir: 0700, path: 0600} {
+		if info, err := os.Stat(p); err != nil || info.Mode().Perm() != mode {
+			t.Fatal(info, err)
+		}
+	}
+	pid, err := svc.pidFromFile()
+	if err != nil {
+		t.Fatal(err)
+	}
+	saved, _ := os.ReadFile(path)
+	if !strings.HasPrefix(string(saved), strconv.Itoa(pid)+"\n") {
+		t.Fatal("missing decimal PID")
+	}
+	if err := os.WriteFile(path, []byte(fmt.Sprintf("%d\n{\"Script\":%q,\"Started\":1}", pid, script)), 0600); err != nil {
+		t.Fatal(err)
+	}
+	rejected := svc.Stop()
+	if err := os.WriteFile(path, saved, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if rejected == nil || !macos.ProcessGroupAlive(pid) {
+		t.Fatal("reused PID was signalled")
+	}
+	if err := svc.Stop(); err != nil {
+		t.Fatal(err)
+	}
+	ext := filepath.Join(dir, "external.pid")
+	if err := os.WriteFile(ext, []byte("1"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	external := NewServiceManager(script, ext, nil)
+	if external.pidFile == ext || external.scriptPidFile != ext {
+		t.Fatal("external PID classified as managed")
+	}
+	svc.Configure(nil, ext)
+	if err := svc.Stop(); err != nil {
+		t.Fatal(err)
+	}
+	if b, _ := os.ReadFile(ext); string(b) != "1" {
+		t.Fatal("modified external PID")
+	}
+}
+
+func TestStopTimeoutRetainsPID(t *testing.T) {
+	dir := t.TempDir()
+	svc := newManagedServiceManager(filepath.Join(dir, "slow"), filepath.Join(dir, "slow.pid"), nil)
+	svc.stopTimeout = 100 * time.Millisecond
+	if err := os.WriteFile(svc.scriptPath, []byte("#!/bin/sh\ntrap '' TERM\necho ready\nexec /bin/sleep 30\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.Start(nil); err != nil {
+		t.Fatal(err)
+	}
+	pid, err := svc.pidFromFile()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = syscall.Kill(-pid, syscall.SIGKILL); svc.stopTimeout = time.Second; _ = svc.Stop() }()
+	until := time.Now().Add(5 * time.Second)
+	for {
+		b, _ := os.ReadFile(svc.logFile())
+		if strings.Contains(string(b), "ready") {
+			break
+		}
+		if time.Now().After(until) {
+			t.Fatal("no startup marker")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if err := svc.Restart(nil); err == nil || !strings.Contains(err.Error(), "timeout") {
+		t.Fatalf("restart: %v", err)
+	}
+	if current, err := svc.pidFromFile(); err != nil || current != pid || !macos.ProcessGroupAlive(pid) {
+		t.Fatal("lost PID after timeout")
+	}
+}
+
+func TestStartupPIDWriteFailure(t *testing.T) {
+	dir := t.TempDir()
+	pidFile := filepath.Join(dir, "broken.pid")
+	em := NewEmitter(func(_ string, p any) {
+		if _, ok := p.(LogEvent); ok {
+			if err := os.Mkdir(pidFile, 0700); err != nil {
+				t.Error(err)
+			}
+		}
+	})
+	svc := newManagedServiceManager("/bin/sleep", pidFile, em)
+	if err := svc.Start([]string{"30"}); err == nil || !strings.Contains(err.Error(), "write pidfile") {
+		t.Fatalf("expected rollback: %v", err)
+	}
+}
+
+func TestHistoryBeforeDoneAndConcurrentPrune(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	path := "/bin/echo"
+	notified := false
+	em := NewEmitter(func(_ string, p any) {
+		if _, ok := p.(DoneEvent); !ok {
+			return
+		}
+		notified = true
+		runs, err := ListRuns(path)
+		if err != nil || len(runs) != 1 {
+			t.Fatalf("done before archive: %v %v", runs, err)
+		}
+		if b, err := GetRunLog(path, runs[0].ID); err != nil || !strings.Contains(b, "[out] archived") {
+			t.Fatalf("missing output: %q %v", b, err)
+		}
+		for _, file := range []string{runs[0].LogPath, strings.TrimSuffix(runs[0].LogPath, ".log") + ".json", scriptHistoryDir(path), HistoryRoot()} {
+			want := os.FileMode(0600)
+			if filepath.Ext(file) == "" {
+				want = 0700
+			}
+			if st, err := os.Stat(file); err != nil || st.Mode().Perm() != want {
+				t.Fatalf("permissions: %s %v %v", file, st, err)
+			}
+		}
+	})
+	if _, err := RunOneshot("id", path, []string{"archived"}, em); err != nil || !notified {
+		t.Fatal(err)
+	}
+	for i := range 100 {
+		if err := os.WriteFile(filepath.Join(scriptHistoryDir(path), fmt.Sprintf("%d.json", i)), nil, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var wg sync.WaitGroup
+	for range 4 {
+		wg.Add(1)
+		go func() { defer wg.Done(); PruneAllHistory(1) }()
+	}
+	wg.Wait()
+	if entries, _ := os.ReadDir(scriptHistoryDir(path)); len(entries) > 2 {
+		t.Fatal("pruning did not converge")
+	}
+}
+
+func TestTailRingAndServiceFragments(t *testing.T) {
+	data := strings.Repeat("中文😀", 40000)
+	out, err := collectOutput(strings.NewReader(data), "stdout", nil)
+	if err != nil || !utf8.ValidString(out) || len(out) > outputTailLimit || len(out) < outputTailLimit-3 || !strings.HasSuffix(data, out) {
+		t.Fatalf("tail %d: %v", len(out), err)
+	}
+	var lines serviceLines
+	var got strings.Builder
+	emit := func(s, _ string) {
+		if len(s) > outputTailLimit || !utf8.ValidString(s) {
+			t.Fatal("invalid fragment")
+		}
+		got.WriteString(s)
+	}
+	for rest := data; len(rest) > 0; {
+		n := min(len(rest), 137)
+		lines.push([]byte(rest[:n]), emit)
+		rest = rest[n:]
+	}
+	lines.push([]byte("\r\n"), emit)
+	if got.String() != data {
+		t.Fatal("stream lost data")
+	}
+	delay := 250 * time.Millisecond
+	for i := 0; i < 10; i++ {
+		delay = serviceDelay(delay, false)
+	}
+	if delay != 4*time.Second || serviceDelay(delay, true) != 250*time.Millisecond {
+		t.Fatal("poll delay")
+	}
+}
+
+func TestRecentIndexMutations(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	if len(ListRecentRuns(5)) != 0 {
+		t.Fatal("expected empty index")
+	}
+	for i := 0; i < 6; i++ {
+		rec, err := newRunRecorder("/tmp/test.sh", []string{"arg"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		rec.write("你好", "stdout")
+		if err := rec.finalize(0); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got := ListRecentRuns(2)
+	if len(got) != 2 || got[0].StartedAt.Before(got[1].StartedAt) {
+		t.Fatal(got)
+	}
+	got[0].Args[0] = "edited"
+	if ListRecentRuns(1)[0].Args[0] != "arg" {
+		t.Fatal("cached args leaked")
+	}
+	var wg sync.WaitGroup
+	for _, row := range got {
+		wg.Add(1)
+		go func() { defer wg.Done(); _ = DeleteRun(row.Script, row.ID) }()
+	}
+	_ = ListRecentRuns(0)
+	wg.Wait()
+	if len(ListRecentRuns(0)) != 4 {
+		t.Fatal("stale deletion")
+	}
+	PruneAllHistory(2)
+	if len(ListRecentRuns(0)) != 2 {
+		t.Fatal("stale prune")
+	}
+	row := ListRecentRuns(1)[0]
+	if err := os.Remove(filepath.Join(scriptHistoryDir(row.Script), row.ID+".json")); err != nil {
+		t.Fatal(err)
+	}
+	if len(ListRecentRuns(0)) != 1 {
+		t.Fatal("external deletion")
+	}
+	CleanHistory()
+	if len(ListRecentRuns(0)) != 0 {
+		t.Fatal("stale cleanup")
+	}
+}
+
+func BenchmarkTailRingWrite(b *testing.B) {
+	var ring tailRing
+	p := []byte("short output\n")
+	ring.write(make([]byte, outputTailLimit))
+	b.SetBytes(int64(len(p)))
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		ring.write(p)
+	}
+	b.StopTimer()
+	if !strings.HasSuffix(ring.String(), string(p)) {
+		b.Fatal("missing tail")
+	}
+}
+
+func BenchmarkListRecentRunsCached(b *testing.B) {
+	b.Setenv("HOME", b.TempDir())
+	dir := scriptHistoryDir("task")
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		b.Fatal(err)
+	}
+	for i := 0; i < 1000; i++ {
+		id := strconv.Itoa(i)
+		data, _ := json.Marshal(RunRecord{ID: id, StartedAt: time.Unix(int64(i), 0), StdoutTail: strings.Repeat("x", 512)})
+		if err := os.WriteFile(filepath.Join(dir, id+".json"), data, 0600); err != nil {
+			b.Fatal(err)
+		}
+	}
+	if len(ListRecentRuns(0)) != 1000 {
+		b.Fatal("cold load")
+	}
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		if len(ListRecentRuns(20)) != 20 {
+			b.Fatal("index")
+		}
+	}
+}
+
+func TestServiceRotationPreservesAppend(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "test.log")
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = f.Truncate(serviceLogLimit + 32); err != nil {
+		t.Fatal(err)
+	}
+	child, err := os.OpenFile(path, os.O_WRONLY|os.O_APPEND, 0600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer child.Close()
+	if _, err = child.Seek(0, 2); err != nil {
+		t.Fatal(err)
+	}
+	var emitted int
+	sm := newManagedServiceManager("fixture", filepath.Join(dir, "test.pid"), NewEmitter(func(_ string, p any) {
+		if l, ok := p.(LogEvent); ok {
+			emitted += len(l.Line)
+		}
+	}))
+	sm.follow(-1, f)
+	if emitted != serviceLogLimit+32 {
+		t.Fatal("dropped fragments", emitted)
+	}
+	if _, err = child.WriteString("after"); err != nil {
+		t.Fatal(err)
+	}
+	if data, err := os.ReadFile(path); err != nil || string(data) != "after" {
+		t.Fatal("rotation or sparse hole", len(data), err)
+	}
+}
+
+func TestPIDOwnershipReadOnlyAndRecheck(t *testing.T) {
+	dir := t.TempDir()
+	script := filepath.Join(dir, "same.sh")
+	cmd := exec.Command("/bin/sleep", "30")
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { cmd.Process.Kill(); cmd.Wait() }()
+	pid := cmd.Process.Pid
+	file := filepath.Join(dir, "same.pid")
+	svc := newManagedServiceManager(script, file, nil)
+	assertRefused := func(svc *ServiceManager) {
+		t.Helper()
+		if status, p := svc.Status(); status != StatusRunning || p != pid {
+			t.Fatal(status, p)
+		}
+		if err := svc.Stop(); err == nil || !strings.Contains(err.Error(), "归属") {
+			t.Fatal("expected explicit refusal", err)
+		}
+		if !macos.ProcessGroupAlive(pid) {
+			t.Fatal("unrelated process terminated")
+		}
+	}
+	for _, metadata := range []string{"", fmt.Sprintf("\n{\"Script\":%q}", script), fmt.Sprintf("\n{\"Started\":%d}", macos.ProcessStartTime(pid))} {
+		if err := os.WriteFile(file, []byte(strconv.Itoa(pid)+metadata), 0600); err != nil {
+			t.Fatal(err)
+		}
+		assertRefused(svc)
+	}
+	legacy := NewServiceManager(script, "", nil)
+	legacy.pidFile = filepath.Join(dir, "missing.pid")
+	legacy.legacyFile = file
+	assertRefused(legacy)
+	if err := svc.writePid(pid); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(script, []byte(fmt.Sprintf("#!/bin/sh\necho %d > %q\n", pid, file)), 0700); err != nil {
+		t.Fatal(err)
+	}
+	svc.Configure([]string{"stop"}, "")
+	assertRefused(svc)
+	if b, _ := os.ReadFile(file); strings.TrimSpace(string(b)) != strconv.Itoa(pid) {
+		t.Fatal("stop did not replace owner metadata")
+	}
+}
+
+func TestDefaultPIDDisambiguatesSameName(t *testing.T) {
+	old := filepath.Join(hatchPidDir, "same.sh.pid")
+	a := NewServiceManager("/a/same.sh", old, nil)
+	b := NewServiceManager("/b/same.sh", "", nil)
+	if a.pidFile == b.pidFile || a.pidFile == old || a.legacyFile != old || b.legacyFile != old || a.pidFile != defaultPidFile("/a/./same.sh") {
+		t.Fatal(a.pidFile, b.pidFile)
+	}
+}
+
+func TestHistoryRejectsEscapesAndPropagatesDelete(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	dir := scriptHistoryDir("task")
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	root := historyRoot()
+	for _, ext := range []string{".json", ".log"} {
+		if err := os.WriteFile(filepath.Join(root, "victim"+ext), []byte("{}"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	reject := func(script, id string) {
+		t.Helper()
+		if _, err := GetRunLog(script, id); err == nil {
+			t.Fatal("read", id)
+		}
+		if _, err := GetRunLogChunk(script, id, 0, 1); err == nil {
+			t.Fatal("chunk", id)
+		}
+		if err := DeleteRun(script, id); err == nil {
+			t.Fatal("delete", id)
+		}
+	}
+	for _, id := range []string{"", ".", "..", "../victim", "a/b", "a\\b", "/victim"} {
+		reject("task", id)
+	}
+	if err := os.Symlink(root, scriptHistoryDir("alias")); err != nil {
+		t.Fatal(err)
+	}
+	reject("alias", "victim")
+	if _, err := ListRuns("alias"); err == nil {
+		t.Fatal("listed linked directory")
+	}
+	for _, ext := range []string{".json", ".log"} {
+		if err := os.Symlink(filepath.Join(root, "victim"+ext), filepath.Join(dir, "link"+ext)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	reject("task", "link")
+	if _, err := ListRuns("task"); err == nil {
+		t.Fatal("followed metadata link")
+	}
+	if err := os.WriteFile(filepath.Join(dir, "bad.log"), []byte("stay"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(dir, "bad.json"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if DeleteRun("task", "bad") == nil {
+		t.Fatal("ignored invalid sibling")
+	}
+	if _, err := os.Stat(filepath.Join(dir, "bad.log")); err != nil {
+		t.Fatal("partial delete")
+	}
+	for _, ext := range []string{".json", ".log"} {
+		if b, err := os.ReadFile(filepath.Join(root, "victim"+ext)); err != nil || string(b) != "{}" {
+			t.Fatal("escaped", ext, err)
+		}
+	}
+	if os.Geteuid() != 0 {
+		if err := os.Chmod(dir, 0500); err != nil {
+			t.Fatal(err)
+		}
+		err := DeleteRun("task", "bad-permission")
+		if err != nil {
+			t.Fatal("missing file should be idempotent", err)
+		}
+		if err := os.Chmod(dir, 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "protected.log"), []byte("keep"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(dir, 0500); err != nil {
+			t.Fatal(err)
+		}
+		err = DeleteRun("task", "protected")
+		if chmodErr := os.Chmod(dir, 0700); chmodErr != nil {
+			t.Fatal(chmodErr)
+		}
+		if err == nil {
+			t.Fatal("permission error swallowed")
+		}
+	}
+	if err := DeleteRun("task", "absent"); err != nil {
+		t.Fatal(err)
 	}
 }

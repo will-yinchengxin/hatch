@@ -112,7 +112,11 @@ func MatcherEquals(v interface{}, matcher string) bool {
 // writes it back (with a backup), pruning the key when it ends up empty.
 func rewriteHooksFile(path, label string, mutate func(map[string]interface{})) error {
 	var raw map[string]interface{}
-	if data, err := os.ReadFile(path); err == nil && len(bytes.TrimSpace(data)) > 0 {
+	data, err := os.ReadFile(path)
+	if err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	if len(bytes.TrimSpace(data)) > 0 {
 		if err := json.Unmarshal(data, &raw); err != nil {
 			return fmt.Errorf("invalid %s: %w", label, err)
 		}
@@ -121,10 +125,24 @@ func rewriteHooksFile(path, label string, mutate func(map[string]interface{})) e
 		raw = map[string]interface{}{}
 	}
 	hooksObj, _ := raw["hooks"].(map[string]interface{})
+	if raw["hooks"] != nil && hooksObj == nil {
+		return fmt.Errorf("invalid hooks in %s", label)
+	}
 	if hooksObj == nil {
 		hooksObj = map[string]interface{}{}
 	}
+	before, err := json.Marshal(hooksObj)
+	if err != nil {
+		return err
+	}
 	mutate(hooksObj)
+	after, err := json.Marshal(hooksObj)
+	if err != nil {
+		return err
+	}
+	if bytes.Equal(before, after) {
+		return nil
+	}
 	if len(hooksObj) == 0 {
 		delete(raw, "hooks")
 	} else {
@@ -186,11 +204,18 @@ func removeHatchHandler(hooksObj map[string]interface{}, id string) {
 				}
 				keptHandlers = append(keptHandlers, h)
 			}
+			if len(keptHandlers) == len(handlers) {
+				keptGroups = append(keptGroups, g)
+				continue
+			}
 			if len(keptHandlers) == 0 {
 				continue
 			}
 			gm["hooks"] = keptHandlers
 			keptGroups = append(keptGroups, gm)
+		}
+		if len(groups) == 0 {
+			continue
 		}
 		if len(keptGroups) == 0 {
 			delete(hooksObj, event)

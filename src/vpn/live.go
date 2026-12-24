@@ -217,15 +217,15 @@ func (m Manager) CheckEndpoints() ([]EndpointCheck, error) {
 		{Name: "npm", URL: "https://registry.npmjs.org/"},
 		{Name: "PyPI", URL: "https://pypi.org/simple/"},
 	}
-	rules, ruleErr := m.ReadRules()
+	var snapshot ruleSnapshot
+	_, ruleErr := m.readRules(&snapshot)
 	var probes sync.WaitGroup
 	sources := make([]string, len(endpoints))
 	for i := range endpoints {
 		check := &endpoints[i]
 		if ruleErr == nil {
-			if r, err := m.TestRule(check.URL, rules.Draft); err == nil {
-				check.Target, check.Rule, check.Uncertain = r.Target, r.Rule, r.UncertainCount > 0
-			}
+			r := snapshot.match(check.URL)
+			check.Target, check.Rule, check.Uncertain = r.Target, r.Rule, r.UncertainCount > 0
 		}
 		probes.Add(1)
 		go func() {

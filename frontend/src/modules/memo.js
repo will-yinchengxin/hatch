@@ -3,8 +3,7 @@ import {
   DeleteMemo,
   DeleteMemoAttachment,
   DeleteVocabEntry,
-  GetMemoAttachmentPreview,
-  GetMemoDashboard,
+  GetMemoAttachmentThumbnail,
   GetMemoSettings,
   ImportMemoAttachment,
   ListMemos,
@@ -19,12 +18,19 @@ import {
   SpeakVocabWord,
   SuggestVocabEntry,
 } from '../api.js';
+import { createByteLRU, createKeyedLoader } from '../lib/ipc-guard.js';
+
+const todoPages = ['today', 'upcoming', 'done'];
 
 export function memoState() {
+  const reads = createKeyedLoader();
+  const thumbnails = createByteLRU(16 * 1024 * 1024);
+  let todosLoaded = false;
+  let vocabLoaded = false;
+
   return {
     // Memo module: todos (today / upcoming / done) + word book + flashcard review
     memoSubTab: 'today',      // today | upcoming | done | words | review | storage
-    memoDashboard: { today: 0, overdue: 0, reminders: 0, reviewDue: 0, totalMemos: 0, totalVocab: 0 },
     memos: [],
     memoLoadCount: 0,
     memoSearch: '',
@@ -36,7 +42,7 @@ export function memoState() {
     memoSettings: { filesDir: '', retainDays: 90, autoCleanup: true },
     memoSettingsSaving: false,
     memoSettingsSnapshot: '',
-    memoPreviewCache: {},
+    memoThumbnailRevision: 0,
     vocabEntries: [],
     vocabSearch: '',
     vocabFilter: 'all',       // all | due | new | mastered
@@ -164,26 +170,58 @@ export function memoState() {
       return !!this.memoSettingsSnapshot && JSON.stringify(this.memoSettings) !== this.memoSettingsSnapshot;
     },
 
-    async loadMemoModule({ includeSettings = true } = {}) {
+    loadMemoModule() {
+      const tasks = [];
+      if (todoPages.includes(this.memoSubTab) || !todosLoaded) tasks.push(this.loadMemoTodos());
+      if (['words', 'review'].includes(this.memoSubTab) || !vocabLoaded) tasks.push(this.loadMemoVocab());
+      if (this.memoSubTab === 'storage') tasks.push(this.loadMemoSettings());
+      return Promise.all(tasks);
+    },
+
+    async loadMemoResource(key, read, apply) {
+      if (this.rootDestroyed) return;
       this.memoLoadCount++;
       try {
-        const [dash, memos, vocab, settings] = await Promise.all([
-          GetMemoDashboard(),
-          ListMemos(),
-          ListVocabEntries(),
-          includeSettings ? GetMemoSettings() : null,
-        ]);
-        this.memoDashboard = dash || this.memoDashboard;
-        this.memos = memos || [];
-        this.vocabEntries = vocab || [];
+        const value = await reads.load(key, read);
+        if (value !== undefined) apply(value);
+      } catch (e) {
+        this.showError(`加载备忘录失败: ${e}`);
+      } finally { this.memoLoadCount--; }
+    },
+
+    loadMemoTodos() {
+      return this.loadMemoResource('todos', ListMemos, rows => {
+        this.memos = rows || [];
+        todosLoaded = true;
+      });
+    },
+
+    loadMemoVocab() {
+      return this.loadMemoResource('vocab', ListVocabEntries, rows => {
+        this.vocabEntries = rows || [];
+        vocabLoaded = true;
+      });
+    },
+
+    loadMemoSettings() {
+      return this.loadMemoResource('settings', GetMemoSettings, settings => {
         if (settings && !this.memoSettingsDirty) {
           this.memoSettings = settings;
           this.memoSettingsSnapshot = JSON.stringify(settings);
         }
-        this.loadMemoImagePreviews();
-      } catch (e) {
-        this.showError(`加载备忘录失败: ${e}`);
-      } finally { this.memoLoadCount--; }
+      });
+    },
+
+    onMemoReminder() {
+      reads.invalidate('todos');
+      if (todosLoaded || this.tab === 'memo') return this.loadMemoTodos();
+    },
+
+    clearMemoReads() {
+      reads.clear();
+      this.invalidateMemoThumbnails();
+      todosLoaded = false;
+      vocabLoaded = false;
     },
 
     todayDate() {
@@ -231,7 +269,7 @@ export function memoState() {
       if (sub !== this.memoSubTab) this.scrollPageTop();
       this.memoSubTab = sub;
       this.memoSearch = '';
-      if (!['today', 'upcoming', 'done'].includes(sub)) this.memoDraft = null;
+      if (!todoPages.includes(sub)) this.memoDraft = null;
       if (sub !== 'words') this.vocabDraft = null;
       this.loadMemoModule();
       if (sub === 'today' || sub === 'upcoming') this.$nextTick(() => this.$refs.memoQuickInput?.focus({ preventScroll: true }));
@@ -352,7 +390,7 @@ export function memoState() {
           id: '', title: p.title, body: '', date: p.date, status: 'todo', priority: p.priority,
           tags: p.tags, reminderAt, reminderMode: 'both', attachments: [],
         });
-        this.memos = [saved, ...this.memos];
+        this.replaceMemo(saved);
         this.memoQuick = '';
         const where = p.date === this.todayDate() ? '今天' : this.memoDateLabel(p.date, true);
         this.showSuccess(`已添加到${where}${p.time ? ' · ' + p.time + ' 提醒' : ''}`);
@@ -373,7 +411,6 @@ export function memoState() {
         attachments: [...(item.attachments || [])],
       };
       this.memoAttachmentForm = { path: '' };
-      if ((item.attachments || []).some(a => a.kind === 'image')) this.loadMemoImagePreviews();
       this.scrollStackedDetail?.('.memo-todo-detail');
     },
 
@@ -382,6 +419,7 @@ export function memoState() {
     },
 
     replaceMemo(saved) {
+      reads.invalidate('todos');
       const i = this.memos.findIndex(m => m.id === saved.id);
       if (i >= 0) this.memos.splice(i, 1, saved); else this.memos = [saved, ...this.memos];
       this.memos = [...this.memos];
@@ -432,6 +470,11 @@ export function memoState() {
       if (!(await this.askConfirm(`删除「${item.title}」及其托管附件？此操作不可撤销。`))) return;
       try {
         await DeleteMemo(item.id);
+        reads.invalidate('todos');
+        const current = this.memos.find(row => row.id === item.id);
+        for (const att of [...(item.attachments || []), ...(current?.attachments || [])]) {
+          this.invalidateMemoThumbnails(att.id);
+        }
         this.memos = this.memos.filter(m => m.id !== item.id);
         if (this.memoDraft?.id === item.id) this.memoDraft = null;
         this.showSuccess('已删除');
@@ -449,7 +492,6 @@ export function memoState() {
         this.memoDraft.attachments = [...this.memoDraft.attachments, att];
         this.memoAttachmentForm = { path: '' };
         await this.saveMemoDraft();
-        if (att.kind === 'image') this.loadMemoImagePreviews();
       } catch (e) {
         this.showError(`添加附件失败: ${e}`);
       }
@@ -461,6 +503,7 @@ export function memoState() {
       if (!(await this.askConfirm(`移除附件「${att.label || att.url || '附件'}」？托管目录中的副本也会被删除。`, { title: '移除附件', confirmText: '移除' }))) return;
       try {
         const saved = await DeleteMemoAttachment(d.id, att.id);
+        this.invalidateMemoThumbnails(att.id);
         this.replaceMemo(saved);
         d.attachments = saved.attachments || [];
       } catch (e) {
@@ -476,17 +519,35 @@ export function memoState() {
       }
     },
 
-    async loadMemoImagePreviews() {
-      const images = [];
-      for (const m of this.memos || []) {
-        for (const a of (m.attachments || [])) if (a.kind === 'image' && !this.memoPreviewCache[a.id]) images.push(a);
+    async loadMemoThumbnail(att) {
+      if (this.rootDestroyed || att.kind !== 'image' || att.cleanedAt) return;
+      const key = 'thumbnail:' + att.id;
+      const cached = thumbnails.get(key);
+      if (cached) return cached;
+      try {
+        const url = await reads.load(key, () => GetMemoAttachmentThumbnail(att, 320));
+        if (!url) return;
+        thumbnails.set(key, url);
+        this.memoThumbnailRevision++;
+        return url;
+      } catch (_) {}
+    },
+
+    memoThumbnail(att) {
+      // The cache lives outside Alpine; this revision invalidates mounted views.
+      if (!this.memoThumbnailRevision || att.kind !== 'image') return;
+      return thumbnails.get('thumbnail:' + att.id);
+    },
+
+    invalidateMemoThumbnails(id) {
+      if (id !== undefined) {
+        reads.invalidate('thumbnail:' + id);
+        thumbnails.delete('thumbnail:' + id);
+      } else {
+        reads.invalidatePrefix('thumbnail:');
+        thumbnails.clear();
       }
-      for (const a of images.slice(0, 20)) {
-        try {
-          const p = await GetMemoAttachmentPreview(a);
-          if (p?.dataUrl) this.memoPreviewCache = { ...this.memoPreviewCache, [a.id]: p.dataUrl };
-        } catch (_) {}
-      }
+      this.memoThumbnailRevision++;
     },
 
     attachmentIcon(att) {
@@ -606,6 +667,7 @@ export function memoState() {
       this.vocabSaving = true;
       try {
         const saved = await SaveVocabEntry(this.vocabDraftPayload(d));
+        reads.invalidate('vocab');
         const i = this.vocabEntries.findIndex(v => v.id === saved.id);
         if (i >= 0) this.vocabEntries.splice(i, 1, saved); else this.vocabEntries = [saved, ...this.vocabEntries];
         this.vocabEntries = [...this.vocabEntries];
@@ -623,6 +685,7 @@ export function memoState() {
       if (!(await this.askConfirm(`从单词本删除「${v.word}」及其复习记录？`, { title: '删除单词', confirmText: '删除' }))) return;
       try {
         await DeleteVocabEntry(v.id);
+        reads.invalidate('vocab');
         this.vocabEntries = this.vocabEntries.filter(x => x.id !== v.id);
         if (this.vocabDraft?.id === v.id) this.vocabDraft = null;
         this.showSuccess('已删除');
@@ -691,6 +754,7 @@ export function memoState() {
       this.reviewBusy = true;
       try {
         const saved = await ReviewVocabEntry(card.id, result);
+        reads.invalidate('vocab');
         const i = this.vocabEntries.findIndex(v => v.id === saved.id);
         if (i >= 0) this.vocabEntries.splice(i, 1, saved);
         if (this.review !== review) return;
@@ -727,7 +791,9 @@ export function memoState() {
         const settings = { ...this.memoSettings };
         await SaveMemoSettings(settings.filesDir, settings.retainDays | 0, !!settings.autoCleanup);
         this.memoSettingsSnapshot = JSON.stringify(settings);
-        await this.loadMemoModule();
+        reads.invalidate('settings');
+        this.invalidateMemoThumbnails();
+        await this.loadMemoSettings();
         this.showSuccess('备忘录存储设置已保存');
       } catch (e) {
         this.showError(`保存存储设置失败: ${e}`);
@@ -740,10 +806,19 @@ export function memoState() {
       if (!(await this.askConfirm('要删除已超过保留期限的备忘录附件吗？', { title: '清理过期附件', confirmText: '立即清理' }))) return;
       try {
         const n = await CleanupMemoFiles();
-        await this.loadMemoModule();
         this.showSuccess(`已清理 ${n || 0} 个附件文件`);
       } catch (e) {
         this.showError(`清理附件失败: ${e}`);
+      } finally {
+        // Cleanup can remove some files even if another removal fails.
+        this.invalidateMemoThumbnails();
+        reads.invalidate('todos');
+        await this.loadMemoTodos();
+        if (this.memoDraft) {
+          const saved = this.memos.find(item => item.id === this.memoDraft.id);
+          if (saved) this.memoDraft.attachments = saved.attachments || [];
+          for (const att of this.memoDraft.attachments) this.loadMemoThumbnail(att);
+        }
       }
     },
   };

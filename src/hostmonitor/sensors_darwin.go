@@ -4,13 +4,14 @@ package hostmonitor
 
 import smc "github.com/caseymrm/go-smc"
 
-func readSensors() (*float64, []int) {
-	temperature := validTemperature(smc.ReadTemperature())
+func sampleTemperature() *float64 { return validTemperature(smc.ReadTemperature()) }
+
+func sampleFans() []int {
 	fans := smc.ReadFanSpeeds()
 	for _, speed := range fans {
 		if speed < 0 || speed > 20000 {
-			return temperature, nil
+			return nil
 		}
 	}
-	return temperature, fans
+	return fans
 }

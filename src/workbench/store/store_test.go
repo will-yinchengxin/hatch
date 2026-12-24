@@ -3,6 +3,7 @@ package store
 import (
 	"os"
 	"path/filepath"
+	"strconv"
 	"testing"
 
 	"hatch/core/config"
@@ -90,6 +91,50 @@ func TestUpdateMetasPreservesOrderAndCommitsTogether(t *testing.T) {
 		got := snapshot.All()
 		if len(got) != 5 || got[0].Path != "other" || got[1].Name != "updated" || got[2].Name != "second" || got[3].Path != "b" || got[3].Env["key"] != "initial" || got[3].Args == nil || got[4].Path != "c" {
 			t.Fatalf("unexpected snapshot: %+v", got)
+		}
+	}
+}
+
+func TestGetAndReplaceDir(t *testing.T) {
+	s, err := NewWithPath(filepath.Join(t.TempDir(), "cache"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = s.Replace([]config.ScriptMeta{{Path: "a/one", Env: map[string]string{"k": "v"}}, {Path: "b/two"}}); err != nil {
+		t.Fatal(err)
+	}
+	m, ok := s.Get("a/one")
+	if !ok {
+		t.Fatal("missing")
+	}
+	m.Env["k"] = "change"
+	if m, _ = s.Get("a/one"); m.Env["k"] != "v" {
+		t.Fatal(m)
+	}
+	if err = s.ReplaceDir("a", nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok = s.Get("a/one"); ok {
+		t.Fatal("stale")
+	}
+	if _, ok = s.Get("b/two"); !ok {
+		t.Fatal("unrelated path removed")
+	}
+}
+
+func BenchmarkStoreGetByPath(b *testing.B) {
+	s := &Store{}
+	rows := make([]config.ScriptMeta, 10000)
+	for i := range rows {
+		rows[i] = config.ScriptMeta{Path: strconv.Itoa(i), Tags: []string{"test"}}
+	}
+	if err := s.Replace(rows); err != nil {
+		b.Fatal(err)
+	}
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		if _, ok := s.Get("9999"); !ok {
+			b.Fatal("missing")
 		}
 	}
 }

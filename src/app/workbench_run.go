@@ -1,6 +1,7 @@
 package app
 
 import (
+	"context"
 	"fmt"
 	"maps"
 	"strings"
@@ -25,6 +26,19 @@ func (a *App) RunWithPreScripts(id, path string, args []string, preScripts []str
 }
 
 func (a *App) runWithPreScripts(id, path string, args []string, preScripts []string, em *executor.Emitter) {
+	// Admission and shutdown share a.mu so Wait can never race a new Add.
+	a.mu.Lock()
+	if a.shuttingDown || a.recoveryRequired {
+		a.mu.Unlock()
+		return
+	}
+	if a.runCtx == nil {
+		a.runCtx, a.cancelRuns = context.WithCancel(context.Background())
+	}
+	ctx := a.runCtx
+	a.runs.Add(1)
+	a.mu.Unlock()
+	defer a.runs.Done()
 	preEmitter := executor.NewEmitter(func(event string, payload any) {
 		if log, ok := payload.(executor.LogEvent); ok {
 			em.Log(id, log.Line, log.Stream)
@@ -36,12 +50,18 @@ func (a *App) runWithPreScripts(id, path string, args []string, preScripts []str
 		if pre == "" {
 			continue
 		}
+		if !a.authorizedScript(pre) {
+			em.Log(id, "[hatch] 未授权的前置脚本: "+pre, "stderr")
+			em.Done(id, 99)
+			em.Status(id, "error")
+			return
+		}
 		if !started {
 			em.Status(id, "running")
 			started = true
 		}
 		em.Log(id, "[hatch] pre: "+pre, "stdout")
-		res, err := executor.RunOneshotWithEnv(pre, pre, nil, a.scriptEnv(pre), preEmitter, nil)
+		res, err := executor.RunOneshotContext(ctx, pre, pre, nil, a.scriptEnv(pre), preEmitter, nil)
 		if err != nil || res == nil || res.ExitCode != 0 {
 			code := -1
 			if res != nil {
@@ -53,7 +73,7 @@ func (a *App) runWithPreScripts(id, path string, args []string, preScripts []str
 			return
 		}
 	}
-	_, _ = executor.RunOneshotWithEnv(id, path, args, a.scriptEnv(path), em, a.notifyHook(path))
+	_, _ = executor.RunOneshotContext(ctx, id, path, args, a.scriptEnv(path), em, a.notifyHook(path))
 }
 
 // ServiceAction executes start / stop / restart on a service script.
@@ -68,11 +88,24 @@ func (a *App) ServiceAction(path, action string, args []string) error {
 	}
 	meta.Path = path
 	a.mu.Lock()
+	if a.serviceBusy == nil {
+		a.serviceBusy = map[string]int{}
+	}
+	a.serviceBusy[path]++
+	a.serviceEpoch++
+	defer func() {
+		a.mu.Lock()
+		a.serviceBusy[path]--
+		if a.serviceBusy[path] == 0 {
+			delete(a.serviceBusy, path)
+		}
+		a.mu.Unlock()
+	}()
 	sm, ok := a.services[path]
 	if !ok {
 		sm = a.newServiceManager(meta)
 		a.services[path] = sm
-	} else {
+	} else if meta.PidFile != "" || len(meta.Commands) > 0 {
 		_, scriptPid := executor.SplitPidFile(meta.PidFile)
 		sm.Configure(meta.Commands, scriptPid)
 	}
@@ -187,4 +220,8 @@ func (a *App) notifyHook(path string) func(exitCode int, durationMs int64) {
 		}
 		macos.Notify("Hatch: "+name, msg)
 	}
+}
+
+func (a *App) GetRunLogChunk(scriptPath, runID string, offset int64, limit int) (executor.LogChunk, error) {
+	return executor.GetRunLogChunk(scriptPath, runID, offset, limit)
 }
