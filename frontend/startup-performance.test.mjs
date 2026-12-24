@@ -13,9 +13,9 @@ import { workbenchState } from './src/modules/workbench.js';
 
 const turn = () => new Promise(resolve => setImmediate(resolve));
 
-test('signature watermark stays decorative and below overlays', async () => {
-  const [shell, layout, tokens, dialogs, confirm] = await Promise.all(
-    ['partials/shell.html', 'src/styles/layout.css', 'src/styles/tokens.css',
+test('signature watermark stays decorative and header stays viewport-fixed across scroll', async () => {
+  const [shell, base, layout, tokens, dialogs, confirm] = await Promise.all(
+    ['partials/shell.html', 'src/styles/base.css', 'src/styles/layout.css', 'src/styles/tokens.css',
       'src/styles/dialogs.css', 'src/styles/confirm.css']
       .map(path => readFile(new URL(path, import.meta.url), 'utf8')),
   );
@@ -26,12 +26,26 @@ test('signature watermark stays decorative and below overlays', async () => {
   const rules = layout.match(/\.app-signature-watermark\s*\{([^}]*)\}/)?.[1];
   assert.ok(rules);
   assert.match(rules, /pointer-events:\s*none\s*;/);
+  assert.match(rules, /contain:\s*layout style paint\s*;/);
   const z = Number(rules.match(/z-index:\s*(\d+)\s*;/)?.[1]);
   assert.ok(Number.isFinite(z) && z > 0);
   for (const name of ['toast', 'modal', 'confirm']) {
     const overlayZ = Number(tokens.match(new RegExp(`--z-${name}:\\s*(\\d+)\\s*;`))?.[1]);
     assert.ok(Number.isFinite(overlayZ) && z < overlayZ);
   }
+  const headerRules = layout.match(/\.app-header\s*\{([^}]*)\}/)?.[1];
+  assert.ok(headerRules);
+  assert.match(headerRules, /position:\s*fixed\s*;/);
+  assert.match(headerRules, /top:\s*0\s*;/);
+  assert.match(headerRules, /left:\s*0\s*;/);
+  assert.match(headerRules, /right:\s*0\s*;/);
+  assert.match(tokens, /--header-height:\s*52px\s*;/);
+  const htmlRules = base.match(/html\s*\{([^}]*)\}/)?.[1];
+  const bodyRules = base.match(/body\s*\{([^}]*)\}/)?.[1];
+  assert.ok(htmlRules && bodyRules);
+  assert.doesNotMatch(htmlRules, /overflow-x:\s*clip/);
+  assert.match(bodyRules, /padding:\s*var\(--header-height\)\s+0\s+0\s*;/);
+  assert.match(bodyRules, /overscroll-behavior-y:\s*none\s*;/);
   assert.match(layout, /\.toast-stack\s*\{[^}]*z-index:\s*var\(--z-toast\)/);
   assert.match(dialogs, /\.modal-backdrop\s*\{[^}]*z-index:\s*var\(--z-modal\)/);
   assert.match(confirm, /\.confirm-backdrop\s*\{[^}]*z-index:\s*var\(--z-confirm\)/);

@@ -10,6 +10,7 @@
   pointer-events: none;
   user-select: none;
   -webkit-user-select: none;
+  contain: layout style paint;
 }
 .app-signature-mark { display: block; width: 100%; height: auto; }
 .app-signature-accent { fill: var(--primary); }
@@ -27,14 +28,16 @@
   width: 100%;
   max-width: 100%;
   min-width: 0;
-  height: 52px;
+  height: var(--header-height);
   background: rgba(251, 247, 240, 0.86);
   backdrop-filter: blur(12px);
   -webkit-backdrop-filter: blur(12px);
   border-bottom: 1px solid var(--border);
   box-shadow: 0 1px 0 rgba(193,95,60,0.12), var(--shadow-sm);
-  position: sticky;
+  position: fixed;
   top: 0;
+  left: 0;
+  right: 0;
   z-index: var(--z-header);
 }
 

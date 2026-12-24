@@ -31,6 +31,7 @@
   --pico-border-radius:                 6px;
 
   /* Overlay order, from app chrome to blocking confirmation. */
+  --header-height: 52px;
   --z-header: 100;
   --z-popover: 300;
   --z-toast: 500;
