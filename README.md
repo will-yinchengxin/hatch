@@ -12,6 +12,7 @@
 ![Alpine.js](https://img.shields.io/badge/Alpine.js-v3-8BC0D0?logo=alpinedotjs&logoColor=white)
 ![Pico CSS](https://img.shields.io/badge/Pico%20CSS-v2-13795B)
 ![Vite](https://img.shields.io/badge/Vite-v8-646CFF?logo=vite&logoColor=white)
+[![License: MITNC-1.0](https://img.shields.io/badge/License-MITNC--1.0-red.svg)](LICENSE)
 
 </div>
 
@@ -185,4 +186,4 @@ make test-short   # 仅运行后端常规测试
 
 ## 📝 License
 
-MIT License，详见 [LICENSE](LICENSE)。
+[MIT + NO CLAUDE License (MITNC-1.0)](LICENSE)（`LicenseRef-MITNC-1.0`）。
