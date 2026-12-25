@@ -46,6 +46,25 @@ func sameConfig(a, b os.FileInfo) bool {
 
 func trustedUID(uid uint32) bool { return uid == 0 || int(uid) == os.Geteuid() }
 
+func trustedSocketDir(dir string, isParent bool, mode os.FileMode, uid, gid uint32) bool {
+	if !trustedUID(uid) {
+		return false
+	}
+	perm := mode.Perm()
+	if perm&0022 == 0 {
+		return true
+	}
+	if isParent {
+		return false
+	}
+	if mode&os.ModeSticky != 0 {
+		return true
+	}
+	// macOS can ship /private/var/run as root:daemon with mode 0775.
+	return (dir == "/var/run" || dir == "/private/var/run") &&
+		uid == 0 && (gid == 0 || gid == 1) && perm&0002 == 0
+}
+
 func trustedSocket(path string) os.FileInfo {
 	parent := filepath.Dir(path)
 	if filepath.Clean(path) != path || fsutil.CheckDirPath(parent) != nil {
@@ -53,12 +72,20 @@ func trustedSocket(path string) os.FileInfo {
 	}
 	for dir := parent; dir != "/"; dir = filepath.Dir(dir) {
 		fi, err := os.Stat(dir)
-		if err != nil || !trustedUID(fi.Sys().(*syscall.Stat_t).Uid) || (fi.Mode().Perm()&0022 != 0 && (dir == parent || fi.Mode()&os.ModeSticky == 0)) {
+		if err != nil {
+			return nil
+		}
+		st, ok := fi.Sys().(*syscall.Stat_t)
+		if !ok || !trustedSocketDir(dir, dir == parent, fi.Mode(), st.Uid, st.Gid) {
 			return nil
 		}
 	}
 	fi, err := os.Lstat(path)
-	if err != nil || fi.Mode()&os.ModeSocket == 0 || !trustedUID(fi.Sys().(*syscall.Stat_t).Uid) {
+	if err != nil || fi.Mode()&os.ModeSocket == 0 {
+		return nil
+	}
+	st, ok := fi.Sys().(*syscall.Stat_t)
+	if !ok || !trustedUID(st.Uid) {
 		return nil
 	}
 	return fi

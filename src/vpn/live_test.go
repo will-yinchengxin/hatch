@@ -1,12 +1,16 @@
 package vpn
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
+	"io"
 	"net"
 	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 )
 
@@ -26,6 +30,103 @@ func serveFakeCore(t *testing.T, handler http.HandlerFunc) string {
 	go server.Serve(listener)
 	t.Cleanup(func() { server.Close() })
 	return socket
+}
+
+func TestTrustedSocketDir(t *testing.T) {
+	euid := uint32(os.Geteuid())
+	untrustedUID := euid + 1
+	for _, dir := range []string{"/var/run", "/private/var/run"} {
+		t.Run(dir[1:], func(t *testing.T) {
+			for _, tc := range []struct {
+				name     string
+				isParent bool
+				mode     os.FileMode
+				uid, gid uint32
+				want     bool
+			}{
+				{"daemon ancestor", false, 0775, 0, 1, true},
+				{"wheel ancestor", false, 0775, 0, 0, true},
+				{"direct parent", true, 0775, 0, 1, false},
+				{"world writable", false, 0777, 0, 1, false},
+				{"staff group", false, 0775, 0, 20, false},
+				{"non-root owner", false, 0775, 501, 1, false},
+			} {
+				t.Run(tc.name, func(t *testing.T) {
+					if got := trustedSocketDir(dir, tc.isParent, tc.mode, tc.uid, tc.gid); got != tc.want {
+						t.Fatalf("trustedSocketDir(%q, %t, %v, %d, %d) = %t, want %t", dir, tc.isParent, tc.mode, tc.uid, tc.gid, got, tc.want)
+					}
+				})
+			}
+		})
+	}
+	for _, tc := range []struct {
+		name, dir string
+		isParent  bool
+		mode      os.FileMode
+		uid       uint32
+		want      bool
+	}{
+		{"private parent", "/var/tmp/sub", true, 0700, euid, true},
+		{"sticky ancestor", "/tmp", false, os.ModeSticky | 0777, 0, true},
+		{"sticky parent", "/tmp", true, os.ModeSticky | 0777, 0, false},
+		{"other group-writable ancestor", "/Users/shared", false, 0775, 0, false},
+		{"group-writable run lookalike", "/var/run-other", false, 0775, 0, false},
+		{"untrusted owner", "/var/tmp/sub", true, 0700, untrustedUID, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := trustedSocketDir(tc.dir, tc.isParent, tc.mode, tc.uid, 1); got != tc.want {
+				t.Fatalf("trustedSocketDir(%q, %t, %v, %d, 1) = %t, want %t", tc.dir, tc.isParent, tc.mode, tc.uid, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestCoreEndpointFallsBackAfterStaleSocket(t *testing.T) {
+	fallback := serveFakeCore(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet || r.URL.Path != "/version" || r.Header.Get("Authorization") != "Bearer fixture" {
+			t.Error("unexpected request to fallback core")
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		_, _ = io.WriteString(w, `{"version":"fixture"}`)
+	})
+	stale := filepath.Join(filepath.Dir(fallback), "stale.sock")
+	listener, err := net.ListenUnix("unix", &net.UnixAddr{Name: stale, Net: "unix"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	listener.SetUnlinkOnClose(false)
+	if err := listener.Close(); err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	conn, err := dialCore(ctx, stale, trustedSocket(stale))
+	if conn != nil {
+		conn.Close()
+	}
+	if !errors.Is(err, syscall.ECONNREFUSED) {
+		t.Fatalf("stale socket dial error = %v, want ECONNREFUSED", err)
+	}
+
+	dir := t.TempDir()
+	config := "external-controller-unix: " + stale + "\nsecret: fixture\n"
+	if err := os.WriteFile(filepath.Join(dir, "clash-verge.yaml"), []byte(config), 0600); err != nil {
+		t.Fatal(err)
+	}
+	// Use the production probe loop with temporary sockets for both candidates.
+	m := Manager{AppDir: dir, sockets: []string{stale, fallback}}
+	endpoint, err := m.coreEndpoint(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(endpoint.invalidate)
+	if endpoint.key.socket != fallback {
+		t.Fatalf("discovered socket = %q, want %q", endpoint.key.socket, fallback)
+	}
+	body, err := m.queryAPI("/version")
+	if err != nil || string(body) != `{"version":"fixture"}` {
+		t.Fatalf("GET /version via fallback = %s, %v", body, err)
+	}
 }
 
 func TestSetModeReportsCoreRejection(t *testing.T) {

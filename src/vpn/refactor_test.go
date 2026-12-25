@@ -165,3 +165,38 @@ items:
 		t.Fatalf("status snapshot: %+v", s)
 	}
 }
+
+func TestApplyLiveStatus(t *testing.T) {
+	profiles := []byte("current: sub\nitems:\n- uid: sub\n  selected: [{name: Proxy, now: Cached}]\n")
+	proxies := []byte(`{"proxies":{"Live":{"type":"Selector","now":"Current","all":["Current"]},"Current":{"type":"Shadowsocks","history":[{"delay":42}]}}}`)
+	version := []byte(`{"version":"fixture"}`)
+	connections := []byte(`{"connections":[{},{}],"uploadTotal":100,"downloadTotal":200}`)
+	cached := ProxyGroup{Name: "Proxy", Node: "Cached"}
+	for _, tc := range []struct {
+		name        string
+		live        liveStatusResponses
+		group       ProxyGroup
+		coreVersion string
+	}{
+		{"all responses", liveStatusResponses{proxies: proxies, version: version, connections: connections},
+			ProxyGroup{Name: "Live", Node: "Current", Type: "select", Delay: 42}, "fixture"},
+		{"proxies unavailable", liveStatusResponses{version: version, connections: connections}, cached, "fixture"},
+		{"proxies and version unavailable", liveStatusResponses{connections: connections}, cached, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var status Status
+			applyLiveStatus(&status, tc.live, profiles)
+			if status.CoreOnline != (tc.coreVersion != "") || status.CoreVersion != tc.coreVersion {
+				t.Errorf("core online = %t, version = %q, want version %q", status.CoreOnline, status.CoreVersion, tc.coreVersion)
+			}
+			if status.Connections != 2 || status.SessionUpload != 100 || status.SessionDownload != 200 {
+				t.Errorf("connections = %d, upload = %d, download = %d, want 2, 100, 200",
+					status.Connections, status.SessionUpload, status.SessionDownload)
+			}
+			if !reflect.DeepEqual(status.ProxyGroups, []ProxyGroup{tc.group}) ||
+				status.CurrentGroup != tc.group.Name || status.CurrentNode != tc.group.Node || status.NodeDelay != tc.group.Delay {
+				t.Errorf("proxy status = %+v, want current group %+v", status, tc.group)
+			}
+		})
+	}
+}

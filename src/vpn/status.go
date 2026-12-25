@@ -181,9 +181,9 @@ func (m Manager) collectLiveStatus() liveStatusResponses {
 func applyLiveStatus(status *Status, live liveStatusResponses, profiles []byte) {
 	if live.proxies == nil {
 		readCachedProxyGroups(status, profiles)
-		return
+	} else {
+		readLiveProxyGroups(status, live.proxies)
 	}
-	readLiveProxyGroups(status, live.proxies)
 	readCoreLive(status, live.version, live.connections)
 }
 
