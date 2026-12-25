@@ -10,6 +10,69 @@ import (
 	"hatch/core/config"
 )
 
+func TestProjectAOCIComparison(t *testing.T) {
+	entry := func(project string) Entry {
+		return Entry{Name: "aoci", Location: Location{Client: ClientCodex, Scope: ScopeProject, Project: project},
+			Spec: Spec{Transport: TransportStdio, Command: "/bin/aoci", Args: []string{"--repo", project, "mcp"}}}
+	}
+	a, b := entry("/work/a"), entry("/work/b")
+	b.Spec.Extra = map[string]any{"tools": map[string]any{}}
+	row := groupRows([]Entry{a, b}, nil)[0]
+	if row.Drift || len(row.Entries) != 2 {
+		t.Fatal("each AOCI server is bound to its own project")
+	}
+	for _, e := range row.Entries {
+		if e.Spec.Args[1] != e.Location.Project {
+			t.Fatal("comparison changed the launch arguments")
+		}
+	}
+	for name, change := range map[string]func(*Entry){
+		"copied repo":    func(e *Entry) { e.Spec.Args[1] = a.Location.Project },
+		"command":        func(e *Entry) { e.Spec.Command = "/opt/aoci" },
+		"environment":    func(e *Entry) { e.Spec.Env = map[string]string{"MODE": "debug"} },
+		"extra argument": func(e *Entry) { e.Spec.Args = append(e.Spec.Args, "--verbose") },
+		"global":         func(e *Entry) { e.Location = Location{Client: ClientCodex, Scope: ScopeUser} },
+	} {
+		t.Run(name, func(t *testing.T) {
+			other := entry("/work/b")
+			change(&other)
+			if !groupRows([]Entry{a, other}, nil)[0].Drift {
+				t.Fatal("unexpectedly hid a configuration difference")
+			}
+		})
+	}
+}
+
+func TestCopyProjectAOCIUsesEachTargetRepo(t *testing.T) {
+	from := Location{Client: ClientCodex, Scope: ScopeProject, Project: t.TempDir()}
+	req := ApplyRequest{Name: "aoci", Origin: "copy:" + from.Key(), SourceClient: ClientCodex,
+		Spec: Spec{Command: "aoci", Args: []string{"--repo", from.Project, "mcp"}}}
+	for i := 0; i < 2; i++ {
+		req.Targets = append(req.Targets, Location{Client: ClientCodex, Scope: ScopeProject, Project: t.TempDir()})
+	}
+	plan := Plan(req)
+	if !plan.CanApply || len(plan.Items) != len(req.Targets) {
+		t.Fatalf("unexpected plan: %+v", plan)
+	}
+	for _, item := range plan.Items {
+		if !strings.Contains(item.After, item.Location.Project) || strings.Contains(item.After, from.Project) {
+			t.Fatalf("preview points to the wrong repo: %s", item.After)
+		}
+	}
+	if err := Apply(req); err != nil {
+		t.Fatal(err)
+	}
+	for _, item := range plan.Items {
+		data, err := os.ReadFile(item.File)
+		if err != nil || strings.TrimSpace(string(data)) != strings.TrimSpace(item.After) {
+			t.Fatalf("write did not match preview: %s, %v", data, err)
+		}
+	}
+	if req.Spec.Args[1] != from.Project {
+		t.Fatal("copy modified source arguments")
+	}
+}
+
 func TestScanReconcilesParkedProjectsAndLegacy(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)

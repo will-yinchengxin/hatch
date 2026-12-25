@@ -71,6 +71,11 @@ func render(r ApplyRequest, loc Location) (rendered, error) {
 		}
 	}
 	spec := r.Spec.Normalize()
+	if key, copyEntry := strings.CutPrefix(r.Origin, "copy:"); copyEntry && (loc.Scope == ScopeProject || loc.Scope == ScopeLocal) {
+		if from, err := ParseLocationKey(key); err == nil {
+			spec = spec.withProjectRepo(from, loc.Project)
+		}
+	}
 	keep := r.SourceClient == "" || r.SourceClient == loc.Client
 	switch loc.Client {
 	case ClientClaude:

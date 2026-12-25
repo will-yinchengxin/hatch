@@ -315,6 +315,17 @@ func readOnlyReason(loc Location) string {
 	return "只读"
 }
 
+// AOCI's generated command binds each server to its own checkout. Only
+// substitute an exact self-reference, never a deliberately different repo.
+func (s Spec) withProjectRepo(from Location, repo string) Spec {
+	if (from.Scope == ScopeProject || from.Scope == ScopeLocal) && filepath.IsAbs(from.Project) &&
+		s.Transport == TransportStdio && filepath.Base(s.Command) == "aoci" &&
+		len(s.Args) == 3 && s.Args[0] == "--repo" && s.Args[1] == from.Project && s.Args[2] == "mcp" {
+		s.Args = []string{"--repo", repo, "mcp"}
+	}
+	return s
+}
+
 func groupRows(entries []Entry, meta map[string]config.MCPMeta) []ServerRow {
 	byName := map[string]*ServerRow{}
 	var names []string
@@ -339,7 +350,8 @@ func groupRows(entries []Entry, meta map[string]config.MCPMeta) []ServerRow {
 		prints := map[string]bool{}
 		for _, e := range r.Entries {
 			if !e.ReadOnly {
-				prints[e.Spec.Fingerprint()] = true
+				// NUL cannot occur in a real process argument.
+				prints[e.Spec.withProjectRepo(e.Location, "\x00").Fingerprint()] = true
 			}
 		}
 		r.Drift = len(prints) > 1
