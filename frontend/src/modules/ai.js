@@ -7,9 +7,10 @@ import {
   GetAITraceSummaries,
   GetDefaultPrompts,
   GetPromptTemplates,
-  SaveAIConfig,
   SaveAIProviders,
+  SaveAITraceRetainDays,
   SavePromptTemplates,
+  SetAIEnabled,
   TestAIConfig,
 } from '../api.js';
 import { createByteLRU, createKeyedLoader } from '../lib/ipc-guard.js';
@@ -33,6 +34,7 @@ function liveTraceKey(trace) {
 }
 
 export function aiState() {
+  let providerRevision = 0;
   const traceReads = createKeyedLoader();
   const traceCache = createByteLRU(8 * 1024 * 1024);
   let pageVersion = 0;
@@ -104,7 +106,11 @@ export function aiState() {
     aiTraceCollapsed: true,
 
     // AI sub-navigation
-    aiSubTab: 'overview',    // 'overview' | 'connect' | 'tools' | 'skills' | 'mcp' | 'hooks' | 'docs' | 'prompts' | 'data'
+    aiSubTab: 'overview',
+
+    aiOpLabel(op) {
+      return this.promptOps.find(entry => entry.key === op)?.label || op;
+    },
 
     get aiReady() {
       if (!this.aiForm.enabled) return false;
@@ -143,18 +149,12 @@ export function aiState() {
     },
 
     async switchQuickAIProvider() {
-      if (this.providerSaving || !this.quickAIActiveID || this.quickAIActiveID === this.activeProviderID) return;
+      if (this.providerWriteBlocked || !this.quickAIActiveID || this.quickAIActiveID === this.activeProviderID ||
+          !this.aiProviders.some(p => p.id === this.quickAIActiveID)) return;
       this.providerSaving = true;
       try {
-        await SaveAIProviders(this.aiProviders, this.quickAIActiveID);
-        this.activeProviderID = this.quickAIActiveID;
+        await this.persistProviders(this.aiProviders, this.quickAIActiveID);
         const p = this.activeProvider;
-        // Keep legacy aiForm in sync so the connect page reflects switch
-        if (p && this.aiForm) {
-          this.aiForm.baseUrl = p.baseUrl;
-          this.aiForm.apiKey  = p.apiKey;
-          this.aiForm.model   = p.model;
-        }
         this.showSuccess(`已切换到 ${p ? (p.name || p.model) : this.quickAIActiveID}`);
       } catch (e) {
         this.showError(`切换失败: ${e}`);
@@ -165,13 +165,13 @@ export function aiState() {
     // ── Lifecycle ──────────────────────────────────────────────────────
 
     aiPageTitles: {
-      overview: '概览', leaderboards: '模型榜单', connect: '连接', tools: '助手',
-      skills: 'Skills', mcp: 'MCP', hooks: 'Hooks', docs: '文档', prompts: '提示词', data: '数据',
+      overview: '概览', leaderboards: '模型榜单', connect: '模型连接', tools: '编码助手',
+      skills: 'Skills', mcp: 'MCP', hooks: 'Hooks', docs: '文档快链', prompts: '提示词',
     },
     aiGuideOpen: null,
 
     get aiStatusText() {
-      return this.aiReady ? '已就绪' : this.aiForm.enabled ? '待配置' : 'OFF';
+      return this.aiReady ? '已就绪' : this.aiForm.enabled ? '待配置' : '未开启';
     },
 
     get aiStatusClass() {
@@ -188,7 +188,7 @@ export function aiState() {
 
     async aiCanLeave() {
       if (this.promptSaving || this.skillEditSaving || this.hookSaving || this.providerSaving ||
-          this.retentionSaving || this.assistantSaving || this.mcpAdd?.applying) {
+          this.assistantSaving || this.mcpAdd?.applying) {
         this.showError('正在保存中，请稍候');
         return false;
       }
@@ -197,8 +197,7 @@ export function aiState() {
         [this.promptsDirty, '提示词', () => { this.promptTemplates = JSON.parse(this.promptSnapshot); }],
         [this.skillEditDirty, 'Skill', () => this.resetSkillEditor()],
         [this.hookEditDirty, 'Hook', () => this.resetHookEditor()],
-        [this.providerDirty, '提供商', () => this.resetProviderEditor()],
-        [this.retentionDirty, '保留策略', () => { this.retention = JSON.parse(this.retentionSnapshot); }],
+        [this.providerDirty, '模型服务', () => this.resetProviderEditor()],
         [this.mcpAddDirty, 'MCP', () => { this.mcpAdd = null; }],
         ...this.assistantDrafts.map(draft => [true, draft.label, draft.discard]),
       ].filter(([dirty]) => dirty);
@@ -217,6 +216,7 @@ export function aiState() {
 
     // All AI navigation uses this entry point to load its subpage.
     async aiGo(sub, { checked = false } = {}) {
+      if (sub === 'data') return this.openTab('settings', 'data');
       if (!checked && !(await this.canLeaveCurrentView({ targetTab: 'ai', targetSub: sub }))) return false;
       if (sub !== this.aiSubTab) {
         this.closeAITraceDetail();
@@ -233,7 +233,6 @@ export function aiState() {
         hooks: () => this.loadHooks(),
         docs: () => this.loadDocLinks(),
         prompts: () => this.loadPromptTemplates(),
-        data: () => this.loadDataInventory(),
       };
       if (sub !== 'prompts' || !this.promptsDirty) loaders[sub]?.();
       return true;
@@ -249,20 +248,19 @@ export function aiState() {
     },
 
     async saveAIConfig() {
-      if (this.aiSaving || this.aiRetainDaysSaving) return;
+      if (this.providerWriteBlocked || this.aiRetainDaysSaving) return;
+      const enabled = !!this.aiForm.enabled;
+      providerRevision++;
+      this.aiProvidersLoading = false;
       this.aiSaving = true;
       this.aiTestResult = '';
       try {
-        await SaveAIConfig({
-          enabled: !!this.aiForm.enabled,
-          baseUrl: (this.aiForm.baseUrl || '').trim(),
-          apiKey: (this.aiForm.apiKey || '').trim(),
-          model: (this.aiForm.model || '').trim(),
-          traceRetainDays: this.aiForm.traceRetainDays || 3,
-        });
-        await this.loadConfig();
+        await SetAIEnabled(enabled);
+        this.aiForm.enabled = enabled;
         this.showSuccess('AI 配置已保存');
       } catch (e) {
+        this.aiForm.enabled = !enabled;
+        await this.loadAIProviders({ afterWrite: true });
         this.showError(`保存 AI 配置失败: ${e}`);
       } finally {
         this.aiSaving = false;
@@ -358,14 +356,58 @@ export function aiState() {
     },
 
     // ── AI providers ──────────────────────────────────────────────────
-    async loadAIProviders() {
-      if (this.aiProvidersLoading) return;
+    get aiProviderRevision() { return providerRevision; },
+
+    get providerWriteBlocked() {
+      return !!(this.backupBusy || this.providerSaving || this.aiSaving);
+    },
+
+    invalidateAIProviders() {
+      providerRevision++;
+      this.resetProviderEditor();
+      this.aiProvidersLoading = false;
+      this.aiProviders = [];
+      this.activeProviderID = '';
+      this.quickAIActiveID = '';
+      this.aiForm.enabled = false;
+      this.syncProviderFields();
+    },
+
+    syncProviderFields() {
+      const { baseUrl = '', apiKey = '', model = '' } = this.activeProvider || {};
+      Object.assign(this.aiForm, { baseUrl, apiKey, model });
+    },
+
+    async loadAIProviders({ afterWrite = false } = {}) {
+      if (!afterWrite && (this.aiProvidersLoading || this.providerWriteBlocked)) return;
+      const revision = ++providerRevision;
       this.aiProvidersLoading = true;
       try {
         const r = await GetAIProviders();
+        if (revision !== providerRevision || this.rootDestroyed) return;
         this.aiProviders = r.providers || [];
         this.activeProviderID = r.activeProviderId || '';
-      } catch (_) {} finally { this.aiProvidersLoading = false; }
+        this.quickAIActiveID = this.activeProviderID;
+        this.aiForm.enabled = r.aiEnabled;
+        this.syncProviderFields();
+      } catch (e) {
+        if (revision === providerRevision && afterWrite) this.showWarning(`刷新 AI 状态失败：${e}`);
+      } finally {
+        if (revision === providerRevision) this.aiProvidersLoading = false;
+      }
+    },
+
+    async persistProviders(providers, id) {
+      if (this.backupBusy) throw Error('备份或恢复期间无法更改模型服务');
+      providerRevision++;
+      this.aiProvidersLoading = false;
+      await SaveAIProviders(providers, id);
+      // Drop deleted credentials even if the follow-up read fails.
+      this.aiProviders = providers;
+      this.activeProviderID = id;
+      this.quickAIActiveID = id;
+      this.syncProviderFields();
+      await this.loadAIProviders({ afterWrite: true });
     },
 
     async openProviderEditor(provider) {
@@ -381,13 +423,14 @@ export function aiState() {
 
     async closeProviderEditor() {
       if (this.providerSaving || this.providerTesting) return false;
-      if (this.providerDirty && !(await this.confirmDiscard('提供商草稿'))) return false;
+      if (this.providerDirty && !(await this.confirmDiscard('模型服务草稿'))) return false;
       this.resetProviderEditor();
       return true;
     },
 
     resetProviderEditor() {
       this.providerForm = null;
+      this.providerSnapshot = '';
       this.providerTestResult = '';
     },
 
@@ -405,7 +448,7 @@ export function aiState() {
       if (!p) return;
       if (this.providerForm && (!this.providerForm._isNew || this.providerDirty)) {
         if (!(await this.askConfirm('预设将填写名称、URL 和模型。切换 URL 时会清空密钥。', {
-          title: '填入提供商预设？', confirmText: '填入预设', danger: false,
+          title: '填入模型服务预设？', confirmText: '填入预设', danger: false,
         }))) return;
       }
       if (!this.providerForm && !(await this.openProviderEditor(null))) return;
@@ -415,7 +458,7 @@ export function aiState() {
     },
 
     async saveProviderForm() {
-      if (!this.providerForm || this.providerSaving || this.providerTesting) return;
+      if (!this.providerForm || this.providerWriteBlocked || this.providerTesting || this.aiProvidersLoading) return;
       const f = this.providerForm;
       if (![f.name, f.baseUrl, f.apiKey, f.model].every(value => value?.trim())) {
         this.showError('请填写名称、URL、Key 和模型名');
@@ -435,24 +478,23 @@ export function aiState() {
       } else {
         updated = [...this.aiProviders, provider];
       }
-      const activeID = this.activeProviderID || provider.id;
+      const activeID = this.aiProviders.some(p => p.id === this.activeProviderID) ? this.activeProviderID : provider.id;
+      const previouslyEnabled = this.aiForm.enabled;
       this.providerSaving = true;
       try {
-        await SaveAIProviders(updated, activeID);
-        this.aiProviders = updated;
-        this.activeProviderID = activeID;
+        await this.persistProviders(updated, activeID);
+        const enabled = !previouslyEnabled && this.aiForm.enabled;
         this.resetProviderEditor();
-        this.showSuccess(`提供商「${provider.name}」已保存`);
+        this.showSuccess(`模型服务「${provider.name}」已保存${enabled ? '并启用' : ''}`);
       } catch (e) { this.showError(`保存失败: ${e}`); }
       finally { this.providerSaving = false; }
     },
 
     async setActiveProvider(id) {
-      if (this.providerSaving) return;
+      if (this.providerWriteBlocked || !this.aiProviders.some(p => p.id === id)) return;
       this.providerSaving = true;
       try {
-        await SaveAIProviders(this.aiProviders, id);
-        this.activeProviderID = id;
+        await this.persistProviders(this.aiProviders, id);
         const p = this.aiProviders.find(p => p.id === id);
         this.showSuccess(`已切换到「${p?.name || id}」`);
       } catch (e) { this.showError(`切换失败: ${e}`); }
@@ -460,18 +502,17 @@ export function aiState() {
     },
 
     async deleteProvider(id) {
-      if (this.providerSaving) return;
+      if (this.providerWriteBlocked) return;
       const p = this.aiProviders.find(p => p.id === id);
-      if (!(await this.askConfirm(`删除 AI 提供商「${p?.name || id}」？其 API Key 也会一并删除。`)) || this.providerSaving) return;
+      if (!p || !(await this.askConfirm(`删除 AI 模型服务「${p.name || id}」？其 API Key 也会一并删除。`)) ||
+          this.providerWriteBlocked || !this.aiProviders.includes(p)) return;
       const updated = this.aiProviders.filter(p => p.id !== id);
       const newActive = this.activeProviderID === id
         ? (updated[0]?.id || '')
         : this.activeProviderID;
       this.providerSaving = true;
       try {
-        await SaveAIProviders(updated, newActive);
-        this.aiProviders = updated;
-        this.activeProviderID = newActive;
+        await this.persistProviders(updated, newActive);
         if (this.providerForm?.id === id) this.resetProviderEditor();
         this.showSuccess(`已删除「${p?.name || id}」`);
       } catch (e) { this.showError(`删除失败: ${e}`); }
@@ -608,12 +649,12 @@ export function aiState() {
     },
 
     async saveRetainDays(days) {
-      if (this.aiRetainDaysSaving || this.aiSaving) return;
+      if (this.backupBusy || this.aiRetainDaysSaving || this.aiSaving) return;
       const d = parseInt(days, 10);
       if (!d || d < 1) return;
       this.aiRetainDaysSaving = true;
       try {
-        await SaveAIConfig({ ...this.aiForm, traceRetainDays: d });
+        await SaveAITraceRetainDays(d);
         this.aiForm.traceRetainDays = d;
         await this.loadTraceStorage({ afterWrite: true });
         this.showSuccess(`日志保留 ${d} 天`);
@@ -694,7 +735,7 @@ export function aiState() {
     async duplicateProvider(p) {
       if (!(await this.openProviderEditor(null))) return;
       // Cloning is for "same endpoint + key, different model", so the key comes along.
-      this.providerForm = { id: '', name: `${p.name || p.model || '提供商'} 副本`, baseUrl: p.baseUrl || '', model: p.model || '', apiKey: p.apiKey || '', _isNew: true };
+      this.providerForm = { id: '', name: `${p.name || p.model || '模型服务'} 副本`, baseUrl: p.baseUrl || '', model: p.model || '', apiKey: p.apiKey || '', _isNew: true };
       this.providerTestResult = '';
     },
 

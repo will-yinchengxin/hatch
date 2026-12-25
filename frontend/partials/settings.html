@@ -1,0 +1,297 @@
+  <main class="app-settings" x-show="tab === 'settings'" x-cloak>
+    <section class="page-hero ai-hero ai-hero-compact">
+      <h1>设置</h1>
+    </section>
+
+    <div class="ai-layout">
+      <nav class="ai-sidenav" aria-label="设置页面">
+        <template x-for="page in settingsTabs" :key="page.id">
+          <button type="button" class="ai-sidenav-item" :class="{ active: settingsSubTab === page.id }"
+            :aria-current="settingsSubTab === page.id ? 'page' : null" @click="openTab('settings', page.id)">
+            <span class="ai-sidenav-icon" aria-hidden="true" x-text="page.icon"></span>
+            <span x-text="page.label"></span>
+            <span class="ai-sidenav-count vpn-dirty-dot" x-show="page.id === 'data' && (retentionDirty || dataPathsDirty)"
+              title="有未保存的修改">●</span>
+          </button>
+        </template>
+      </nav>
+
+      <div class="ai-content">
+        <div x-show="settingsSubTab === 'general'">
+          <section class="settings-section">
+            <h3>通用与启动</h3>
+            <div class="settings-control-grid">
+              <label>
+                <span class="field-label">默认首屏</span>
+                <select class="field-input" :disabled="!prefsReady || prefsSaving || !moduleSettingsReady"
+                  @change="const tab = $el.value; if (!(await savePreferences({ defaultTab: tab }))) $el.value = defaultTabChoice">
+                  <template x-for="item in moduleItems.filter(item => moduleOn(item.tab))" :key="item.tab">
+                    <option :value="item.tab" :selected="item.tab === defaultTabChoice" x-text="item.label"></option>
+                  </template>
+                </select>
+              </label>
+              <label>
+                <span class="field-label">关闭窗口时</span>
+                <select class="field-input" :value="prefs.closeBehavior" :disabled="!prefsReady || prefsSaving"
+                  @change="if (!(await savePreferences({ closeBehavior: $el.value }))) $el.value = prefs.closeBehavior">
+                  <option value="smart">智能提醒</option>
+                  <option value="hide">隐藏到后台</option>
+                  <option value="quit">直接退出</option>
+                </select>
+              </label>
+            </div>
+            <p class="field-hint">智能提醒会在有后台活动时询问是否继续在后台运行。隐藏到后台后，点击 Dock 图标可恢复窗口，也可在「设置」或 ⌘K 命令面板中选择「退出 Hatch」彻底退出。</p>
+            <label class="settings-control-row">
+              <span>开机自启</span>
+              <input type="checkbox" role="switch" :checked="autoLaunchEnabled" :disabled="autoLaunchSaving"
+                @change="$el.checked = autoLaunchEnabled; toggleAutoLaunch()" />
+            </label>
+            <label class="settings-control-row">
+              <span>显示右下角签名</span>
+              <input type="checkbox" role="switch" :checked="prefs.showWatermark" :disabled="!prefsReady || prefsSaving"
+                @change="const checked = $el.checked; $el.checked = prefs.showWatermark; savePreferences({ showWatermark: checked })" />
+            </label>
+          </section>
+
+          <section class="settings-section">
+            <div class="section-header-row">
+              <h3>后台活动</h3>
+              <span class="badge" :class="backgroundActivity?.hasActive && !backgroundActivityError ? 'badge-ok' : ''"
+                x-text="backgroundActivityError ? '暂不可用' : (backgroundActivity ? (backgroundActivity.hasActive ? '有后台活动' : '当前空闲') : '正在读取…')"
+                role="status"></span>
+            </div>
+            <dl class="settings-activity" x-show="backgroundActivity && !backgroundActivityError">
+              <div><dt>定时任务</dt><dd x-text="backgroundActivity?.schedules"></dd></div>
+              <div><dt>待提醒</dt><dd x-text="backgroundActivity?.pendingReminders"></dd></div>
+              <div><dt>运行中脚本</dt><dd x-text="backgroundActivity?.runningScripts"></dd></div>
+              <div><dt>防休眠</dt><dd x-text="backgroundActivity?.caffeinateActive ? '已开启' : '未开启'"></dd></div>
+            </dl>
+            <button type="button" class="btn-sm" @click="quitHatch()" :disabled="quitBusy" :aria-busy="quitBusy">退出 Hatch</button>
+          </section>
+
+          <section class="settings-section">
+            <h3>新手引导</h3>
+            <button type="button" class="btn-sm" :disabled="!prefsReady" @click="openOnboarding()">重新打开新手引导</button>
+          </section>
+        </div>
+
+        <section class="settings-section" x-show="settingsSubTab === 'modules'">
+          <h3>模块显示</h3>
+          <p class="ai-section-desc">开关控制界面入口。定时任务、提醒和自动清理照常运行。</p>
+          <template x-for="item in moduleItems" :key="item.tab">
+            <label class="settings-control-row">
+              <span class="settings-module-copy">
+                <strong><span aria-hidden="true" x-text="item.icon"></span> <span x-text="item.label"></span></strong>
+                <small x-text="item.description"></small>
+              </span>
+              <input type="checkbox" role="switch" :checked="moduleOn(item.tab)" :disabled="moduleSwitchLocked(item.tab)"
+                :aria-label="item.label" @change="$el.checked = moduleOn(item.tab); toggleModule(item.tab)" />
+            </label>
+          </template>
+          <p class="field-hint" x-show="visibleTabs.length === 1" role="status">至少需保留一个模块。</p>
+        </section>
+
+        <div x-show="settingsSubTab === 'data'">
+          <section class="settings-section">
+            <h3>存储位置</h3>
+            <p class="ai-section-desc">AI 调用日志与 Skills 主目录的位置，留空使用默认路径。</p>
+            <div class="data-paths-grid">
+              <div class="data-path-row">
+                <div class="data-path-info">
+                  <span class="data-path-label">AI 调用日志</span>
+                  <code class="data-path-val" x-text="dataPaths.traceLogDir || dataPaths.defaultTraceDir"></code>
+                  <span class="badge badge-ok text-xs" x-show="dataPaths.traceLogDirIsSet">自定义</span>
+                </div>
+                <div class="settings-path-control">
+                  <input type="text" class="data-path-input field-input" x-model="dataPathsForm.traceLogDir"
+                    aria-label="AI 调用日志目录" :placeholder="dataPaths.defaultTraceDir" :disabled="!dataPathsSnapshot || dataPathsLoading || dataPathsSaving || backupBusy" />
+                  <button type="button" class="btn-sm" @click="pickSettingsPath('traceLogDir')"
+                    :disabled="!dataPathsSnapshot || dataPathsLoading || dataPathsSaving || settingsPickerBusy || backupBusy"
+                    aria-label="选择AI 调用日志目录">选择…</button>
+                </div>
+              </div>
+              <div class="data-path-row">
+                <div class="data-path-info">
+                  <span class="data-path-label">Skills 主目录</span>
+                  <code class="data-path-val" x-text="dataPaths.skillsDir || dataPaths.defaultSkillsDir"></code>
+                  <span class="badge badge-ok text-xs" x-show="dataPaths.skillsDirIsSet">自定义</span>
+                </div>
+                <div class="settings-path-control">
+                  <input type="text" class="data-path-input field-input" x-model="dataPathsForm.skillsDir"
+                    aria-label="Skills 主目录" :placeholder="dataPaths.defaultSkillsDir" :disabled="!dataPathsSnapshot || dataPathsLoading || dataPathsSaving || backupBusy" />
+                  <button type="button" class="btn-sm" @click="pickSettingsPath('skillsDir')"
+                    :disabled="!dataPathsSnapshot || dataPathsLoading || dataPathsSaving || settingsPickerBusy || backupBusy"
+                    aria-label="选择Skills 主目录">选择…</button>
+                </div>
+              </div>
+            </div>
+            <div class="export-actions data-paths-actions">
+              <button class="btn-sm active" @click="saveDataPaths()" :aria-busy="dataPathsSaving" :disabled="!dataPathsSnapshot || dataPathsLoading || dataPathsSaving || settingsPickerBusy || backupBusy">保存</button>
+              <button class="btn-sm" @click="resetDataPaths()" :disabled="!dataPathsSnapshot || dataPathsLoading || dataPathsSaving || settingsPickerBusy || backupBusy">恢复默认</button>
+            </div>
+          </section>
+          <section class="settings-section ai-section">
+            <h3 class="ai-section-title">📦 Hatch 数据目录</h3>
+            <p class="ai-section-desc">
+              Hatch 写入的所有文件、它们各自的大小和最早 / 最新修改时间。可一键清理可累积的目录，并设置自动保留天数。
+            </p>
+
+            <!-- 保留策略 -->
+            <div class="retention-form">
+              <div>
+                <label class="field-label">AI 日志保留天数</label>
+                <input type="number" min="1" max="365" :disabled="!retentionSnapshot || retentionSaving || backupBusy" x-model.number="retention.traceRetainDays" class="field-input" />
+              </div>
+              <div>
+                <label class="field-label">运行历史保留天数</label>
+                <input type="number" min="1" max="365" :disabled="!retentionSnapshot || retentionSaving || backupBusy" x-model.number="retention.runsRetainDays" class="field-input" />
+              </div>
+              <div>
+                <label class="field-label">每脚本保留次数上限</label>
+                <input type="number" min="1" max="1000" :disabled="!retentionSnapshot || retentionSaving || backupBusy" x-model.number="retention.runsKeepPerName" class="field-input" />
+              </div>
+              <button class="btn-sm active" @click="saveRetention()" :disabled="!retentionSnapshot || retentionSaving || dataInventoryLoading || backupBusy" :aria-busy="retentionSaving">💾 保存策略</button>
+            </div>
+            <div class="retention-note">
+              策略保存后立即应用一次；之后每小时自动执行；App 启动时也会自动应用。
+            </div>
+
+            <!-- 数据目录列表 -->
+            <div class="data-dir-list">
+              <template x-for="d in dataInventory" :key="d.key">
+                <div class="data-dir-card">
+                  <div class="data-dir-row">
+                    <div class="data-dir-info">
+                      <div class="data-dir-head">
+                        <strong x-text="d.label"></strong>
+                        <span class="data-dir-key" x-text="'(' + d.key + ')'"></span>
+                        <span class="data-dir-missing" x-show="!d.exists">未创建</span>
+                      </div>
+                      <div class="data-dir-path" x-text="d.path"></div>
+                      <div class="data-dir-desc" x-text="d.description"></div>
+                      <div class="data-dir-stats">
+                        <span><strong x-text="d.fileCount"></strong> 个文件</span>
+                        <span><strong x-text="formatBytes(d.totalBytes)"></strong></span>
+                        <span class="muted" x-show="d.oldestUnix>0">最早: <span x-text="formatTime(d.oldestUnix)"></span></span>
+                        <span class="muted" x-show="d.newestUnix>0">最新: <span x-text="formatTime(d.newestUnix)"></span></span>
+                      </div>
+                    </div>
+                    <div class="data-dir-actions">
+                      <button class="btn-edit" @click="openDataDir(d.path)" title="在 Finder 中打开">📂 打开</button>
+                      <button class="btn-edit danger-text" @click="cleanupDataDir(d)" x-show="d.cleanable" title="一键清理目录">🗑 清空</button>
+                    </div>
+                  </div>
+                </div>
+              </template>
+              <p class="data-empty" role="status" x-show="dataInventoryLoading">正在读取存储清单…</p>
+              <p class="data-empty text-err" role="status" x-show="dataInventoryError" x-text="dataInventoryError"></p>
+              <p class="data-empty" x-show="!dataInventoryLoading && !dataInventoryError && !dataInventory.length">存储清单为空。</p>
+            </div>
+
+            <div class="prompt-actions-row">
+              <button class="btn-sm" @click="loadDataInventory()" :disabled="dataInventoryLoading" :aria-busy="dataInventoryLoading">↻ 刷新</button>
+            </div>
+          </section>
+
+          <section class="settings-section ai-section">
+            <h3 class="ai-section-title">🗄 备份与恢复</h3>
+            <p class="ai-section-desc">备份配置、脚本缓存、Skills、备忘录、单词本、附件及 MCP 暂存。恢复前备份当前 JSON 数据，完成后自动刷新数据和定时任务。</p>
+            <div class="backup-row">
+              <button class="btn-sm active" @click="exportHatchBackup()" :aria-busy="backupBusy" :disabled="backupBusy">导出备份到桌面</button>
+              <template x-if="backupResult">
+                <span class="backup-result">
+                  <span class="muted" x-text="backupResult.numFiles + ' 个文件 · ' + formatBytes(backupResult.size)"></span>
+                  <code x-text="backupResult.path"></code>
+                  <button class="btn-sm" @click="revealFile(backupResult.path)">在 Finder 中显示</button>
+                </span>
+              </template>
+            </div>
+            <div class="backup-row">
+              <input type="text" class="field-input" x-model="backupImportPath" aria-label="备份 ZIP 路径" placeholder="备份 ZIP 的完整路径" @keydown.enter="importHatchBackup()" />
+              <button type="button" class="btn-sm" @click="pickSettingsPath('backup')"
+                :disabled="backupBusy || settingsPickerBusy">选择文件…</button>
+              <button type="button" class="btn-sm" @click="importHatchBackup()"
+                :disabled="backupBusy || settingsPickerBusy || dataPathsSaving || retentionSaving || !backupImportPath.trim()">从 ZIP 恢复</button>
+            </div>
+          </section>
+        </div>
+
+        <div x-show="settingsSubTab === 'about'">
+          <section class="settings-section">
+            <h3>快捷键速查</h3>
+            <dl class="settings-shortcuts">
+              <div><dt>打开命令面板</dt><dd><kbd>⌘K</kbd></dd></div>
+              <div><dt>切换可见模块</dt><dd><kbd>⌘1</kbd> – <kbd>⌘5</kbd></dd></div>
+              <div><dt>在页面或编辑器中查找</dt><dd><kbd>⌘F</kbd></dd></div>
+              <div><dt>在编辑器中替换</dt><dd><kbd>⌘R</kbd></dd></div>
+              <div><dt>保存当前草稿</dt><dd><kbd>⌘S</kbd></dd></div>
+              <div><dt>打开命令面板中的脚本详情</dt><dd><kbd>⌘↵</kbd></dd></div>
+              <div><dt>清除搜索或关闭弹窗</dt><dd><kbd>Esc</kbd></dd></div>
+            </dl>
+          </section>
+          <section class="settings-section">
+            <h3>关于 Hatch</h3>
+            <div class="settings-about">
+              <div class="settings-about-brand">
+                <img src="/src/assets/images/logo.png" alt="" width="44" height="44" />
+                <div><strong>Hatch</strong><p>用于管理脚本和日常工具的 macOS 应用。</p></div>
+              </div>
+              <div class="settings-about-signature">
+              <svg class="app-signature-mark" role="img" aria-label="Will Yin 的签名" viewBox="0 0 154 48" xmlns="http://www.w3.org/2000/svg">
+                <g fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M5 22c0 4-1 12 2 12s7-9 10-12c-2 5-3 12 0 12s7-5 11-11" />
+                  <path d="M28 25c-2 4-4 9-2 9 2 1 5-3 8-7m-3-8 .2-.4" />
+                  <path d="M34 29c6-8 11-20 9-21-2-1-9 19-9 24 0 5 5 1 9-4" />
+                  <path d="M43 29c6-8 11-20 9-21-2-1-9 19-9 24 0 5 6 1 10-4" />
+                  <path d="M67 23c-2 4-4 10-2 11 2 1 6-4 9-10-2 6-5 15-9 18-2 2-5 2-5 0 0-3 7-6 13-9 5-2 7-4 9-7" />
+                  <path d="M82 25c-2 4-4 9-2 9 2 1 5-3 8-7m-3-8 .2-.4" />
+                  <path d="M88 33c1-4 3-8 5-10-1 3-2 6-2 8 3-4 7-9 9-8 2 1-2 9 0 10 3 2 8-3 11-6" />
+                  <path d="M109 35c11-3 23-4 37-3" stroke-width=".75" />
+                </g>
+                <circle class="app-signature-accent" cx="149" cy="31.9" r="1.15" />
+              </svg>
+              </div>
+            </div>
+          </section>
+        </div>
+      </div>
+    </div>
+  </main>
+
+  <template x-if="onboarding.open">
+    <div class="modal-backdrop" data-escape-modal="skipOnboarding">
+      <div class="modal-panel onboarding-panel" x-ref="onboardingPanel" role="dialog" aria-modal="true" aria-labelledby="onboardingTitle">
+        <div class="modal-head">
+          <h3 id="onboardingTitle" x-ref="onboardingTitle" tabindex="-1">欢迎使用 Hatch</h3>
+          <button type="button" class="icon-btn" aria-label="关闭新手引导" @click="skipOnboarding()">×</button>
+        </div>
+        <div class="onboarding-body">
+          <section aria-labelledby="onboardingModules">
+            <h4 id="onboardingModules">选择要显示的模块</h4>
+            <div class="onboarding-modules">
+              <template x-for="item in moduleItems" :key="item.tab">
+                <label class="onboarding-module" :class="{ 'is-enabled': moduleOn(item.tab) }">
+                  <input type="checkbox" :checked="moduleOn(item.tab)" :disabled="onboarding.busy || moduleSwitchLocked(item.tab)"
+                    @change="$el.checked = moduleOn(item.tab); toggleModule(item.tab)" />
+                  <span aria-hidden="true" x-text="item.icon"></span>
+                  <span x-text="item.label"></span>
+                </label>
+              </template>
+            </div>
+            <p class="field-hint" x-show="visibleTabs.length === 1">至少需保留一个模块。</p>
+          </section>
+          <section aria-labelledby="onboardingStart">
+            <h4 id="onboardingStart">立即起步</h4>
+            <p class="field-hint" x-show="!moduleOn('scripts')">创建示例或选择目录时会开启工作台。</p>
+            <div class="onboarding-actions" :aria-busy="onboarding.busy">
+              <button type="button" class="btn-sm active" @click="finishOnboarding('sample')"
+                :disabled="!!(onboarding.busy || modulesSaving || !prefsReady || onboarding.pending?.directory)">✨ 创建示例脚本体验</button>
+              <button type="button" class="btn-sm" @click="finishOnboarding('directory')"
+                :disabled="!!(onboarding.busy || modulesSaving || !prefsReady || onboarding.pending?.sample)">📁 选择已有脚本目录</button>
+              <button type="button" class="btn-sm" @click="skipOnboarding()">跳过，直接开始</button>
+            </div>
+          </section>
+        </div>
+      </div>
+    </div>
+  </template>

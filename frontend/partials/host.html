@@ -13,7 +13,8 @@
           <p class="page-subtitle" x-show="hostSubTab === 'overview'">处理器、内存、磁盘、温度与网络的实时采样，以及磁盘 / 网络测速。</p>
         </div>
         <div class="host-hero-controls">
-          <div class="host-control-group">
+          <div class="host-control-group host-sampling-controls" role="group" aria-label="实时采样">
+            <span class="host-control-caption" aria-hidden="true">实时采样</span>
             <div class="host-hero-meta">
               <span class="host-live-dot" :class="{ 'is-busy': hostLoading && !hostPaused && !hostPageHidden, 'is-paused': hostPaused || hostPageHidden }"></span>
               <span x-text="hostSamplingStatus"></span>
@@ -32,7 +33,7 @@
             <button type="button" class="btn-sm" @click="refreshHostPage()" :disabled="hostLoading"
               aria-label="刷新主机状态" title="刷新主机状态">↻</button>
           </div>
-          <div class="host-control-group host-wake-quick">
+          <div class="host-control-group host-wake-quick" role="group" aria-label="防休眠快捷控制">
             <span class="host-tag" role="status"
               :class="{ 'host-wake-warning-tag': hostWakeResidualWarning || hostCaffeinateError,
                 'host-tag-active': hostCaffeinate.active && !hostWakeResidualWarning && !hostCaffeinateError }"

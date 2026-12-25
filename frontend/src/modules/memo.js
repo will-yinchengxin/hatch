@@ -11,6 +11,8 @@ import {
   LookupVocabWord,
   MarkMemoDone,
   OpenMemoAttachment,
+  PickDirectory,
+  PickFile,
   ReviewVocabEntry,
   SaveMemo,
   SaveMemoSettings,
@@ -483,6 +485,16 @@ export function memoState() {
       }
     },
 
+    async pickMemoAttachment() {
+      const id = this.memoDraft?.id;
+      if (!id) return;
+      const form = this.memoAttachmentForm;
+      try {
+        const path = await PickFile('选择附件文件', '', '', '');
+        if (path && this.memoDraft?.id === id && this.memoAttachmentForm === form) form.path = path;
+      } catch (e) { this.showError(`选择附件失败：${e}`); }
+    },
+
     async addMemoAttachment() {
       const path = (this.memoAttachmentForm.path || '').trim();
       if (!path || !this.memoDraft) return;
@@ -782,6 +794,15 @@ export function memoState() {
         e.preventDefault();
         this.gradeReview({ 1: 'hard', 2: 'known', 3: 'mastered' }[e.key]);
       }
+    },
+
+    async pickMemoFilesDir() {
+      if (!this.memoSettingsSnapshot || this.memoSettingsSaving) return;
+      const form = this.memoSettings;
+      try {
+        const path = await PickDirectory('选择附件托管目录', form.filesDir);
+        if (path && this.memoSettings === form && !this.memoSettingsSaving) form.filesDir = path;
+      } catch (e) { this.showError(`选择附件托管目录失败：${e}`); }
     },
 
     async saveMemoSettingsForm() {

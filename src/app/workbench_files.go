@@ -9,6 +9,7 @@ import (
 	"hatch/core/fsutil"
 	"hatch/core/macos"
 	"hatch/workbench/diagnostics"
+	"hatch/workbench/scanner"
 )
 
 // ─── 工作台 · 脚本文件与诊断 ─────────────────────────────────────────────────
@@ -16,6 +17,49 @@ import (
 // scriptEditorMaxBytes caps what the code editor loads; larger files (or
 // binaries such as kubectl) are reported instead of streamed into a textarea.
 const scriptEditorMaxBytes = 1 << 20
+
+func (a *App) MakeScriptsExecutable(candidates []scanner.ExecCandidate) (int, error) {
+	a.configMu.Lock()
+	defer a.configMu.Unlock()
+	n, err := scanner.MakeExecutable(a.scriptDirectories(), candidates)
+	if n > 0 {
+		macos.InvalidateCLICache()
+	}
+	return n, err
+}
+
+func (a *App) CreateSampleScript(dirPath string) (string, error) {
+	a.configMu.Lock()
+	defer a.configMu.Unlock()
+	var path string
+	var err error
+	if dirPath == "" {
+		a.mu.RLock()
+		blocked := a.recoveryRequired
+		a.mu.RUnlock()
+		if blocked {
+			return "", fmt.Errorf("备份待恢复，暂停写入配置")
+		}
+		cfg := a.GetConfig()
+		if err := cfg.ReadOnlyError(); err != nil {
+			return "", err
+		}
+		path, err = scanner.EnsureSampleDir(cfg.Directories, func(dir string) error {
+			cfg.Directories = append(cfg.Directories, config.Directory{Path: dir, IsScriptDir: true})
+			return a.commitConfig(cfg)
+		})
+	} else {
+		dir, checkErr := scanner.ConfiguredDir(dirPath, a.scriptDirectories())
+		if checkErr != nil {
+			return "", checkErr
+		}
+		path, err = scanner.CreateSample(dir)
+	}
+	if err == nil {
+		macos.InvalidateCLICache()
+	}
+	return path, err
+}
 
 // ReadScriptFile returns a script's text for the editor. Binary or oversized
 // files come back flagged with empty Content so the UI can show a notice.

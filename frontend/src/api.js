@@ -1,7 +1,10 @@
 // All generated Wails methods, including the incremental read APIs.
 export * from '../wailsjs/go/app/App.js';
 export {
-  GetAITraceDetail, GetAITraceSummaries, GetHostProcessesTop,
+  GetStartupStatus, GetPreferences, SavePreferences, SaveModuleSettings, PickDirectory, PickFile,
+  GetBackgroundActivity, QuitApp, DiagnoseScriptDir, MakeScriptsExecutable,
+  CreateSampleScript, PreviewSchedule,
+  SetAIEnabled, SaveAITraceRetainDays, GetAITraceDetail, GetAITraceSummaries, GetHostProcessesTop,
   GetMemoAttachmentThumbnail, GetRunLogChunk, ProbeMCPBatch,
 } from '../wailsjs/go/app/App.js';
 export { BrowserOpenURL, EventsOn, EventsOff } from '../wailsjs/runtime/runtime.js';

@@ -130,6 +130,7 @@ test('startup subscribes before reading configuration and renders before backgro
       return { vpn: false };
     },
     GetConfig: async () => { order.push('config'); return { directories: [], exports: [] }; },
+    GetPreferences: async () => { order.push('preferences'); return { onboardingDone: true }; },
     ListRecentRunsSorted: () => slow.promise,
     ScanAll: () => { order.push('scan'); return slow.promise; },
     CheckZshrc: () => slow.promise,
@@ -137,10 +138,11 @@ test('startup subscribes before reading configuration and renders before backgro
   });
   const root = await rootState();
   root.loadAntigravityUsage = root.loadDataPaths = root.loadAIHeroStats = () => {};
-  root.aiGo = sub => { order.push(sub); };
+  const wbGo = root.wbGo;
+  root.wbGo = (sub, options) => { order.push(sub); return wbGo.call(root, sub, options); };
   await root.init();
   await turn();
-  assert.deepEqual(order, ['config', 'modules', 'overview', 'scan']);
+  assert.deepEqual(order, ['config', 'modules', 'preferences', 'scripts', 'scan']);
   assert.equal(root.aiTraces[0].op, 'early');
   assert.equal(root.loading, false);
   assert.equal(root.wbInitialScanning, true);
@@ -736,6 +738,7 @@ test('Workbench scan warnings survive event re-registration and valid scripts re
   const row = { path: '/ok/fixture.sh', type: 'oneshot' };
   const { listeners, trace } = bridge(t, {
     GetConfig: () => ({}),
+    GetPreferences: () => ({ onboardingDone: true }),
     GetModuleSettings: () => ({}),
     ScanAll() {
       listeners.get(event)([{ directory: '/missing', error: '目录不可读' }, { error: '磁盘已满' }]);
@@ -868,6 +871,7 @@ test('root destroy removes bridge and native listeners and cancels polling, logs
   let vpnReads = 0;
   const { listeners, trace } = bridge(t, {
     GetConfig: async () => ({}),
+    GetPreferences: async () => ({ onboardingDone: true }),
     GetModuleSettings: async () => { moduleReads++; return {}; },
     GetAllServiceStatuses: async () => { statusReads++; return { service: 'running' }; },
     GetVPNConnections: async () => { vpnReads++; return []; },

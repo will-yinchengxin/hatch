@@ -10,10 +10,25 @@ import (
 	"hatch/core/config"
 	"hatch/core/fsutil"
 	"hatch/core/macos"
+	"hatch/workbench/scanner"
 	"hatch/workbench/zshrc"
 )
 
 // ─── 工作台 · 目录与环境变量 ─────────────────────────────────────────────────
+
+func (a *App) scriptDirectories() []config.Directory {
+	a.mu.RLock()
+	defer a.mu.RUnlock()
+	return slices.Clone(a.cfg.Directories)
+}
+
+func (a *App) DiagnoseScriptDir(dirPath string) (scanner.DirDiagnosis, error) {
+	dir, err := scanner.ConfiguredDir(dirPath, a.scriptDirectories())
+	if err != nil {
+		return scanner.DirDiagnosis{}, err
+	}
+	return scanner.DiagnoseDir(dir)
+}
 
 // AddDirectory adds a directory to the config and optionally writes an export to ~/.zshrc.
 func (a *App) AddDirectory(path, exportName string, isScriptDir bool) error {

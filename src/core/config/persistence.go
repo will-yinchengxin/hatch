@@ -52,6 +52,15 @@ func (c *Config) capture() (Snapshot, error) {
 // SaveSnapshot serializes the disk read, encoding and atomic replacement. A
 // delayed save cannot overwrite a newer committed snapshot for the same path.
 func SaveSnapshot(snapshot Snapshot) (Modules, error) {
+	return saveSnapshot(snapshot, nil)
+}
+
+// SaveModulesSnapshot is the only save that replaces hand-edited modules.
+func SaveModulesSnapshot(snapshot Snapshot, modules Modules) (Modules, error) {
+	return saveSnapshot(snapshot, &modules)
+}
+
+func saveSnapshot(snapshot Snapshot, modules *Modules) (Modules, error) {
 	if snapshot.cfg == nil {
 		return Modules{}, errors.New("empty config snapshot")
 	}
@@ -65,6 +74,9 @@ func SaveSnapshot(snapshot Snapshot) (Modules, error) {
 		cfg.Modules = onDisk
 	} else if !os.IsNotExist(err) {
 		return Modules{}, fmt.Errorf("refusing to overwrite config: %w", err)
+	}
+	if modules != nil {
+		cfg.Modules = modules.Normalized()
 	}
 	data, err := json.MarshalIndent(&cfg, "", "  ")
 	if err != nil {

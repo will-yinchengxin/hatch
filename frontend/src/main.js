@@ -1,7 +1,6 @@
 import '@picocss/pico/css/pico.min.css';
 import './style.css';
 import Alpine from 'alpinejs';
-import { createKeyedLoader } from './lib/ipc-guard.js';
 import { leaderboardState } from './leaderboards.js';
 import { workbenchState } from './modules/workbench.js';
 import { aiState } from './modules/ai.js';
@@ -19,19 +18,16 @@ import { searchState } from './modules/search.js';
 import {
   EventsOff,
   EventsOn,
-  GetModuleSettings,
+  GetStartupStatus,
 } from './api.js';
 
 window.hatchApp = function () {
-  const reads = createKeyedLoader();
   let cleanup;
   let lifecycle = 0;
   let watchingSelection = false;
   const app = {
     // ── State ──────────────────────────────────────────────────────────
-    tab: 'ai',
-    // Top-level module visibility, from config.json "modules" (GetModuleSettings).
-    modules: { workbench: true, ai: true, vpn: true, memo: true, host: true },
+    tab: 'scripts',
 
     loading: false,
     headerRefreshing: false,
@@ -52,7 +48,7 @@ window.hatchApp = function () {
       cleanup = () => this.destroy();
       window.__hatchRootCleanup = cleanup;
       this.setupEvents();
-      this.applyInitialRoute();
+      const hasRoute = this.applyInitialRoute();
       this.setupOverlayKeys();
       this.setupModuleReload();
       this.setupSearchShortcuts();
@@ -64,13 +60,16 @@ window.hatchApp = function () {
         });
         watchingSelection = true;
       }
-      await Promise.all([this.loadModules({ init: true }), this.loadConfig({ basic: true })]);
+      // A slow or unavailable status read must only delay automatic onboarding.
+      const status = Promise.resolve().then(GetStartupStatus).catch(() => null);
+      const [, preferencesLoaded, configLoaded] = await Promise.all([
+        this.loadModules({ init: true }), this.loadPreferences(), this.loadConfig({ basic: true, startup: true }),
+      ]);
       if (version !== lifecycle) return;
+      if (!hasRoute) this.tab = this.defaultTabChoice;
 
       if (this.moduleOn('ai')) {
         this.loadAntigravityUsage();
-        this.loadDataPaths();
-        if (this.tab !== 'ai') this.loadAIProviders();
       }
       if (this.moduleOn('vpn') && this.tab !== 'vpn') this.loadVPNStatus();
       if (this.tab === 'ai') {
@@ -84,11 +83,18 @@ window.hatchApp = function () {
         this.vpnGo(this.vpnSubTab, { entering: true, checked: true });
       } else if (this.tab === 'host') {
         this.openHost(this.hostSubTab, { checked: true });
+      } else if (this.tab === 'settings') {
+        this.settingsGo(this.settingsSubTab);
       } else {
         this.wbGo(this.wbSubTab, { checked: true });
       }
       this.startWorkbench();
       this.loadConfigExtras();
+      status.then(startupStatus => {
+        if (version !== lifecycle) return;
+        this.startupStatus = startupStatus;
+        if (preferencesLoaded && configLoaded) this.maybeOpenOnboarding();
+      });
     },
 
     destroy() {
@@ -96,7 +102,7 @@ window.hatchApp = function () {
       this.rootDestroyed = true;
       lifecycle++;
       this.setupEvents(false);
-      reads.clear();
+      this.destroySettings();
       const listeners = [
         ['focus', '__hatchModuleReload'],
         ['keydown', '__hatchOverlayKeys', true],
@@ -130,16 +136,19 @@ window.hatchApp = function () {
     // ── Modules (config.json "modules") ───────────────────────────────────
     // tab ids map to module keys; 'scripts' is the 工作台 (workbench) module.
     moduleOn(tab) {
+      if (tab === 'settings') return true;
       const key = tab === 'scripts' ? 'workbench' : tab;
       return this.modules[key] !== false;
     },
 
     get visibleTabs() {
-      return ['scripts', 'ai', 'vpn', 'host', 'memo'].filter(tab => this.moduleOn(tab));
+      return this.moduleItems.map(item => item.tab).filter(tab => this.moduleOn(tab));
     },
 
     get currentSubTab() {
-      return this[{ scripts: 'wbSubTab', ai: 'aiSubTab', vpn: 'vpnSubTab', memo: 'memoSubTab', host: 'hostSubTab' }[this.tab]];
+      return this[{
+        scripts: 'wbSubTab', ai: 'aiSubTab', vpn: 'vpnSubTab', memo: 'memoSubTab', host: 'hostSubTab', settings: 'settingsSubTab',
+      }[this.tab]];
     },
 
     confirmDiscard(label) {
@@ -157,6 +166,7 @@ window.hatchApp = function () {
         ai: () => this.aiCanLeave(),
         vpn: () => this.vpnCanLeave(reason === 'refresh' || targetTab !== 'vpn' ? null : targetSub),
         memo: () => this.memoCanLeave(),
+        settings: () => this.settingsCanLeave(),
         host: async () => {
           if (this.hostAlertSaving) { this.showError('正在保存中，请稍候'); return false; }
           if (!this.hostAlertsDirty) return true;
@@ -173,6 +183,8 @@ window.hatchApp = function () {
     },
 
     async openTab(tab, sub, { force = false } = {}) {
+      if (tab === 'ai' && sub === 'data') return this.openTab('settings', 'data', { force });
+      if (tab === 'settings' && sub) sub = this.settingsPage(sub);
       if (!this.moduleOn(tab)) return false;
       const previous = this.tab;
       if (!force) {
@@ -183,6 +195,7 @@ window.hatchApp = function () {
       if (previous === 'vpn' && tab !== 'vpn') this.stopVPNConnectionPolling();
       if (previous === 'host' && tab !== 'host') this.hostStopSampling();
       this.tab = tab;
+      if (previous === 'settings' && tab !== 'settings') this.syncBackgroundActivity();
       if (previous === 'scripts' && tab !== 'scripts') this.closeHistory();
       if (previous === 'ai' && tab !== 'ai') this.closeAITraceDetail();
       this.syncServicePolling(tab === 'scripts');
@@ -196,39 +209,13 @@ window.hatchApp = function () {
         await this.memoGo(sub || this.memoSubTab, { checked: true });
       } else if (tab === 'host') {
         await this.openHost(sub || this.hostSubTab, { checked: true });
+      } else if (tab === 'settings') {
+        await this.settingsGo(sub || this.settingsSubTab);
       } else {
         await this.wbGo(sub || this.wbSubTab, { checked: true });
         if (this.wbSubTab === 'scripts' && this.wbCurrent) this.wbOpenPane(this.wbPane);
       }
       return true;
-    },
-
-    // Re-reads module visibility from config.json; if the current tab was
-    // hidden, falls back to the first visible module. During init only the
-    // tab is switched — init() itself loads the landing page.
-    async loadModules({ init = false } = {}) {
-      try {
-        const m = await reads.load('modules', GetModuleSettings);
-        if (this.rootDestroyed) return;
-        if (m) {
-          this.modules = {
-            workbench: m.workbench !== false,
-            ai: m.ai !== false,
-            vpn: m.vpn !== false,
-            memo: m.memo !== false,
-            host: m.host !== false,
-          };
-        }
-      } catch (_) {}
-      if (this.rootDestroyed) return;
-      this.syncServicePolling();
-      if (this.moduleOn(this.tab)) return;
-      const next = ['ai', 'scripts', 'vpn', 'memo', 'host'].find(t => this.moduleOn(t)) || 'scripts';
-      if (init) {
-        this.tab = next;
-      } else {
-        await this.openTab(next, undefined, { force: true });
-      }
     },
 
     // Apply config.json edits when the window regains focus. The handler is
@@ -242,42 +229,59 @@ window.hatchApp = function () {
         if (document.hidden) this.stopVPNConnectionPolling();
         else if (this.vpnConnections.polling) this.pollVPNConnections();
         this.hostSamplingChanged();
+        this.syncBackgroundActivity();
       };
       document.addEventListener('visibilitychange', window.__hatchVisibility);
     },
 
     applyInitialRoute() {
       const params = new URLSearchParams(window.location.search || '');
+      const explicitTab = params.get('tab');
       const ai = params.get('aiSubTab') || params.get('ai');
       const memo = params.get('memoSubTab') || params.get('memo');
       const vpn = params.get('vpnSubTab') || params.get('vpn');
       const host = params.get('hostSubTab') || params.get('host');
+      const settings = params.get('settingsSubTab');
+      let inferredTab;
       if (this.hostTabs.some(tab => tab.id === host)) {
-        this.tab = 'host';
+        inferredTab = 'host';
         this.hostSubTab = host;
       }
-      const allowedAI = ['leaderboards', 'overview', 'connect', 'tools', 'skills', 'mcp', 'hooks', 'docs', 'prompts', 'data'];
+      const allowedAI = Object.keys(this.aiPageTitles);
       const allowedMemo = ['today', 'upcoming', 'done', 'words', 'review', 'storage'];
       if (allowedAI.includes(ai)) {
-        this.tab = 'ai';
+        inferredTab = 'ai';
         this.aiSubTab = ai;
       }
       if (['overview', 'subs', 'rules', 'backup', 'config', 'nodes', 'connections'].includes(vpn)) {
-        this.tab = 'vpn';
+        inferredTab = 'vpn';
         this.vpnSubTab = vpn;
       }
       if (allowedMemo.includes(memo)) {
-        this.tab = 'memo';
+        inferredTab = 'memo';
         this.memoSubTab = memo;
       }
       const wb = params.get('wbSubTab') || params.get('wb');
       if (['scripts', 'env', 'dirs', 'runs'].includes(wb)) {
-        this.tab = 'scripts';
+        inferredTab = 'scripts';
         this.wbSubTab = wb;
       }
-      if (this.aiSubTab === 'mcp' && params.get('mcpAdd') === '1') {
+      if (settings !== null) {
+        inferredTab = 'settings';
+        this.settingsSubTab = this.settingsPage(settings);
+      }
+      const route = explicitTab === 'settings' || this.moduleItems.some(item => item.tab === explicitTab)
+        ? explicitTab : inferredTab;
+      if (ai === 'data' && (!explicitTab || explicitTab === 'ai')) {
+        this.tab = 'settings';
+        this.settingsSubTab = 'data';
+        return true;
+      }
+      this.tab = route || 'scripts';
+      if (this.tab === 'ai' && this.aiSubTab === 'mcp' && params.get('mcpAdd') === '1') {
         this.openMCPAdd(params.get('mcpAddTab') || 'paste');
       }
+      return !!route;
     },
 
     // ── Events ─────────────────────────────────────────────────────────
@@ -340,8 +344,9 @@ window.hatchApp = function () {
           return;
         }
         if (e.isComposing || e.keyCode === 229) return;
-        if (e.key === 'Tab' && this.confirmDialog.open) {
-          this.trapConfirmFocus(e);
+        if (e.key === 'Tab' && (this.confirmDialog.open || this.onboarding.open)) {
+          const panel = this.confirmDialog.open ? this.$refs.confirmPanel : this.$refs.onboardingPanel;
+          this.trapDialogFocus(e, panel);
           return;
         }
         if (e.key !== 'Escape') {
@@ -429,10 +434,9 @@ window.hatchApp = function () {
       return new Promise(resolve => { this.confirmResolve = resolve; });
     },
 
-    trapConfirmFocus(e) {
-      const panel = this.$refs.confirmPanel;
+    trapDialogFocus(e, panel) {
       if (!panel) return;
-      const focusable = Array.from(panel.querySelectorAll('button:not(:disabled), [tabindex="0"]'));
+      const focusable = Array.from(panel.querySelectorAll('button:not(:disabled), input:not(:disabled), [tabindex="0"]'));
       const index = focusable.indexOf(document.activeElement);
       const next = index === -1 ? (e.shiftKey ? focusable.length - 1 : 0)
         : (index + (e.shiftKey ? -1 : 1) + focusable.length) % focusable.length;
@@ -521,7 +525,8 @@ window.hatchApp = function () {
           return this.aiProvidersLoading || this.claudeStatusLoading || this.codexStatusLoading ||
             this.antigravityStatusLoading || this.antigravityUsageLoading || this.skillsLoading ||
             this.mcpLoading || this.mcpCLILoading || this.hooksLoading ||
-            this.promptLoading || this.dataInventoryLoading || this.lbLoading || this.lbRefreshing;
+            this.promptLoading || this.lbLoading || this.lbRefreshing;
+        case 'settings': return this.dataInventoryLoading || this.dataPathsLoading;
         default: return false;
       }
     },
@@ -557,6 +562,8 @@ window.hatchApp = function () {
         } else if (tab === 'ai') {
           await this.aiGo(sub, { checked: true });
           this.loadAIHeroStats();
+        } else if (tab === 'settings') {
+          await this.refreshSettings();
         }
       } finally {
         this.headerRefreshing = false;

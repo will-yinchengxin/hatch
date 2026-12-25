@@ -22,7 +22,7 @@
         @click="headerRefresh()"
         :aria-busy="headerRefreshBusy"
         :disabled="headerRefreshing"
-        :title="tab==='host' ? '刷新主机快照与硬件' : tab==='vpn' ? '刷新代理状态' : (tab==='memo' ? '刷新备忘录' : (tab==='ai' ? '刷新 AI 状态与日志' : '重新扫描'))"
+        :title="tab==='settings' ? '刷新设置' : tab==='host' ? '刷新主机快照与硬件' : tab==='vpn' ? '刷新代理状态' : (tab==='memo' ? '刷新备忘录' : (tab==='ai' ? '刷新 AI 状态与日志' : '重新扫描'))"
       >↻<span class="hdr-label"> 刷新</span></button>
       <!-- v1.3+: quick AI panel (model switch + trace log) -->
       <div class="quick-ai-wrap" x-show="moduleOn('ai')">
@@ -30,7 +30,7 @@
           class="btn-refresh"
           @click="toggleQuickAI()"
           :class="{active: quickAIOpen}"
-          :title="(activeProvider ? (activeProvider.name || '') + (activeProvider.baseUrl ? ' · ' + activeProvider.baseUrl : '') : '未配置 provider') + ' — 切换模型 / 查看 AI 调用日志'"
+          :title="(activeProvider ? (activeProvider.name || '') + (activeProvider.baseUrl ? ' · ' + activeProvider.baseUrl : '') : '未配置模型服务') + ' — 切换模型 / 查看 AI 调用日志'"
         >
           <span class="quick-ai-label" x-text="quickAIActiveLabel || '✦ AI'"></span>
           <span class="quick-ai-toggle-arrow" x-text="quickAIOpen ? '▲' : '▼'"></span>
@@ -49,14 +49,14 @@
           <!-- 模型切换 -->
           <div class="quick-ai-section">
             <div class="quick-ai-section-label">当前模型</div>
-            <select x-model="quickAIActiveID" :disabled="providerSaving" @change="switchQuickAIProvider()" class="field-input">
+            <select x-model="quickAIActiveID" :disabled="providerWriteBlocked" @change="switchQuickAIProvider()" class="field-input">
               <template x-for="p in (aiProviders||[])" :key="p.id">
                 <option :value="p.id" :selected="p.id === quickAIActiveID" x-text="(p.name || '未命名') + (p.model ? ' · ' + p.model : '')"></option>
               </template>
-              <option x-show="!aiProviders.length" disabled selected>未配置 provider — 请去 ✦ AI → 🔌 连接 添加</option>
+              <option x-show="!aiProviders.length" disabled selected>请在「模型连接」中添加模型服务</option>
             </select>
             <div class="quick-ai-manage-row">
-              <button class="btn-edit" @click="if (await openTab('ai', 'connect')) closeQuickAI()">⚙ 管理 provider</button>
+              <button class="btn-edit" @click="if (await openTab('ai', 'connect')) closeQuickAI()">⚙ 管理模型服务</button>
             </div>
           </div>
 
@@ -81,7 +81,7 @@
                 <div class="quick-ai-trace-row">
                   <span>
                     <span :class="t.failed ? 'err-mark' : 'ok-mark'" x-text="t.failed ? '✗' : '✓'"></span>
-                    <strong x-text="t.op"></strong>
+                    <strong :title="t.op" x-text="aiOpLabel(t.op)"></strong>
                     <span class="muted" x-text="' ' + (t.model || '')"></span>
                   </span>
                   <span class="muted" x-text="t.at + ' · ' + t.durationMs + 'ms'"></span>
@@ -105,7 +105,7 @@
       <!-- VPN quick-status pill -->
       <button class="btn-refresh vpn-hdr-pill"
               x-show="moduleOn('vpn')"
-              :class="{ 'vpn-hdr-pill-on': vpnStatus?.systemProxyEnabled, 'vpn-hdr-pill-warn': !!vpnSubscriptionAlert() }"
+              :class="{ 'vpn-hdr-pill-on': !vpnDirMissing && vpnStatus?.systemProxyEnabled, 'vpn-hdr-pill-warn': !vpnDirMissing && !!vpnSubscriptionAlert() }"
               @click="openTab('vpn')"
               :title="vpnPillTitle()">
         <span class="vpn-hdr-dots">
@@ -116,14 +116,18 @@
               x-text="vpnHealthPillText()"></span>
       </button>
 
-      <button type="button" class="btn-refresh header-palette" x-show="moduleOn('scripts')" @click="openPalette()"
+      <button type="button" class="btn-refresh header-palette" @click="openPalette()"
         aria-label="打开命令面板" aria-keyshortcuts="Meta+K" title="打开命令面板">
         <span class="hdr-label">命令</span><kbd>⌘K</kbd>
+      </button>
+      <button type="button" class="btn-refresh" :class="{ active: tab === 'settings' }"
+        :aria-current="tab === 'settings' ? 'page' : null" @click="openTab('settings')" title="设置" aria-label="设置">
+        ⚙<span class="hdr-label"> 设置</span>
       </button>
     </div>
   </header>
 
-  <div class="app-signature-watermark" aria-hidden="true">
+  <div class="app-signature-watermark" :class="{ 'is-hidden': !prefs.showWatermark }" x-cloak aria-hidden="true">
     <svg class="app-signature-mark" viewBox="0 0 154 48" xmlns="http://www.w3.org/2000/svg">
       <g fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
         <path d="M5 22c0 4-1 12 2 12s7-9 10-12c-2 5-3 12 0 12s7-5 11-11" />

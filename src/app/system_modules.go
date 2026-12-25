@@ -1,12 +1,14 @@
 package app
 
 import (
+	"fmt"
+
 	"hatch/core/config"
 )
 
 // ─── 界面模块开关 ────────────────────────────────────────────────────────────
 //
-// Which top-level tabs (工作台 / AI / VPN / 备忘录) are shown is controlled by
+// Which top-level tabs (工作台 / AI / VPN / 备忘录 / 主机) are shown is controlled by
 // the "modules" object in config.json. Hiding a module only hides its UI;
 // background behavior (schedules, memo reminders, retention) keeps running.
 
@@ -35,4 +37,32 @@ func (a *App) GetModuleSettings() config.Modules {
 		a.modulesEpoch++
 	}
 	return mods.Normalized()
+}
+
+func (a *App) SaveModuleSettings(m config.Modules) (config.Modules, error) {
+	// Use restore's lock order. A refresh cannot publish an older disk read
+	// between the explicit write and its publication.
+	a.backupMu.Lock()
+	defer a.backupMu.Unlock()
+	a.configMu.Lock()
+	defer a.configMu.Unlock()
+	a.mu.RLock()
+	if a.recoveryRequired {
+		a.mu.RUnlock()
+		return config.Modules{}, fmt.Errorf("备份待恢复，暂停写入配置")
+	}
+	snapshot, err := a.cfg.Snapshot()
+	a.mu.RUnlock()
+	if err != nil {
+		return config.Modules{}, err
+	}
+	saved, err := config.SaveModulesSnapshot(snapshot, m)
+	if err != nil {
+		return config.Modules{}, err
+	}
+	a.mu.Lock()
+	a.cfg.Modules = saved
+	a.modulesEpoch++
+	a.mu.Unlock()
+	return saved, nil
 }

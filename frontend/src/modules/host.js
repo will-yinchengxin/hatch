@@ -119,6 +119,7 @@ export function hostState() {
     hostWakeDebug: null,
     hostWakeDebugBusy: false,
     hostWakeDebugOpen: false,
+    hostWakeAdvancedOpen: false,
     hostAlertRanges,
     hostAlertDraft: {
       enabled: false, memoryPressureAlert: false,
@@ -459,6 +460,19 @@ export function hostState() {
         if (confirmed && this.hostCaffeinate.helperInstalled) return UninstallHostLidSleepHelper();
       });
     },
+    hostToggleWakeAdvanced(details) {
+      if (!details.open && this.hostWakeResidualWarning) {
+        details.open = true;
+        return;
+      }
+      if (!details.open) {
+        this.hostWakeAdvancedOpen = false;
+        this.hostWakeDebugOpen = false;
+      } else if (!this.hostWakeResidualWarning && !this.hostWakeDebugOpen) {
+        this.hostWakeAdvancedOpen = true;
+      }
+    },
+
     async hostDiagnoseWake(clicks = 1) {
       if (clicks > 1 || this.hostWakeDebugBusy || this.hostCaffeinateBusy) return;
       this.hostWakeDebugBusy = true;

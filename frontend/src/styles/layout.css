@@ -12,6 +12,7 @@
   -webkit-user-select: none;
   contain: layout style paint;
 }
+.app-signature-watermark.is-hidden { display: none; }
 .app-signature-mark { display: block; width: 100%; height: auto; }
 .app-signature-accent { fill: var(--primary); }
 

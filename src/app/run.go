@@ -26,6 +26,7 @@ func Run(assets fs.FS) error {
 		},
 		BackgroundColour: &options.RGBA{R: 246, G: 240, B: 232, A: 255},
 		OnStartup:        app.startup,
+		OnBeforeClose:    app.beforeClose,
 		OnShutdown:       app.shutdown,
 		Bind: []interface{}{
 			app,

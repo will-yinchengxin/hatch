@@ -8,7 +8,7 @@
       <div>
         <p class="eyebrow">AI 工具中心</p>
         <h1>AI &amp; Skills</h1>
-        <p class="page-subtitle">管理模型连接、Skills 仓库，配置 AI 助手与 MCP 工具链。</p>
+        <p class="page-subtitle">管理模型连接、Skills 仓库，配置编码助手与 MCP 工具链。</p>
       </div>
       <div class="hero-stats">
         <button type="button" class="hero-stat-card ai-hero-link" @click="aiGo('connect')">
@@ -42,8 +42,8 @@
           <span class="hero-stat-body">
             <span class="hero-stat-total" x-text="mcpRowCount"></span>
             <span class="hero-stat-breakdown">
-              <span>enabled: <strong x-text="mcpEnabledCount"></strong></span>
-              <span>failed: <strong x-text="mcpFailedCount"></strong></span>
+              <span>已启用 <strong x-text="mcpEnabledCount"></strong></span>
+              <span>失败 <strong x-text="mcpFailedCount"></strong></span>
             </span>
           </span>
         </button>
@@ -88,13 +88,13 @@
           <button class="ai-sidenav-item" :class="aiSubTab==='connect' ? 'active' : ''" :aria-current="aiSubTab==='connect' ? 'page' : null"
             @click="aiGo('connect')">
             <span class="ai-sidenav-icon">🔌</span>
-            <span>连接</span>
-            <span class="ai-sidenav-badge" :class="aiReady ? 'badge-ok' : 'badge-warn'" x-text="aiReady ? '✓' : '!'"></span>
+            <span>模型连接</span>
+            <span class="ai-sidenav-badge badge-ok" x-show="aiReady" aria-label="已就绪">✓</span>
           </button>
           <button class="ai-sidenav-item" :class="aiSubTab==='tools' ? 'active' : ''" :aria-current="aiSubTab==='tools' ? 'page' : null"
             @click="aiGo('tools')">
             <span class="ai-sidenav-icon">🤖</span>
-            <span>助手</span>
+            <span>编码助手</span>
           </button>
           <button class="ai-sidenav-item" :class="aiSubTab==='skills' ? 'active' : ''" :aria-current="aiSubTab==='skills' ? 'page' : null"
             @click="aiGo('skills')">
@@ -120,7 +120,7 @@
           <button class="ai-sidenav-item" :class="aiSubTab==='docs' ? 'active' : ''" :aria-current="aiSubTab==='docs' ? 'page' : null"
             @click="aiGo('docs')">
             <span class="ai-sidenav-icon">📎</span>
-            <span>文档</span>
+            <span>文档快链</span>
             <span class="ai-sidenav-count" x-show="docLinks.length > 0" x-text="docLinks.length"></span>
           </button>
           <button class="ai-sidenav-item" :class="aiSubTab==='prompts' ? 'active' : ''" :aria-current="aiSubTab==='prompts' ? 'page' : null"
@@ -128,11 +128,6 @@
             <span class="ai-sidenav-icon">📝</span>
             <span>提示词</span>
             <span class="ai-sidenav-count vpn-dirty-dot" x-show="promptsDirty" title="有未保存的修改">●</span>
-          </button>
-          <button class="ai-sidenav-item" :class="aiSubTab==='data' ? 'active' : ''" :aria-current="aiSubTab==='data' ? 'page' : null"
-            @click="aiGo('data')">
-            <span class="ai-sidenav-icon">📦</span>
-            <span>数据</span>
           </button>
         </div>
       </nav>
@@ -149,7 +144,6 @@
   <!-- @include ai-assistants.html -->
   <!-- @include ai-docs.html -->
   <!-- @include ai-prompts.html -->
-  <!-- @include ai-data.html -->
 
       </div><!-- /ai-content -->
     </div><!-- /ai-layout -->

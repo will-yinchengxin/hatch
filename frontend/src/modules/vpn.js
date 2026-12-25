@@ -63,6 +63,7 @@ export function vpnState() {
     vpnSettingsForm: { appDir: '', backupDir: '' },
     vpnPathValidation: null,
     vpnSettingsSaving: false,
+    vpnDirectoryPicking: false,
     vpnConfigFile: 'verge.yaml',
     _vpnConfigReqId: 0,
     vpnConfigContent: '',
@@ -103,6 +104,11 @@ export function vpnState() {
     vpnRuleDiffOpen: false,
     vpnPresetTarget: '',
 
+    get vpnDirMissing() {
+      return !this.vpnStatus?.coreOnline &&
+        !!this.vpnHealthReport?.checks?.some(check => check.id === 'app-dir' && check.status !== 'ok');
+    },
+
     vpnSubscriptionAlert() {
       const s = this.vpnStatus;
       if (!s) return '';
@@ -112,6 +118,7 @@ export function vpnState() {
     },
 
     vpnPillTitle() {
+      if (this.vpnDirMissing) return '尚未找到 Clash Verge Rev 数据目录 — 点击配置 VPN';
       const warning = this.vpnSubscriptionAlert();
       if (warning) return warning + ' — 点击打开 VPN';
       if (this.vpnHealthReport && this.vpnHealthReport.summary) {
@@ -197,17 +204,28 @@ export function vpnState() {
       }
     },
 
-    async saveVPNSettings() {
+    async restoreVPNAutoDetection() {
+      if (this.vpnSettingsSaving || this.vpnDirectoryPicking || this.vpnHealthLoading) return;
+      if (!(await this.askConfirm('清空自定义 Clash Verge 数据目录并恢复自动检测？备份目录保持原设置，未保存的目录修改将丢弃。',
+        { title: '恢复自动检测', confirmText: '恢复自动检测' }))) return;
+      await this.saveVPNSettings({ appDir: '', backupDir: this.vpnSettings.backupDir }, { resetAppDir: true });
+    },
+
+    async saveVPNSettings({ appDir, backupDir } = this.vpnSettingsForm, { resetAppDir = false } = {}) {
+      if (this.vpnSettingsSaving) return;
       this.vpnSettingsSaving = true;
       this.vpnPathValidation = null;
       try {
-        const validation = await ValidateVPNSettings(this.vpnSettingsForm.appDir, this.vpnSettingsForm.backupDir);
+        const settings = this.vpnSettings;
+        if (settings && !(settings.backupIsSet ?? settings.backupDirIsSet) && backupDir === settings.backupDir) backupDir = '';
+        // ValidatePaths resolves an empty path to the old (possibly broken) override.
+        const validation = resetAppDir ? null : await ValidateVPNSettings(appDir, backupDir);
         this.vpnPathValidation = validation;
         if (validation && validation.errors && validation.errors.length) {
           this.showError('目录设置未保存: ' + validation.errors.join('；'));
           return;
         }
-        await SaveVPNSettings(this.vpnSettingsForm.appDir, this.vpnSettingsForm.backupDir);
+        await SaveVPNSettings(appDir, backupDir);
         this.clearVPNReads();
         this.refreshVPNAddresses(true);
         await this.loadVPNOverview();
@@ -218,6 +236,34 @@ export function vpnState() {
       } finally {
         this.vpnSettingsSaving = false;
       }
+    },
+
+    async pickVPNDirectoryAndApply() {
+      if (this.vpnDirectoryPicking || this.vpnSettingsSaving || this.vpnHealthLoading) return;
+      this.vpnDirectoryPicking = true;
+      try {
+        const appDir = await PickVPNDirectory();
+        if (!appDir) return;
+        const settings = this.vpnSettings || await GetVPNSettings();
+        // Keep an unsaved directory draft behind the usual discard prompt.
+        if (!(await this.vpnCanLeave(null))) return;
+        const customBackup = settings.backupIsSet ?? settings.backupDirIsSet;
+        await this.saveVPNSettings({ appDir, backupDir: customBackup ? settings.backupDir : '' });
+      } catch (e) { this.showError('选择 Clash Verge 目录失败: ' + e); }
+      finally { this.vpnDirectoryPicking = false; }
+    },
+
+    async vpnHideUnconfigured() {
+      if (!this.vpnDirMissing || !this.moduleOn('vpn') || this.moduleSwitchLocked('vpn') ||
+          !(await this.vpnCanLeave(null))) return;
+      if (this.moduleOn('vpn')) await this.toggleModule('vpn');
+    },
+
+    async vpnRedetectDirectory() {
+      if (this.vpnHealthLoading) return;
+      reads.invalidate('health');
+      reads.invalidate('status');
+      await this.loadVPNOverview();
     },
 
     async pickVPNPath(field) {
@@ -524,6 +570,7 @@ export function vpnState() {
     },
 
     vpnHealthPillText() {
+      if (this.vpnDirMissing) return 'VPN 未配置';
       if (this.vpnSubscriptionAlert()) return 'VPN 订阅提醒';
       const overall = this.vpnHealthReport && this.vpnHealthReport.overall;
       if (overall) return 'VPN ' + this.vpnHealthLabel(overall);

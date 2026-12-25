@@ -313,6 +313,7 @@ func (a *App) publishBackup(cfg *config.Config, st *store.Store) {
 		a.sched.Stop()
 	}
 	a.cfg = cfg
+	a.configReadOnly = false
 	a.recoveryRequired = false
 	a.store = st
 	a.syncHostAlertsLocked()

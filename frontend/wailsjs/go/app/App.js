@@ -82,6 +82,10 @@ export function CopyMCPEntry(arg1, arg2, arg3) {
   return window['go']['app']['App']['CopyMCPEntry'](arg1, arg2, arg3);
 }
 
+export function CreateSampleScript(arg1) {
+  return window['go']['app']['App']['CreateSampleScript'](arg1);
+}
+
 export function CreateScriptFile(arg1, arg2, arg3) {
   return window['go']['app']['App']['CreateScriptFile'](arg1, arg2, arg3);
 }
@@ -144,6 +148,10 @@ export function DiagnoseHostStatus(arg1) {
 
 export function DiagnoseHostWake() {
   return window['go']['app']['App']['DiagnoseHostWake']();
+}
+
+export function DiagnoseScriptDir(arg1) {
+  return window['go']['app']['App']['DiagnoseScriptDir'](arg1);
 }
 
 export function DiscardLegacyMCP(arg1) {
@@ -216,6 +224,10 @@ export function GetAppDataPaths() {
 
 export function GetAutoLaunchEnabled() {
   return window['go']['app']['App']['GetAutoLaunchEnabled']();
+}
+
+export function GetBackgroundActivity() {
+  return window['go']['app']['App']['GetBackgroundActivity']();
 }
 
 export function GetClaudeCodeConfig() {
@@ -342,6 +354,10 @@ export function GetModuleSettings() {
   return window['go']['app']['App']['GetModuleSettings']();
 }
 
+export function GetPreferences() {
+  return window['go']['app']['App']['GetPreferences']();
+}
+
 export function GetPromptTemplates() {
   return window['go']['app']['App']['GetPromptTemplates']();
 }
@@ -372,6 +388,10 @@ export function GetSkills() {
 
 export function GetSkillsStats() {
   return window['go']['app']['App']['GetSkillsStats']();
+}
+
+export function GetStartupStatus() {
+  return window['go']['app']['App']['GetStartupStatus']();
 }
 
 export function GetVPNAppDir() {
@@ -518,6 +538,10 @@ export function LookupVocabWord(arg1) {
   return window['go']['app']['App']['LookupVocabWord'](arg1);
 }
 
+export function MakeScriptsExecutable(arg1) {
+  return window['go']['app']['App']['MakeScriptsExecutable'](arg1);
+}
+
 export function MarkMemoDone(arg1, arg2) {
   return window['go']['app']['App']['MarkMemoDone'](arg1, arg2);
 }
@@ -554,6 +578,14 @@ export function ParseZshrc() {
   return window['go']['app']['App']['ParseZshrc']();
 }
 
+export function PickDirectory(arg1, arg2) {
+  return window['go']['app']['App']['PickDirectory'](arg1, arg2);
+}
+
+export function PickFile(arg1, arg2, arg3, arg4) {
+  return window['go']['app']['App']['PickFile'](arg1, arg2, arg3, arg4);
+}
+
 export function PickVPNBackupZip() {
   return window['go']['app']['App']['PickVPNBackupZip']();
 }
@@ -570,6 +602,10 @@ export function PreviewMCPApply(arg1) {
   return window['go']['app']['App']['PreviewMCPApply'](arg1);
 }
 
+export function PreviewSchedule(arg1) {
+  return window['go']['app']['App']['PreviewSchedule'](arg1);
+}
+
 export function PreviewVPNBackup(arg1) {
   return window['go']['app']['App']['PreviewVPNBackup'](arg1);
 }
@@ -584,6 +620,10 @@ export function ProbeMCP(arg1, arg2) {
 
 export function ProbeMCPBatch(arg1) {
   return window['go']['app']['App']['ProbeMCPBatch'](arg1);
+}
+
+export function QuitApp() {
+  return window['go']['app']['App']['QuitApp']();
 }
 
 export function ReadScriptFile(arg1) {
@@ -658,6 +698,10 @@ export function SaveAIProviders(arg1, arg2) {
   return window['go']['app']['App']['SaveAIProviders'](arg1, arg2);
 }
 
+export function SaveAITraceRetainDays(arg1) {
+  return window['go']['app']['App']['SaveAITraceRetainDays'](arg1);
+}
+
 export function SaveAntigravityConfig(arg1, arg2) {
   return window['go']['app']['App']['SaveAntigravityConfig'](arg1, arg2);
 }
@@ -708,6 +752,14 @@ export function SaveMemo(arg1) {
 
 export function SaveMemoSettings(arg1, arg2, arg3) {
   return window['go']['app']['App']['SaveMemoSettings'](arg1, arg2, arg3);
+}
+
+export function SaveModuleSettings(arg1) {
+  return window['go']['app']['App']['SaveModuleSettings'](arg1);
+}
+
+export function SavePreferences(arg1) {
+  return window['go']['app']['App']['SavePreferences'](arg1);
 }
 
 export function SavePromptTemplates(arg1) {
@@ -776,6 +828,10 @@ export function SelectVPNNode(arg1, arg2) {
 
 export function ServiceAction(arg1, arg2, arg3) {
   return window['go']['app']['App']['ServiceAction'](arg1, arg2, arg3);
+}
+
+export function SetAIEnabled(arg1) {
+  return window['go']['app']['App']['SetAIEnabled'](arg1);
 }
 
 export function SetAntigravityModel(arg1, arg2) {

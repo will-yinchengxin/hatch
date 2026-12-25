@@ -37,8 +37,14 @@ func (a *App) runWithPreScripts(id, path string, args []string, preScripts []str
 	}
 	ctx := a.runCtx
 	a.runs.Add(1)
+	a.runningScripts++
 	a.mu.Unlock()
-	defer a.runs.Done()
+	defer func() {
+		a.mu.Lock()
+		a.runningScripts--
+		a.mu.Unlock()
+		a.runs.Done()
+	}()
 	preEmitter := executor.NewEmitter(func(event string, payload any) {
 		if log, ok := payload.(executor.LogEvent); ok {
 			em.Log(id, log.Line, log.Stream)

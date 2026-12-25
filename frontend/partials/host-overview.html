@@ -61,10 +61,6 @@
               <h3>防休眠与合盖控制</h3>
               <span class="host-tag" :class="{ 'host-tag-active': hostCaffeinate.active }"
                 x-text="hostCaffeinate.active ? (hostCaffeinate.preventLidSleep ? '运行中 · 合盖' : '运行中 · 仅空闲') : '未开启'"></span>
-              <span class="host-tag" :class="{ 'host-tag-active': hostCaffeinate.helperInstalled }"
-                x-text="hostCaffeinate.helperInstalled ? '免密已就绪' : '按需弹窗'"></span>
-              <button type="button" class="btn-sm" @click="hostLoadCaffeinate()" :disabled="hostCaffeinateLoading || hostCaffeinateBusy"
-                x-text="hostCaffeinateLoading ? '正在刷新…' : '刷新状态'"></button>
             </div>
 
             <p class="host-warning host-wake-error" role="status" x-show="hostCaffeinateError" x-text="hostCaffeinateError"></p>
@@ -115,54 +111,62 @@
             </div>
             <p class="host-muted">「保持亮屏」用于开盖或外接显示器防熄屏；物理合盖时内置屏幕会按 macOS 硬件机制熄灭，开启「合盖不休眠」后系统与后台任务会持续运行。</p>
 
-            <dl class="host-wake-summary">
-              <div><dt>会话</dt><dd x-text="hostCaffeinate.active ? '运行中 · ' + hostWakeSessionLabel : hostWakeSessionLabel"></dd></div>
-              <div><dt>合盖不休眠</dt><dd x-text="hostCaffeinate.active && hostCaffeinate.preventLidSleep ? '开' : '关'"></dd></div>
-              <div><dt>屏幕策略</dt><dd x-text="hostWakeDisplayLabel"></dd></div>
-              <div><dt>系统 SleepDisabled</dt><dd x-text="hostWakeSleepDisabled == null ? '未知' : hostWakeSleepDisabled ? '1 · 已禁休眠' : '0 · 正常'"></dd></div>
-              <div><dt>盖子与电源</dt><dd x-text="hostWakePowerLabel"></dd></div>
-              <div><dt>免密授权</dt><dd x-text="hostCaffeinate.helperInstalled ? '已就绪（定时/低电量/退出可自动恢复）' : '未配置（按需弹窗授权）'"></dd></div>
-            </dl>
+            <details class="host-wake-advanced" :open="hostWakeAdvancedOpen || hostWakeResidualWarning || hostWakeDebugOpen"
+              @toggle.self="hostToggleWakeAdvanced($event.target)">
+              <summary>高级状态与排障</summary>
+              <dl class="host-wake-summary">
+                <div><dt>会话</dt><dd x-text="hostCaffeinate.active ? '运行中 · ' + hostWakeSessionLabel : hostWakeSessionLabel"></dd></div>
+                <div><dt>合盖不休眠</dt><dd x-text="hostCaffeinate.active && hostCaffeinate.preventLidSleep ? '开' : '关'"></dd></div>
+                <div><dt>屏幕策略</dt><dd x-text="hostWakeDisplayLabel"></dd></div>
+                <div><dt>系统 SleepDisabled</dt><dd x-text="hostWakeSleepDisabled == null ? '未知' : hostWakeSleepDisabled ? '1 · 已禁休眠' : '0 · 正常'"></dd></div>
+                <div><dt>盖子与电源</dt><dd x-text="hostWakePowerLabel"></dd></div>
+                <div><dt>免密授权</dt><dd x-text="hostCaffeinate.helperInstalled ? '已就绪（定时/低电量/退出可自动恢复）' : '未配置（按需弹窗授权）'"></dd></div>
+              </dl>
 
-            <ul class="host-warning host-wake-warnings" x-show="hostCaffeinate.warnings?.length">
-              <template x-for="(warning, index) in hostCaffeinate.warnings || []" :key="index">
-                <li x-text="warning"></li>
-              </template>
-            </ul>
+              <ul class="host-warning host-wake-warnings" x-show="hostCaffeinate.warnings?.length">
+                <template x-for="(warning, index) in hostCaffeinate.warnings || []" :key="index">
+                  <li x-text="warning"></li>
+                </template>
+              </ul>
 
-            <div class="host-row-actions host-wake-actions">
-              <button type="button" class="btn-sm" @click="hostDiagnoseWake($event.detail)" :disabled="hostWakeDebugBusy || hostCaffeinateBusy"
-                x-text="hostWakeDebugBusy ? '正在自检…' : '一键自检调试'"></button>
-              <button type="button" class="btn-sm" x-show="!hostCaffeinate.helperInstalled" :disabled="hostWakeControlsLocked"
-                @click="hostInstallLidSleepHelper($event.detail)">配置免密授权</button>
-              <button type="button" class="btn-sm" x-show="hostCaffeinate.helperInstalled" :disabled="hostWakeControlsLocked"
-                @click="hostUninstallLidSleepHelper($event.detail)">卸载免密授权</button>
-              <button type="button" class="btn-sm host-wake-restore" x-show="hostWakeShowRestore"
-                :disabled="hostWakeRestoreLocked" @click="hostRestoreSystemSleep($event.detail)">恢复正常休眠</button>
-            </div>
+              <div class="host-row-actions host-wake-actions">
+                <span class="host-tag" :class="{ 'host-tag-active': hostCaffeinate.helperInstalled }"
+                  x-text="hostCaffeinate.helperInstalled ? '免密已就绪' : '按需弹窗'"></span>
+                <button type="button" class="btn-sm" @click="hostLoadCaffeinate()" :disabled="hostCaffeinateLoading || hostCaffeinateBusy"
+                  x-text="hostCaffeinateLoading ? '正在刷新…' : '刷新状态'"></button>
+                <button type="button" class="btn-sm" @click="hostDiagnoseWake($event.detail)" :disabled="hostWakeDebugBusy || hostCaffeinateBusy"
+                  x-text="hostWakeDebugBusy ? '正在自检…' : '一键自检调试'"></button>
+                <button type="button" class="btn-sm" x-show="!hostCaffeinate.helperInstalled" :disabled="hostWakeControlsLocked"
+                  @click="hostInstallLidSleepHelper($event.detail)">配置免密授权</button>
+                <button type="button" class="btn-sm" x-show="hostCaffeinate.helperInstalled" :disabled="hostWakeControlsLocked"
+                  @click="hostUninstallLidSleepHelper($event.detail)">卸载免密授权</button>
+                <button type="button" class="btn-sm host-wake-restore" x-show="hostWakeShowRestore"
+                  :disabled="hostWakeRestoreLocked" @click="hostRestoreSystemSleep($event.detail)">恢复正常休眠</button>
+              </div>
 
-            <template x-if="hostWakeDebug">
-              <details class="host-wake-debug" :open="hostWakeDebugOpen" @toggle="hostWakeDebugOpen = $event.target.open">
-                <summary>自检结果</summary>
-                <ul class="host-wake-checks">
-                  <template x-for="check in hostWakeDebug.checks" :key="check.id">
-                    <li>
-                      <span class="host-tag" :class="{
-                        'host-tag-active': check.level === 'ok',
-                        'host-wake-warning-tag': check.level === 'warn' || check.level === 'error',
-                      }" x-text="check.level"></span>
-                      <strong x-text="check.label"></strong>
-                      <p x-text="check.detail"></p>
-                      <small x-show="check.hint" x-text="check.hint"></small>
-                    </li>
-                  </template>
-                </ul>
-                <details x-show="hostWakeDebug.rawAssertions">
-                  <summary>原始 pmset -g assertions</summary>
-                  <pre x-text="hostWakeDebug.rawAssertions"></pre>
+              <template x-if="hostWakeDebug">
+                <details class="host-wake-debug" :open="hostWakeDebugOpen" @toggle="hostWakeDebugOpen = $event.target.open">
+                  <summary>自检结果</summary>
+                  <ul class="host-wake-checks">
+                    <template x-for="check in hostWakeDebug.checks" :key="check.id">
+                      <li>
+                        <span class="host-tag" :class="{
+                          'host-tag-active': check.level === 'ok',
+                          'host-wake-warning-tag': check.level === 'warn' || check.level === 'error',
+                        }" x-text="check.level"></span>
+                        <strong x-text="check.label"></strong>
+                        <p x-text="check.detail"></p>
+                        <small x-show="check.hint" x-text="check.hint"></small>
+                      </li>
+                    </template>
+                  </ul>
+                  <details x-show="hostWakeDebug.rawAssertions">
+                    <summary>原始 pmset -g assertions</summary>
+                    <pre x-text="hostWakeDebug.rawAssertions"></pre>
+                  </details>
                 </details>
-              </details>
-            </template>
+              </template>
+            </details>
           </section>
 
           <section class="settings-section host-panel">

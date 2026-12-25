@@ -14,6 +14,23 @@ import (
 
 // ─── 工作台 · 定时任务 ───────────────────────────────────────────────────────
 
+type SchedulePreview struct {
+	Valid   bool   `json:"valid"`
+	NextRun int64  `json:"nextRun"`
+	Error   string `json:"error,omitempty"`
+}
+
+func (a *App) PreviewSchedule(spec string) SchedulePreview {
+	if strings.TrimSpace(spec) == "" {
+		return SchedulePreview{Valid: true}
+	}
+	next, err := scheduler.ParseSchedule(spec)
+	if err != nil {
+		return SchedulePreview{Error: err.Error()}
+	}
+	return SchedulePreview{Valid: true, NextRun: next(time.Now()).Unix()}
+}
+
 // ScheduleInfo describes a registered schedule job and its next fire time.
 type ScheduleInfo struct {
 	Path     string `json:"path"`

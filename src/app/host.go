@@ -114,9 +114,19 @@ func (a *App) GetHostCaffeinateStatus() hostmonitor.CaffeinateStatus {
 }
 
 func (a *App) StartHostWake(opts hostmonitor.WakeStartOptions) (hostmonitor.CaffeinateStatus, error) {
-	return a.hostCaffeinate.StartWake(opts, func(status hostmonitor.CaffeinateStatus) {
-		a.emit("host:caffeinate:changed", status)
-	})
+	return a.hostCaffeinate.StartWake(opts, a.hostWakeChanged)
+}
+
+// Observe session transitions (including automatic expiry) without polling
+// Status during close, which can expire a lease and run system commands.
+func (a *App) hostWakeChanged(status hostmonitor.CaffeinateStatus) {
+	a.mu.Lock()
+	if status.Revision > a.wakeRevision {
+		a.wakeRevision = status.Revision
+		a.wakeActive = status.Active
+	}
+	a.mu.Unlock()
+	a.emit("host:caffeinate:changed", status)
 }
 
 func (a *App) StopHostCaffeinate() (hostmonitor.CaffeinateStatus, error) {
@@ -133,7 +143,7 @@ func (a *App) SetHostWakeLidSleep(preventLidSleep bool) (hostmonitor.CaffeinateS
 
 // These system-wide operations can also run without a session callback.
 func (a *App) emitHostWake(status hostmonitor.CaffeinateStatus, err error) (hostmonitor.CaffeinateStatus, error) {
-	a.emit("host:caffeinate:changed", status)
+	a.hostWakeChanged(status)
 	return status, err
 }
 

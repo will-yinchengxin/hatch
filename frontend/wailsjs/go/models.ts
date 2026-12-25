@@ -303,6 +303,7 @@ export namespace agent {
 export namespace app {
 	
 	export class AIProvidersResult {
+	    aiEnabled: boolean;
 	    providers: config.AIProvider[];
 	    activeProviderId: string;
 	
@@ -312,6 +313,7 @@ export namespace app {
 	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.aiEnabled = source["aiEnabled"];
 	        this.providers = this.convertValues(source["providers"], config.AIProvider);
 	        this.activeProviderId = source["activeProviderId"];
 	    }
@@ -402,6 +404,26 @@ export namespace app {
 	        this.defaultSkillsDir = source["defaultSkillsDir"];
 	    }
 	}
+	export class BackgroundActivity {
+	    schedules: number;
+	    pendingReminders: number;
+	    caffeinateActive: boolean;
+	    runningScripts: number;
+	    hasActive: boolean;
+	
+	    static createFrom(source: any = {}) {
+	        return new BackgroundActivity(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.schedules = source["schedules"];
+	        this.pendingReminders = source["pendingReminders"];
+	        this.caffeinateActive = source["caffeinateActive"];
+	        this.runningScripts = source["runningScripts"];
+	        this.hasActive = source["hasActive"];
+	    }
+	}
 	export class RetentionView {
 	    traceRetainDays: number;
 	    runsRetainDays: number;
@@ -432,6 +454,36 @@ export namespace app {
 	        this.path = source["path"];
 	        this.schedule = source["schedule"];
 	        this.nextRun = source["nextRun"];
+	    }
+	}
+	export class SchedulePreview {
+	    valid: boolean;
+	    nextRun: number;
+	    error?: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new SchedulePreview(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.valid = source["valid"];
+	        this.nextRun = source["nextRun"];
+	        this.error = source["error"];
+	    }
+	}
+	export class StartupStatus {
+	    configReadOnly: boolean;
+	    recoveryRequired: boolean;
+	
+	    static createFrom(source: any = {}) {
+	        return new StartupStatus(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.configReadOnly = source["configReadOnly"];
+	        this.recoveryRequired = source["recoveryRequired"];
 	    }
 	}
 	export class ZshrcApplyResult {
@@ -507,6 +559,7 @@ export namespace backup {
 export namespace config {
 	
 	export class AIConfig {
+	    userSetEnabled?: boolean;
 	    enabled: boolean;
 	    baseUrl: string;
 	    apiKey: string;
@@ -519,6 +572,7 @@ export namespace config {
 	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.userSetEnabled = source["userSetEnabled"];
 	        this.enabled = source["enabled"];
 	        this.baseUrl = source["baseUrl"];
 	        this.apiKey = source["apiKey"];
@@ -1010,7 +1064,26 @@ export namespace config {
 		    return a;
 		}
 	}
+	export class Preferences {
+	    onboardingDone?: boolean;
+	    defaultTab?: string;
+	    closeBehavior?: string;
+	    showWatermark?: boolean;
+	
+	    static createFrom(source: any = {}) {
+	        return new Preferences(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.onboardingDone = source["onboardingDone"];
+	        this.defaultTab = source["defaultTab"];
+	        this.closeBehavior = source["closeBehavior"];
+	        this.showWatermark = source["showWatermark"];
+	    }
+	}
 	export class Config {
+	    preferences?: Preferences;
 	    host?: HostSettings;
 	    modules: Modules;
 	    directories: Directory[];
@@ -1047,6 +1120,7 @@ export namespace config {
 	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.preferences = this.convertValues(source["preferences"], Preferences);
 	        this.host = this.convertValues(source["host"], HostSettings);
 	        this.modules = this.convertValues(source["modules"], Modules);
 	        this.directories = this.convertValues(source["directories"], Directory);
@@ -1096,6 +1170,7 @@ export namespace config {
 		    return a;
 		}
 	}
+	
 	
 	
 	
@@ -3124,6 +3199,75 @@ export namespace memo {
 	        this.lastReviewedAt = source["lastReviewedAt"];
 	        this.createdAt = source["createdAt"];
 	        this.updatedAt = source["updatedAt"];
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+
+}
+
+export namespace scanner {
+	
+	export class ExecCandidate {
+	    path: string;
+	    dev: string;
+	    ino: string;
+	    size: string;
+	    modTimeUnixNano: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new ExecCandidate(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.path = source["path"];
+	        this.dev = source["dev"];
+	        this.ino = source["ino"];
+	        this.size = source["size"];
+	        this.modTimeUnixNano = source["modTimeUnixNano"];
+	    }
+	}
+	export class DirDiagnosis {
+	    dir: string;
+	    exists: boolean;
+	    scriptCount: number;
+	    nonExecFiles: string[];
+	    nonExecCandidates: ExecCandidate[];
+	    subdirCount: number;
+	    subdirSample: string[];
+	    totalFiles: number;
+	
+	    static createFrom(source: any = {}) {
+	        return new DirDiagnosis(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.dir = source["dir"];
+	        this.exists = source["exists"];
+	        this.scriptCount = source["scriptCount"];
+	        this.nonExecFiles = source["nonExecFiles"];
+	        this.nonExecCandidates = this.convertValues(source["nonExecCandidates"], ExecCandidate);
+	        this.subdirCount = source["subdirCount"];
+	        this.subdirSample = source["subdirSample"];
+	        this.totalFiles = source["totalFiles"];
 	    }
 	
 		convertValues(a: any, classs: any, asMap: boolean = false): any {

@@ -1,7 +1,8 @@
   <!-- ══════════════════════════════════════════════════════════════════
        WORKBENCH — scripts · env · directories · runs
   ══════════════════════════════════════════════════════════════════ -->
-  <main x-show="tab==='scripts'" class="ai-main wb-main">
+  <main x-show="tab==='scripts'" class="ai-main wb-main"
+    x-effect="wbPreviewSchedule(tab === 'scripts' && wbSubTab === 'scripts' && wbPane === 'config' && wbFormSnapshot ? editForm.schedule : '')">
     <section class="page-hero ai-hero hero-compact scripts-hero">
       <div>
         <p class="eyebrow">Script Workbench</p>
@@ -52,11 +53,14 @@
             <p class="muted">添加一个存放脚本的目录，Hatch 会扫描其中的可执行文件。</p>
             <div class="add-dir-form wb-add-dir">
               <input type="text" x-model="newDir.path" placeholder="/Users/you/tools" class="path-input" @keyup.enter="addDirectory()" />
+              <button type="button" class="btn-sm" @click="wbPickScriptDirectory()">选择文件夹…</button>
               <button class="btn-sm active" @click="addDirectory()" :disabled="!newDir.path.trim()">添加目录</button>
             </div>
+            <button type="button" class="btn-sm wb-empty-sample" @click="wbCreateSample('')"
+              :disabled="sampleCreating" :aria-busy="sampleCreating">✨ 创建示例脚本</button>
           </div>
 
-          <div class="wb-split" x-show="scriptDirs.length > 0">
+          <div class="wb-split" x-show="scriptDirs.length > 0 && !wbShowEmptyScriptDirs">
             <!-- ── Master list ── -->
             <aside class="wb-list">
               <div class="wb-list-head">
@@ -380,9 +384,26 @@
                     <details class="wb-form-section wb-advanced">
                       <summary><h4>自动化与高级</h4></summary>
                       <div class="wb-form-grid">
-                        <label><span class="field-label">定时执行</span><input type="text" class="field-input" x-model="editForm.schedule" placeholder="@every 30m / @daily 09:00 / @hourly :15" /></label>
-                        <label><span class="field-label">依赖命令</span><input type="text" class="field-input" x-model="editForm.requiresRaw" placeholder="jq, curl" /></label>
-                        <label class="wb-span-2"><span class="field-label">前置脚本 <span class="muted text-xs">每行一个路径，失败则中止</span></span><textarea class="field-textarea" rows="2" x-model="editForm.preScriptsRaw"></textarea></label>
+                        <div class="wb-span-2">
+                          <label for="wb-schedule" class="field-label">定时执行</label>
+                          <input id="wb-schedule" type="text" class="field-input" x-model="editForm.schedule" placeholder="@every 30m / @daily 09:00 / @hourly :00"
+                            :aria-invalid="wbSchedulePreview?.valid === false ? 'true' : null" aria-describedby="wb-schedule-preview" />
+                          <div class="wb-onboarding-actions">
+                            <button type="button" class="btn-sm" @click="editForm.schedule = '@every 30m'">每 30 分钟</button>
+                            <button type="button" class="btn-sm" @click="editForm.schedule = '@hourly :00'">每小时</button>
+                            <button type="button" class="btn-sm" @click="editForm.schedule = '@daily 09:00'">每天 9:00</button>
+                            <button type="button" class="btn-sm" @click="editForm.schedule = ''">清空</button>
+                          </div>
+                          <p id="wb-schedule-preview" class="wb-schedule-preview" role="status"
+                            :class="{ 'wb-env-issue': wbSchedulePreview?.valid === false }"
+                            x-text="wbSchedulePreview ? (wbSchedulePreview.valid ? (wbSchedulePreview.nextRun > 0 ? '✓ 下次预计运行：' + new Date(wbSchedulePreview.nextRun * 1000).toLocaleString() : '') : '⚠ ' + wbSchedulePreview.error) : ''"></p>
+                        </div>
+                        <label class="wb-span-2"><span class="field-label">依赖命令</span><input type="text" class="field-input" x-model="editForm.requiresRaw" placeholder="jq, curl" /></label>
+                        <div class="wb-span-2">
+                          <label for="wb-pre-scripts" class="field-label">前置脚本 <span class="muted text-xs">每行一个路径，失败则中止</span></label>
+                          <textarea id="wb-pre-scripts" class="field-textarea" rows="2" x-model="editForm.preScriptsRaw"></textarea>
+                          <button type="button" class="btn-sm" @click="wbPickPreScript()" :disabled="editSaving">＋ 选择脚本</button>
+                        </div>
                       </div>
                       <label class="form-checkbox"><input type="checkbox" x-model="editForm.notifyOnDone" /><span>运行结束后发送 macOS 通知</span></label>
                     </details>
@@ -524,7 +545,11 @@
         <!-- ══ 目录 ════════════════════════════════════════════════════ -->
         <div x-show="wbSubTab==='dirs'">
           <section class="settings-section">
-            <h3>脚本目录</h3>
+            <div class="section-header-row">
+              <h3>脚本目录</h3>
+              <button type="button" class="btn-sm" @click="wbCreateSample()"
+                :disabled="sampleCreating" :aria-busy="sampleCreating">✨ 创建示例脚本</button>
+            </div>
             <p class="ai-section-desc">Hatch 扫描这些目录中的可执行文件（不递归子目录）。给目录设置变量名后，它会作为 PATH 变量写入 <code>~/.zshrc</code>，终端里可以直接输入脚本名运行。</p>
             <div class="dir-setting-list">
               <template x-for="d in (cfg.directories || [])" :key="d.path">
@@ -560,17 +585,57 @@
                       </div>
                     </template>
                   </div>
-                  <button class="btn-sm" @click="revealFile(d.path)">Finder</button>
+                  <div class="wb-onboarding-actions">
+                    <button type="button" class="btn-sm" x-show="d.isScriptDir" @click="wbShowDirDiagnosis(d.path)"
+                      :disabled="!!(wbDirDiagBusy[d.path] || wbChmodBusy[d.path])">排查</button>
+                    <button class="btn-sm" @click="revealFile(d.path)">Finder</button>
+                  </div>
                   <button class="icon-btn danger" @click="removeDirectory(d.path)" title="移除目录（不删除文件）" aria-label="移除目录（不删除文件）">✕</button>
                 </div>
               </template>
             </div>
             <div class="add-dir-form">
               <input type="text" x-model="newDir.path" placeholder="粘贴目录路径，回车添加" class="path-input" @keyup.enter="addDirectory()" />
+              <button type="button" class="btn-sm" @click="wbPickScriptDirectory()">选择文件夹…</button>
               <button class="btn-sm active" @click="addDirectory()" :disabled="!newDir.path.trim()">＋ 添加</button>
             </div>
           </section>
         </div>
+
+        <section class="settings-section wb-dir-diagnosis" x-show="wbDiagnosisDirs.length">
+          <div class="section-header-row">
+            <h3 x-text="wbSubTab === 'scripts' ? '还没有扫描到脚本' : '目录排查'"></h3>
+            <button type="button" class="btn-sm" x-show="wbSubTab === 'scripts'" @click="wbRefreshScripts()"
+              :disabled="wbScriptsRefreshing" :aria-busy="wbScriptsRefreshing">↻ 重新扫描</button>
+          </div>
+          <template x-for="d in wbDiagnosisDirs" :key="d.path">
+            <article class="wb-dir-diagnosis-card" x-init="wbDiagnoseDir(d.path)">
+              <code class="dir-setting-path" x-text="d.path"></code>
+              <p class="muted" role="status" x-show="wbDirDiagBusy[d.path]">正在检查目录…</p>
+              <p class="wb-env-issue" role="status" x-show="wbDirDiagError[d.path]" x-text="wbDirDiagError[d.path]"></p>
+              <template x-for="diag in (wbDirDiag[d.path] ? [wbDirDiag[d.path]] : [])">
+                <div>
+                  <p class="muted" x-show="!diag.exists">目录已移动或不存在。请到「目录」页添加正确的路径。</p>
+                  <p x-show="diag.nonExecFiles?.length" x-text="'发现 ' + (diag.nonExecFiles?.length || 0) + ' 个缺少执行权限的脚本'"></p>
+                  <p class="muted" x-show="diag.subdirCount > 0"
+                    x-text="'包含 ' + diag.subdirCount + ' 个子目录' + (diag.subdirSample?.length ? '（如 ' + diag.subdirSample.join('、') + '）' : '') + '，Hatch 默认只扫描单层目录。可将子目录单独添加。'"></p>
+                  <p class="muted" x-show="diag.exists && !diag.totalFiles && !diag.subdirCount">目录是空的。可以新建脚本，或创建一个示例试跑。</p>
+                  <p class="muted" x-show="diag.exists && diag.totalFiles > 0 && !diag.scriptCount && !diag.subdirCount">目录里没有可识别的脚本。</p>
+                  <p class="muted" x-show="diag.exists && diag.scriptCount > (diag.nonExecFiles?.length || 0) && !diag.nonExecFiles?.length && !diag.subdirCount">目录中有可执行文件，可重新扫描更新脚本列表。</p>
+                  <div class="wb-onboarding-actions">
+                    <button type="button" class="btn-sm active" x-show="diag.nonExecFiles?.length" @click="wbMakeDirScriptsExecutable(d.path)"
+                      :disabled="!!(wbDirDiagBusy[d.path] || wbChmodBusy[d.path])" :aria-busy="!!wbChmodBusy[d.path]">一键添加执行权限</button>
+                    <button type="button" class="btn-sm" x-show="diag.exists" @click="openNewScriptDialog(d.path)">＋ 新建脚本</button>
+                    <button type="button" class="btn-sm" x-show="diag.exists" @click="wbCreateSample(d.path)"
+                      :disabled="sampleCreating" :aria-busy="sampleCreating">✨ 创建示例脚本</button>
+                  </div>
+                </div>
+              </template>
+              <button type="button" class="btn-sm" x-show="wbDirDiagError[d.path]" @click="wbShowDirDiagnosis(d.path)"
+                :disabled="!!wbDirDiagBusy[d.path]">重试</button>
+            </article>
+          </template>
+        </section>
 
         <!-- ══ 运行记录 ═════════════════════════════════════════════════ -->
         <div x-show="wbSubTab==='runs'">

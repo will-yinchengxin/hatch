@@ -177,6 +177,7 @@
                 </template>
                 <div class="memo-att-add">
                   <input type="text" class="field-input" x-model="memoAttachmentForm.path" placeholder="粘贴文件路径或 https:// 链接，回车添加" @keydown.enter.prevent="addMemoAttachment()" />
+                  <button type="button" class="btn-sm" @click="pickMemoAttachment()">选择文件…</button>
                   <button class="btn-sm" @click="addMemoAttachment()" :disabled="!memoAttachmentForm.path.trim()">添加</button>
                 </div>
               </div>
@@ -343,7 +344,11 @@
             <div class="retention-form memo-storage-form">
               <div>
                 <label class="field-label">托管目录</label>
-                <input class="field-input" :disabled="!memoSettingsSnapshot" x-model="memoSettings.filesDir" />
+                <div class="memo-files-path">
+                  <input class="field-input" :disabled="!memoSettingsSnapshot" x-model="memoSettings.filesDir" aria-label="托管目录" />
+                  <button type="button" class="btn-sm" @click="pickMemoFilesDir()"
+                    :disabled="!memoSettingsSnapshot || memoSettingsSaving">选择目录…</button>
+                </div>
               </div>
               <div>
                 <label class="field-label">附件保留天数</label>
@@ -358,7 +363,7 @@
             <div class="retention-note">清理只删除 Hatch 托管目录里的附件文件，不删除备忘录文字记录。</div>
             <div class="prompt-actions-row">
               <button class="btn-sm danger-text" @click="cleanupMemoFilesNow()">🗑 立即清理过期附件</button>
-              <button class="btn-sm" x-show="moduleOn('ai')" @click="openTab('ai', 'data')">查看全部数据目录</button>
+              <button class="btn-sm" @click="openTab('settings', 'data')">查看全部数据目录</button>
             </div>
           </section>
         </div>

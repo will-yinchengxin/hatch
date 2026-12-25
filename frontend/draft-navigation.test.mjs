@@ -343,7 +343,7 @@ test('disabled module switches without asking to discard its draft', async t => 
   state.confirmDiscard = async () => assert.fail('A configuration-driven switch must preserve drafts without prompting');
   state.loadAITraces = state.loadAIHeroStats = state.aiGo = () => {};
   await state.headerRefresh();
-  assert.equal(state.tab, 'ai');
+  assert.equal(state.tab, 'scripts');
   vpnEnabled = true;
   await state.loadModules();
   state.loadVPNOverview = state.loadVPNSubscriptions = () => {};

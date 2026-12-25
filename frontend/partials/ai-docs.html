@@ -63,6 +63,7 @@
                       @keyup.escape="cancelEditDocLink()"
                     />
                     <div class="doc-link-edit-actions">
+                      <button type="button" class="btn-sm" @click="pickDocLinkFile(true)" :disabled="docLinksSaving">选择文件…</button>
                       <button class="btn-sm btn-primary" @click="saveEditDocLink()" :disabled="!!(docLinksSaving || !editingDocLinkForm.path.trim())" :aria-busy="docLinksSaving">保存</button>
                       <button class="btn-sm" @click="cancelEditDocLink()" :disabled="!!docLinksSaving">取消</button>
                     </div>
@@ -86,6 +87,7 @@
                 class="field-input doc-link-path-input"
                 @keyup.enter="docLinkForm.label ? addDocLink() : $refs.docLinkLabelInput.focus()"
               />
+              <button type="button" class="btn-sm" @click="pickDocLinkFile()" :disabled="docLinksSaving || editingDocLinkIdx !== -1">选择文件…</button>
               <input type="text"
                 x-ref="docLinkLabelInput"
                 x-model="docLinkForm.label"

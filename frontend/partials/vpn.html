@@ -16,7 +16,7 @@
         <h1>VPN 配置中心</h1>
         <p class="page-subtitle">Clash Verge Rev 配置查看、编辑、备份与恢复。</p>
       </div>
-      <div class="vpn-dash">
+      <div class="vpn-dash" x-show="!vpnDirMissing">
         <!-- 连接状态 -->
         <div class="vpn-dash-card" :class="vpnConnState().cls">
           <div class="vpn-dash-label">连接状态</div>
@@ -219,8 +219,24 @@
         <!-- ══ 概览 ══════════════════════════════════════════════════ -->
         <div x-show="vpnSubTab==='overview'">
 
+          <section class="settings-section vpn-setup-card" x-show="vpnDirMissing" aria-labelledby="vpn-setup-title">
+            <h3 id="vpn-setup-title">连接 Clash Verge Rev</h3>
+            <p class="settings-desc">VPN 模块依赖 Clash Verge Rev。请先安装并打开 Clash Verge Rev，再重新检测。如果你使用自定义数据目录，可以直接选中该文件夹。</p>
+            <div class="vpn-health-actions">
+              <button type="button" class="btn-edit btn-primary" @click="pickVPNDirectoryAndApply()"
+                :disabled="vpnDirectoryPicking || vpnSettingsSaving || vpnHealthLoading"
+                :aria-busy="vpnDirectoryPicking || vpnSettingsSaving">📂 选择 Clash Verge 目录</button>
+              <button type="button" class="btn-edit" @click="vpnHideUnconfigured()"
+                :disabled="moduleSwitchLocked('vpn') || vpnDirectoryPicking || vpnSettingsSaving">🙈 隐藏 VPN 模块</button>
+              <button type="button" class="btn-edit" @click="vpnRedetectDirectory()"
+                :disabled="vpnStatusRefreshing || vpnHealthLoading || vpnDirectoryPicking || vpnSettingsSaving"
+                :aria-busy="vpnHealthLoading">↻ 重新检测</button>
+            </div>
+            <p class="muted text-xs" x-show="visibleTabs.length === 1">请先在「设置 → 模块显示」开启另一个模块。</p>
+          </section>
+
           <!-- VPN 体检 -->
-          <section class="settings-section vpn-health-section">
+          <section class="settings-section vpn-health-section" x-show="!vpnDirMissing">
             <div class="section-header-row">
               <h3>VPN 体检</h3>
               <button class="btn-edit" @click="refreshVPNStatus()" :aria-busy="vpnStatusRefreshing" :disabled="vpnStatusRefreshing">
@@ -261,7 +277,7 @@
           </section>
 
           <!-- 当前订阅 -->
-          <section class="settings-section">
+          <section class="settings-section" x-show="!vpnDirMissing">
             <div class="section-header-row">
               <h3>当前订阅</h3>
               <button class="btn-edit" @click="vpnGo('subs')">查看订阅详情 →</button>
@@ -283,7 +299,7 @@
             </template>
           </section>
 
-          <section class="settings-section">
+          <section class="settings-section" x-show="!vpnDirMissing">
             <h3>开发者网络工具</h3>
             <div class="vpn-live-tools">
               <select class="vpn-input" aria-label="终端类型" x-model="vpnShell">
@@ -312,8 +328,8 @@
           </section>
 
           <!-- 数据目录（可配置） -->
-          <section id="vpn-directory-settings" class="settings-section vpn-scroll-target">
-            <h3>数据目录配置</h3>
+          <details id="vpn-directory-settings" class="settings-section vpn-scroll-target" :open="!vpnDirMissing">
+            <summary x-text="vpnDirMissing ? '高级目录设置与恢复自动检测' : '数据目录配置'"></summary>
             <div class="vpn-settings-form">
               <div class="vpn-settings-row">
                 <label class="vpn-settings-label">Clash Verge Rev 数据目录</label>
@@ -337,6 +353,8 @@
                 <button class="btn-edit btn-primary" @click="saveVPNSettings()" :aria-busy="vpnSettingsSaving" :disabled="vpnSettingsSaving">
                   💾 保存目录设置
                 </button>
+                <button type="button" class="btn-edit" @click="restoreVPNAutoDetection()"
+                  :disabled="!vpnSettings || vpnSettingsSaving || vpnHealthLoading || vpnDirectoryPicking">恢复自动检测</button>
                 <span class="muted vpn-settings-current" x-show="vpnAppDir">当前: <code x-text="vpnAppDir"></code></span>
               </div>
               <div class="vpn-path-validation" x-show="vpnPathValidation && ((vpnPathValidation.errors && vpnPathValidation.errors.length) || (vpnPathValidation.warnings && vpnPathValidation.warnings.length))">
@@ -348,7 +366,7 @@
                 </template>
               </div>
             </div>
-          </section>
+          </details>
 
         </div>
 

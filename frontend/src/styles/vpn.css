@@ -105,6 +105,13 @@
   font-size: 11.5px;
   color: var(--text);
 }
+.vpn-setup-card {
+  border-color: var(--border);
+  background: var(--surface-2);
+}
+.vpn-setup-card .settings-desc { max-width: 52ch; }
+.vpn-setup-card .vpn-health-actions { margin-top: 12px; }
+
 .vpn-health-actions {
   display: flex;
   flex-wrap: wrap;

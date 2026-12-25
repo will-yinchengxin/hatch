@@ -22,6 +22,29 @@ kbd {
 .mono { font-family: var(--font-mono); }
 .wb-empty { padding: 36px 0; }
 .wb-add-dir { max-width: 520px; margin: 14px auto 0; }
+.wb-empty-sample { margin-top: 12px; }
+.wb-onboarding-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.wb-schedule-preview {
+  margin: 6px 0 0;
+  font-size: 0.82rem;
+}
+.wb-schedule-preview:empty { margin: 0; }
+.wb-dir-diagnosis { margin-top: 14px; }
+.wb-dir-diagnosis-card {
+  padding: 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface-2);
+}
+.wb-dir-diagnosis-card + .wb-dir-diagnosis-card { margin-top: 8px; }
+.wb-dir-diagnosis-card code { display: block; overflow-wrap: anywhere; }
+.wb-dir-diagnosis-card p { margin: 6px 0; }
+.wb-dir-diagnosis-card .wb-onboarding-actions { margin-top: 8px; }
 
 .wb-split {
   display: grid;

@@ -7,6 +7,7 @@ import {vpn} from '../models';
 import {app} from '../models';
 import {diagnostics} from '../models';
 import {memo} from '../models';
+import {scanner} from '../models';
 import {backup} from '../models';
 import {llm} from '../models';
 import {config} from '../models';
@@ -58,6 +59,8 @@ export function CloseVPNConnections(arg1:string):Promise<void>;
 
 export function CopyMCPEntry(arg1:string,arg2:string,arg3:Array<string>):Promise<void>;
 
+export function CreateSampleScript(arg1:string):Promise<string>;
+
 export function CreateScriptFile(arg1:string,arg2:string,arg3:string):Promise<string>;
 
 export function CreateSkillTemplate(arg1:string):Promise<string>;
@@ -89,6 +92,8 @@ export function DeleteVocabEntry(arg1:string):Promise<void>;
 export function DiagnoseHostStatus(arg1:string):Promise<hostmonitor.HostDiagnosis>;
 
 export function DiagnoseHostWake():Promise<hostmonitor.WakeDebugReport>;
+
+export function DiagnoseScriptDir(arg1:string):Promise<scanner.DirDiagnosis>;
 
 export function DiscardLegacyMCP(arg1:string):Promise<void>;
 
@@ -125,6 +130,8 @@ export function GetAppDataInventory():Promise<Array<datadir.Entry>>;
 export function GetAppDataPaths():Promise<app.AppDataPaths>;
 
 export function GetAutoLaunchEnabled():Promise<boolean>;
+
+export function GetBackgroundActivity():Promise<app.BackgroundActivity>;
 
 export function GetClaudeCodeConfig():Promise<agent.ClaudeCodeConfig>;
 
@@ -188,6 +195,8 @@ export function GetModelLeaderboards():Promise<leaderboard.Snapshot>;
 
 export function GetModuleSettings():Promise<config.Modules>;
 
+export function GetPreferences():Promise<config.Preferences>;
+
 export function GetPromptTemplates():Promise<Record<string, string>>;
 
 export function GetRetentionPolicy():Promise<app.RetentionView>;
@@ -203,6 +212,8 @@ export function GetSkillContent(arg1:string):Promise<string>;
 export function GetSkills():Promise<Array<skills.Entry>>;
 
 export function GetSkillsStats():Promise<skills.Stats>;
+
+export function GetStartupStatus():Promise<app.StartupStatus>;
 
 export function GetVPNAppDir():Promise<string>;
 
@@ -276,6 +287,8 @@ export function LookupVPNDNS(arg1:string):Promise<vpn.DNSResult>;
 
 export function LookupVocabWord(arg1:string):Promise<memo.LookupResult>;
 
+export function MakeScriptsExecutable(arg1:Array<scanner.ExecCandidate>):Promise<number>;
+
 export function MarkMemoDone(arg1:string,arg2:boolean):Promise<memo.Item>;
 
 export function OpenFile(arg1:string):Promise<void>;
@@ -294,6 +307,10 @@ export function ParseVPNRuleLines(arg1:string,arg2:string):Promise<Array<vpn.Rul
 
 export function ParseZshrc():Promise<Array<zshrc.Entry>>;
 
+export function PickDirectory(arg1:string,arg2:string):Promise<string>;
+
+export function PickFile(arg1:string,arg2:string,arg3:string,arg4:string):Promise<string>;
+
 export function PickVPNBackupZip():Promise<string>;
 
 export function PickVPNDirectory():Promise<string>;
@@ -302,6 +319,8 @@ export function PreviewHostStorageCleanup(arg1:string,arg2:Array<string>):Promis
 
 export function PreviewMCPApply(arg1:mcp.ApplyRequest):Promise<mcp.ApplyPlan>;
 
+export function PreviewSchedule(arg1:string):Promise<app.SchedulePreview>;
+
 export function PreviewVPNBackup(arg1:string):Promise<vpn.BackupPreview>;
 
 export function PreviewVPNEnhanceEdit(arg1:string,arg2:string):Promise<vpn.EnhanceEditPreview>;
@@ -309,6 +328,8 @@ export function PreviewVPNEnhanceEdit(arg1:string,arg2:string):Promise<vpn.Enhan
 export function ProbeMCP(arg1:string,arg2:string):Promise<config.MCPProbe>;
 
 export function ProbeMCPBatch(arg1:Array<string>):Promise<Record<string, config.MCPProbe>>;
+
+export function QuitApp():Promise<void>;
 
 export function ReadScriptFile(arg1:string):Promise<fsutil.TextFile>;
 
@@ -346,6 +367,8 @@ export function SaveAIConfig(arg1:config.AIConfig):Promise<void>;
 
 export function SaveAIProviders(arg1:Array<config.AIProvider>,arg2:string):Promise<void>;
 
+export function SaveAITraceRetainDays(arg1:number):Promise<void>;
+
 export function SaveAntigravityConfig(arg1:string,arg2:string):Promise<agent.AntigravityConfig>;
 
 export function SaveAntigravityPreset(arg1:config.AntigravityPreset):Promise<void>;
@@ -371,6 +394,10 @@ export function SaveHostAlertSettings(arg1:config.HostAlertSettings):Promise<con
 export function SaveMemo(arg1:memo.Item):Promise<memo.Item>;
 
 export function SaveMemoSettings(arg1:string,arg2:number,arg3:boolean):Promise<void>;
+
+export function SaveModuleSettings(arg1:config.Modules):Promise<config.Modules>;
+
+export function SavePreferences(arg1:config.Preferences):Promise<config.Preferences>;
 
 export function SavePromptTemplates(arg1:Record<string, string>):Promise<void>;
 
@@ -405,6 +432,8 @@ export function SearchMCPRegistry(arg1:string):Promise<Array<mcp.RegistryHit>>;
 export function SelectVPNNode(arg1:string,arg2:string):Promise<void>;
 
 export function ServiceAction(arg1:string,arg2:string,arg3:Array<string>):Promise<void>;
+
+export function SetAIEnabled(arg1:boolean):Promise<void>;
 
 export function SetAntigravityModel(arg1:string,arg2:string):Promise<agent.AntigravityConfig>;
 

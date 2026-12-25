@@ -116,11 +116,18 @@ func isExecutable(info os.FileInfo) bool {
 	return info.Mode()&0o111 != 0
 }
 
-// isScript returns true for known script extensions even if not +x.
-func isScript(name, path string) bool {
+func scriptExtension(name string) bool {
 	ext := strings.ToLower(filepath.Ext(name))
 	switch ext {
 	case ".sh", ".bash", ".zsh", ".py", ".rb", ".js":
+		return true
+	}
+	return false
+}
+
+// isScript returns true for known script extensions even if not +x.
+func isScript(name, path string) bool {
+	if scriptExtension(name) {
 		return true
 	}
 	// Check shebang

@@ -7,6 +7,7 @@ import (
 	"os"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"hatch/ai/leaderboard"
@@ -35,6 +36,11 @@ import (
 type App struct {
 	cancel       context.CancelFunc
 	ctx          context.Context
+	forceQuit    atomic.Bool
+	closing      atomic.Bool
+	confirmClose func(context.Context, wailsRuntime.MessageDialogOptions) (string, error)
+	hideApp      func(context.Context)
+	quitRuntime  func(context.Context)
 	cfg          *config.Config
 	store        *store.Store
 	serviceBusy  map[string]int
@@ -51,6 +57,8 @@ type App struct {
 	hostStorageAnalysisLock  sync.Mutex
 	hostStorageAnalyzer      hostmonitor.StorageAnalyzer
 	hostCaffeinate           hostmonitor.CaffeinateManager
+	wakeRevision             uint64 // guarded by mu
+	wakeActive               bool
 	processReader            func() ([]hostmonitor.Process, error)
 	hostAlertsCancel         context.CancelFunc
 
@@ -73,11 +81,13 @@ type App struct {
 	timerMu          sync.Mutex
 	scheduleClosed   bool
 	scheduleEpoch    uint64 // protected by scheduleMu
+	configReadOnly   bool   // protected by mu
 	recoveryRequired bool   // protected by mu
 	scheduleTimer    *time.Timer
 	scheduleCache    map[string]headerSchedule
 	scheduleMu       sync.Mutex // serializes a complete schedule refresh
 	runs             sync.WaitGroup
+	runningScripts   int // guarded by mu
 	runCtx           context.Context
 	cancelRuns       context.CancelFunc
 	shuttingDown     bool // guarded by mu
@@ -92,7 +102,10 @@ const maxTraces = 50
 
 func NewApp() *App {
 	return &App{
-		services: make(map[string]*executor.ServiceManager),
+		confirmClose: wailsRuntime.MessageDialog,
+		hideApp:      wailsRuntime.Hide,
+		quitRuntime:  wailsRuntime.Quit,
+		services:     make(map[string]*executor.ServiceManager),
 	}
 }
 
@@ -105,6 +118,7 @@ func (a *App) startup(ctx context.Context) {
 	_, markerErr := os.Lstat(recoveryMarkerPath())
 	a.recoveryRequired = !os.IsNotExist(markerErr)
 	cfg, err := config.Load()
+	a.configReadOnly = err != nil
 	if err != nil {
 		slog.Error("config read-only", "error", err)
 	}

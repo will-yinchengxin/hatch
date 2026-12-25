@@ -1,6 +1,7 @@
 import {
   GetDocLinks,
   OpenFile,
+  PickFile,
   SaveDocLinks,
 } from '../api.js';
 
@@ -56,6 +57,17 @@ export function docsState() {
       if (!path) return;
       const label = (this.docLinkForm.label || '').trim() || path.split('/').pop();
       if (await this.saveDocLinks([...this.docLinks, { path, label }])) this.docLinkForm = { path: '', label: '' };
+    },
+
+    async pickDocLinkFile(editing = false) {
+      if (this.docLinksSaving || editing !== (this.editingDocLinkIdx !== -1)) return;
+      const key = editing ? 'editingDocLinkForm' : 'docLinkForm';
+      const form = this[key];
+      try {
+        const path = await PickFile('选择本地文档', '', '', '');
+        if (path && !this.docLinksSaving && this[key] === form &&
+            editing === (this.editingDocLinkIdx !== -1)) form.path = path;
+      } catch (e) { this.showError(`选择本地文档失败：${e}`); }
     },
 
     async removeDocLink(idx) {

@@ -82,6 +82,7 @@ func (e ExportVar) InPath() bool {
 }
 
 type AIConfig struct {
+	UserSetEnabled  bool   `json:"userSetEnabled,omitempty"`
 	Enabled         bool   `json:"enabled"`
 	BaseURL         string `json:"baseUrl"`
 	APIKey          string `json:"apiKey"`
@@ -110,6 +111,26 @@ type AIProvider struct {
 	BaseURL string `json:"baseUrl"`
 	APIKey  string `json:"apiKey"`
 	Model   string `json:"model"`
+}
+
+func completeCredentials(baseURL, apiKey, model string) bool {
+	return strings.TrimSpace(baseURL) != "" && strings.TrimSpace(apiKey) != "" && strings.TrimSpace(model) != ""
+}
+
+func (p AIProvider) Complete() bool {
+	return strings.TrimSpace(p.ID) != "" && completeCredentials(p.BaseURL, p.APIKey, p.Model)
+}
+
+func (c *Config) HasCompleteAI() bool {
+	if completeCredentials(c.AI.BaseURL, c.AI.APIKey, c.AI.Model) {
+		return true
+	}
+	for _, p := range c.AIProviders {
+		if p.Complete() {
+			return true
+		}
+	}
+	return false
 }
 
 // DocLink is a quick-access reference to a local document file.
@@ -207,9 +228,8 @@ type HookDef struct {
 	UpdatedAt       int64    `json:"updatedAt,omitempty"`
 }
 
-// Modules toggles the top-level UI modules (header tabs). It is meant to be
-// edited directly in config.json; a missing key means "shown", so older config
-// files keep every module visible.
+// Modules toggles the top-level UI modules (header tabs). A missing key in
+// config.json means "shown", so older config files keep every module visible.
 //
 //	"modules": {"workbench": true, "ai": true, "vpn": false, "memo": true}
 type Modules struct {
@@ -234,8 +254,30 @@ func (m Modules) Normalized() Modules {
 	return m
 }
 
+type Preferences struct {
+	OnboardingDone bool   `json:"onboardingDone,omitempty"`
+	DefaultTab     string `json:"defaultTab,omitempty"`
+	CloseBehavior  string `json:"closeBehavior,omitempty"`
+	ShowWatermark  bool   `json:"showWatermark,omitempty"`
+}
+
+func (p Preferences) Normalized() Preferences {
+	switch p.DefaultTab {
+	case "scripts", "ai", "vpn", "host", "memo":
+	default:
+		p.DefaultTab = "scripts"
+	}
+	switch p.CloseBehavior {
+	case "smart", "hide", "quit":
+	default:
+		p.CloseBehavior = "smart"
+	}
+	return p
+}
+
 type Config struct {
 	readOnly                error
+	Preferences             Preferences           `json:"preferences,omitempty"`
 	Host                    HostSettings          `json:"host,omitempty"`
 	Modules                 Modules               `json:"modules"`
 	Directories             []Directory           `json:"directories"`
@@ -312,6 +354,11 @@ func Load() (*Config, error) {
 	}
 	if cfg.OverrideMeta == nil {
 		cfg.OverrideMeta = map[string]ScriptMeta{}
+	}
+	// Older configs omitted switch intent. Both startup and backup restore
+	// load here, before any provider migration or edit can erase this evidence.
+	if !cfg.AI.Enabled && !cfg.AI.UserSetEnabled && cfg.HasCompleteAI() {
+		cfg.AI.UserSetEnabled = true
 	}
 	return &cfg, nil
 }

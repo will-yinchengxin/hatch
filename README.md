@@ -16,7 +16,7 @@
 
 </div>
 
-Hatch 是一款面向 Apple Silicon Mac 的桌面工具。在工作台按 `⌘K` 就能查找脚本、选择参数预设并运行。你也可以在同一个窗口管理 AI 编码助手、维护 Clash Verge Rev、查看主机状态和记录待办。
+Hatch 是一款面向 Apple Silicon Mac 的桌面工具。在任意页面按 `⌘K`，就能查找并运行脚本或预设、跳转页面和执行常用操作。你也可以在同一个窗口管理 AI 编码助手、维护 Clash Verge Rev、查看主机状态和记录待办。
 
 [快速开始](#快速开始) · [功能模块](#功能模块) · [模块开关](#模块开关) · [开发](#开发) · [打包发布](#打包发布)
 
@@ -56,7 +56,7 @@ Hatch 是一款面向 Apple Silicon Mac 的桌面工具。在工作台按 `⌘K`
 | Hooks | 在 Claude Code 与 Codex 之间同步命令型 Hook，可用事件因客户端而异 |
 | 连接与提示词 | 管理兼容 OpenAI 接口的模型服务、调用日志和提示词模板，根据需求生成提示词草稿 |
 | 模型榜单 | 基于 Arena 和 Epoch AI 的公开数据，按领域查看 Top 4 推荐和完整排名 |
-| 文档与数据 | 搜索本地文档快捷入口，管理数据目录、保留策略、备份与恢复 |
+| 文档快链 | 搜索并打开本地文档。日志和 Skills 的存储位置、保留策略与备份在「⚙ 设置 → 数据与备份」管理 |
 
 ### VPN、主机与备忘录
 
@@ -72,15 +72,21 @@ Hatch 是一款面向 Apple Silicon Mac 的桌面工具。在工作台按 `⌘K`
 
 ## 快速开始
 
-### 环境要求
+### 下载 DMG 并首次打开
+
+1. 在发布页的 **Assets** 中下载 `Hatch-<版本>-arm64.dmg`。安装预编译版本只需要一台 Apple Silicon Mac。[Hatch Releases](https://github.com/will-yinchengxin/hatch/releases)
+2. 双击下载的 DMG，把 **Hatch.app** 拖入「应用程序」，然后从 Finder 的「应用程序」打开 Hatch。
+3. 若 macOS 提示无法验证开发者，确认安装包来自上述发布页，再打开「系统设置 → 隐私与安全性」。向下找到 Hatch 的提示，点击「仍要打开」，在弹窗中确认。[Apple 官方打开指引](https://support.apple.com/zh-cn/102445)
+
+首次使用时可以在引导或工作台点击「✨ 创建示例脚本」，选好参数后点「运行」查看输出。已有脚本时，打开「工作台 → 目录」，用「选择文件夹…」添加脚本目录。
+
+### 从源码编译
 
 - Apple Silicon Mac（`darwin/arm64`）
 - Go 1.23+ 和 Xcode Command Line Tools（原生构建使用 CGO）
 - Node.js 20.x（至少 20.19）或 22.12 及以上，以及 npm（前端构建）
 - Wails CLI v2：`go install github.com/wailsapp/wails/v2/cmd/wails@v2.12.0`
 - 可选：`create-dmg`（`brew install create-dmg`，仅打 DMG 时需要）
-
-### 编译并运行
 
 在仓库根目录执行以下命令，无需 Apple 开发者账号。
 
@@ -89,15 +95,15 @@ make build      # 构建 build/bin/Hatch.app
 make open       # 直接运行构建产物
 ```
 
-首次使用时，进入「工作台 → 目录」，粘贴存放脚本的文件夹路径，点击「添加」。回到「脚本」，选中脚本查看参数和代码，确认内容后再运行。
-
-### 安装到应用程序目录
+#### 安装源码构建的应用
 
 先退出正在运行的 Hatch，再执行 `make install`。该命令会**删除已有的 `/Applications/Hatch.app` 并复制新包**，无需手动删除旧版。需要回退时，请先另存旧应用。安装操作不会删除用户数据目录。
 
 ## 模块开关
 
-配置文件 `~/Library/Application Support/Hatch/config.json` 中的 `modules` 控制顶部模块是否显示：
+点击顶栏「⚙ 设置」，打开「模块显示」，即可显示或隐藏工作台、AI、VPN、备忘录或主机。更改即时生效，界面会保留至少一个模块。定时任务、备忘提醒和自动清理照常运行。
+
+也可以编辑 `~/Library/Application Support/Hatch/config.json` 中的 `modules`。
 
 ```json
 {
@@ -122,8 +128,7 @@ make open       # 直接运行构建产物
 - 未写 `modules` 或缺少某个键时，该模块默认**显示**。
 - 修改后**无需重启**：点击顶部「↻ 刷新」或切回 Hatch 窗口即生效；当前模块被隐藏时自动切到其他可见模块。
 - 全部关闭时会保留工作台，窗口不会为空。
-- Hatch 自身保存配置时不会覆盖你手动改的 `modules`。
-- 隐藏只影响界面：定时任务、备忘提醒、数据清理等后台功能照常运行。
+- 其他设置的保存会保留磁盘上的 `modules`。在「模块显示」修改开关会保存新的显示设置。
 
 ---
 

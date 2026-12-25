@@ -1,13 +1,19 @@
 import {
   AddDirectory,
   CheckScriptHealth,
+  CreateSampleScript,
   CreateScriptFile,
   DeleteRun,
   DeleteScriptMeta,
+  DiagnoseScriptDir,
   GetAllServiceStatuses,
   GetRunLogChunk,
   ListRecentRunsSorted,
   ListRuns,
+  MakeScriptsExecutable,
+  PickDirectory,
+  PickFile,
+  PreviewSchedule,
   ReadScriptFile,
   RemoveDirectory,
   RevealFile,
@@ -47,6 +53,7 @@ export function workbenchState() {
   let historyVersion = 0;
   let historyLogVersion = 0;
   let statusPoll;
+  let schedulePreviewRequest = 0;
 
   function removeLog(entry) {
     const bucket = logScripts.get(entry.path);
@@ -63,6 +70,7 @@ export function workbenchState() {
     wbScriptScan: Promise.resolve(),
     wbScriptsRefreshing: false,
     wbInitialScanning: false,
+    wbScriptListReady: false,
 
     // Workbench (工作台): sidebar sub-page, master list filter, selected script + detail pane
     wbSubTab: 'scripts',   // scripts | env | dirs | runs
@@ -99,6 +107,12 @@ export function workbenchState() {
     aiBusyScript: null,
     zshrcInfo: null,
     newDir: { path: '' },
+    sampleCreating: false,
+    wbDirDiag: {},
+    wbDirDiagBusy: {},
+    wbDirDiagError: {},
+    wbChmodBusy: {},
+    wbDirDiagPath: '',
     savingExports: false,
 
     inlineExportDir: null,
@@ -108,6 +122,7 @@ export function workbenchState() {
     // Script config form (workbench 配置 pane)
     editForm: {},
     editSaving: false,
+    wbSchedulePreview: null,
 
     // v1.1: run history
     historyTarget: null,
@@ -123,6 +138,18 @@ export function workbenchState() {
     // ── Computed ───────────────────────────────────────────────────────
     get scriptDirs() {
       return (this.cfg.directories || []).filter(d => d.isScriptDir);
+    },
+
+    get wbShowEmptyScriptDirs() {
+      return this.wbScriptListReady && !this.loading && !this.wbInitialScanning &&
+        this.scriptDirs.length > 0 && this.allScripts.length === 0;
+    },
+
+    get wbDiagnosisDirs() {
+      if (this.tab !== 'scripts') return [];
+      if (this.wbSubTab === 'scripts' && this.wbShowEmptyScriptDirs) return this.scriptDirs;
+      if (this.wbSubTab === 'dirs') return this.scriptDirs.filter(d => d.path === this.wbDirDiagPath);
+      return [];
     },
 
     get dirScriptCount() {
@@ -218,31 +245,52 @@ export function workbenchState() {
       return this.parseDotenv(this.envImportText);
     },
 
-    // ⌘K items: scripts, their presets, and a few navigation actions.
+    // ⌘K searches visible destinations, global actions, scripts and presets.
     get paletteItems() {
       const q = this.palette.query.trim();
-      const items = [];
-      for (const s of this.allScripts) {
-        items.push({ key: 's:' + s.path, kind: 'script', script: s, icon: s.favorite ? '★' : this.langIcon(s.language),
+      const scripts = [];
+      for (const s of this.moduleOn('scripts') ? this.allScripts : []) {
+        scripts.push({ key: 's:' + s.path, kind: 'script', script: s, icon: s.favorite ? '★' : this.langIcon(s.language),
           title: s.name, sub: s.desc || this.wbDisplayPath(s), hint: s.type === 'service' ? '服务' : '运行',
           text: this.wbSearchText(s), boost: s.favorite ? 2 : 0 });
         for (const p of this.normalizedPresets(s)) {
-          items.push({ key: 'p:' + s.path + ':' + p.name, kind: 'preset', script: s, preset: p, icon: '🔖',
+          scripts.push({ key: 'p:' + s.path + ':' + p.name, kind: 'preset', script: s, preset: p, icon: '🔖',
             title: s.name + ' › ' + p.name, sub: p.args, hint: '运行预设', text: s.name + ' ' + p.name + ' ' + p.args, boost: 0 });
         }
       }
-      items.push({ key: 'a:new', kind: 'action', action: 'new', icon: '＋', title: '新建脚本', sub: '从模板或 AI 草稿创建', hint: '', text: '新建脚本 new script create', boost: -1 });
-      items.push({ key: 'a:autolaunch', kind: 'action', action: 'autolaunch', icon: '⏻',
-        title: '开机自启', sub: this.autoLaunchEnabled ? '已开启 · 切换为关闭' : '已关闭 · 切换为开启',
-        hint: '切换', text: '开机自启 开机启动 autostart launch login', boost: -1 });
-      items.push({ key: 'a:env', kind: 'action', action: 'env', icon: '🔑', title: '环境变量', sub: '编辑 ~/.zshrc 中的 Hatch 变量', hint: '', text: '环境变量 env export path', boost: -1 });
+      const actions = [];
+      if (this.moduleOn('scripts')) actions.push(
+        ['new', '＋', '新建脚本', '从模板或 AI 草稿创建', 'new script create', 'scripts'],
+        ['sample', '✨', '创建示例脚本', '生成可直接运行的脚本', 'sample example script', 'scripts'],
+      );
+      actions.push(['autolaunch', '⏻', '切换开机自启', this.autoLaunchEnabled ? '当前已开启' : '当前已关闭', '开机启动 autostart launch login']);
+      if (this.moduleOn('host')) actions.push(['wake', '◉', '切换主机防休眠', '启动或结束防休眠', 'keep awake caffeinate', 'host']);
+      actions.push(['quit', '⏻', '退出 Hatch', '结束应用及后台活动', 'quit exit']);
+      const commands = actions.map(([action, icon, title, sub, aliases, tab]) => ({
+        key: `a:${action}`, kind: 'action', action, tab, icon, title, sub, text: `${title} ${aliases}`,
+      }));
+      const pages = {
+        scripts: [['scripts', '脚本'], ['env', '环境变量', 'env export PATH zshrc'], ['dirs', '目录'], ['runs', '运行记录']],
+        ai: Object.entries(this.aiPageTitles),
+        vpn: [['overview', '体检'], ['nodes', '策略组与节点'], ['rules', '自定义规则'], ['subs', '订阅'], ['connections', '实时连接'], ['backup', '备份恢复']],
+        host: [['overview', '主机状况'], ['storage', '存储与清理'], ['network', '网络与端口'], ['hardware', '设备详情']],
+        memo: [['today', '今天'], ['upcoming', '计划'], ['done', '已完成'], ['words', '单词本'], ['review', '复习'], ['storage', '附件存储']],
+        settings: this.settingsTabs.map(({ id, label }) => [id, label]),
+      };
+      const destinations = [...this.moduleItems, { tab: 'settings', label: '设置', icon: '⚙' }]
+        .filter(({ tab }) => this.moduleOn(tab))
+        .flatMap(({ tab, label, icon }) => pages[tab].map(([page, title, aliases = '']) => ({
+          key: `n:${tab}:${page}`, kind: 'page', tab, page, icon, title, sub: label, hint: '前往',
+          text: `${title} ${label} ${tab} ${page} ${aliases}`,
+        })));
       if (!q) {
         const recent = new Map(this.wbRecentRuns.map((r, i) => [r.script, i]));
-        return items.filter(it => it.kind !== 'preset')
+        const suggested = scripts.filter(it => it.kind === 'script')
           .sort((a, b) => (b.boost - a.boost) || ((recent.get(a.script?.path) ?? 999) - (recent.get(b.script?.path) ?? 999)))
-          .slice(0, 50);
+          .slice(0, 12);
+        return [...suggested, ...commands, ...destinations];
       }
-      return items
+      return [...scripts, ...commands, ...destinations]
         .map(it => { const m = this.fuzzyScore(q, it.text); return { it, score: m && m + (it.boost > 0 ? 1 : 0) }; })  // boost ranks matches, never adds non-matches
         .filter(x => x.score > 0)
         .sort((a, b) => b.score - a.score)
@@ -343,6 +391,7 @@ esac
           this.allScripts = reconciled;
         }
         scriptListKnown = true;
+        this.wbScriptListReady = true;
         for (const [id, status] of earlyStatuses) this.onScriptStatus({ id, status });
         earlyStatuses.clear();
         this.syncServicePolling(true);
@@ -379,6 +428,7 @@ esac
       try {
         await this.readScriptList();
         if (!this.wbSelected) this.wbEnsureSelection();
+        await Promise.all(this.wbDiagnosisDirs.map(d => this.wbDiagnoseDir(d.path, { force: true })));
         this.showSuccess(`脚本列表已刷新，共 ${this.totalScriptCount} 个脚本`);
       } catch (e) {
         this.showError(`刷新脚本列表失败: ${e}`);
@@ -802,6 +852,32 @@ esac
     },
 
     // ── Workbench: config form ────────────────────────────────────────
+    async wbPickPreScript() {
+      if (this.editSaving) return;
+      const form = this.editForm;
+      const script = this.wbCurrent;
+      try {
+        const path = await PickFile('选择前置脚本', this.wbDirOf(script?.path || ''), '', '');
+        if (!path || this.editForm !== form || this.editSaving || this.wbCurrent?.path !== script?.path) return;
+        const lines = (form.preScriptsRaw || '').trimEnd();
+        if (!lines.split('\n').some(line => line.trim() === path)) {
+          form.preScriptsRaw = lines ? lines + '\n' + path : path;
+        }
+      } catch (e) { this.showError(`选择前置脚本失败：${e}`); }
+    },
+
+    async wbPreviewSchedule(spec = '') {
+      const request = ++schedulePreviewRequest;
+      this.wbSchedulePreview = null;
+      if (!spec.trim()) return;
+      try {
+        const preview = await PreviewSchedule(spec);
+        if (request === schedulePreviewRequest) this.wbSchedulePreview = preview;
+      } catch (e) {
+        if (request === schedulePreviewRequest) this.wbSchedulePreview = { valid: false, error: `预览失败：${e}` };
+      }
+    },
+
     wbLoadForm(s) {
       const defs = (s.args || []).map(a => ({ name: a.name || '', flag: a.flag || '', default: a.default || '', required: !!a.required }));
       this.editForm = {
@@ -1009,8 +1085,32 @@ esac
     },
 
     // ── Workbench: new script dialog ──────────────────────────────────
-    openNewScriptDialog() {
-      const dir = this.wbCurrent ? this.wbDirOf(this.wbCurrent.path) : this.scriptDirs[0]?.path || '';
+    async wbCreateSample(dir = this.scriptDirs[0]?.path || '') {
+      if (this.sampleCreating) return;
+      this.sampleCreating = true;
+      let path;
+      try {
+        path = await CreateSampleScript(dir);
+        delete this.wbDirDiag[dir];
+        await this.loadConfig({ basic: true });
+        await this.readScriptList();
+        const script = this.allScripts.find(s => s.path === path);
+        if (!script) {
+          this.showWarning('已创建示例脚本，请刷新脚本列表后查看');
+          return;
+        }
+        if (this.tab === 'scripts' && await this.wbOpenScript(script, 'run')) {
+          this.wbQuery = '';
+          this.wbFilter = 'all';
+          this.scrollStackedDetail?.('.wb-detail');
+        }
+        this.showSuccess('已创建示例脚本');
+      } catch (e) {
+        this.showError(path ? `示例脚本已创建，刷新失败：${e}` : `创建示例脚本失败：${e}`);
+      } finally { this.sampleCreating = false; }
+    },
+
+    openNewScriptDialog(dir = this.wbCurrent ? this.wbDirOf(this.wbCurrent.path) : this.scriptDirs[0]?.path || '') {
       if (!dir) { this.wbGo('dirs'); this.showError('先添加一个脚本目录'); return; }
       this.newScript = { open: true, dir, filename: '', mode: 'template', template: '', instruction: '', content: '', rendered: '', busy: false, saving: false };
       this.applyScriptTemplate(this.scriptTemplates[0]);
@@ -1096,11 +1196,11 @@ esac
       }
     },
 
-    // ── Workbench: ⌘K command palette ─────────────────────────────────
+    // ── Global ⌘K command palette ──────────────────────────────────────
     openPalette() {
-      if (!this.moduleOn('scripts')) return;
+      if (this.searchOpen) this.closeSearchBar();
       this.palette = { open: true, query: '', index: 0 };
-      if (!this.wbRecentRuns.length) this.loadRecentRuns();
+      if (this.moduleOn('scripts') && !this.wbRecentRuns.length) this.loadRecentRuns();
     },
 
     closePalette() {
@@ -1130,20 +1230,25 @@ esac
 
     // Enter runs (when no required input is missing); ⌘Enter / missing args opens the detail page.
     async paletteExec(it, openOnly = false) {
-      if (!it) return;
+      if (!it || (it.tab && !this.moduleOn(it.tab))) return;
       this.closePalette();
-      if (it.action === 'autolaunch') {
-        if (this.autoLaunchSaving) return;
-        this.autoLaunchEnabled = !this.autoLaunchEnabled;
-        await this.toggleAutoLaunch();
-        return;
-      }
-      if (this.tab !== 'scripts' && !(await this.openTab('scripts'))) return;
+      if (it.kind === 'page') return this.openTab(it.tab, it.page);
       if (it.kind === 'action') {
-        if (it.action === 'new') this.openNewScriptDialog();
-        else await this.wbGo(it.action);
-        return;
+        switch (it.action) {
+          case 'autolaunch': return this.toggleAutoLaunch();
+          case 'quit': return this.quitHatch();
+          case 'wake':
+            await this.hostLoadCaffeinate();
+            return this.hostToggleCaffeinate();
+          case 'new':
+            if (await this.openTab('scripts', 'scripts')) return this.openNewScriptDialog();
+            return;
+          case 'sample':
+            if (await this.openTab('scripts', 'scripts')) return this.wbCreateSample();
+            return;
+        }
       }
+      if (!this.moduleOn('scripts') || !(await this.openTab('scripts', 'scripts'))) return;
       if (!(await this.wbOpenScript(it.script, 'run'))) return;
       this.wbQuery = '';
       if (openOnly) return;
@@ -1167,7 +1272,7 @@ esac
         if (e.metaKey && e.key.toLowerCase() === 'k') {
           if (this.topModal && !this.palette.open) return;
           e.preventDefault();
-          this.palette.open ? this.closePalette() : this.openPalette();
+          if (!e.repeat) this.palette.open ? this.closePalette() : this.openPalette();
           return;
         }
         if (this.topModal || this.searchOpen || this.tab !== 'scripts' || this.wbSubTab !== 'scripts') return;
@@ -1355,6 +1460,53 @@ esac
     },
 
     // ── Settings ───────────────────────────────────────────────────────
+    async wbPickScriptDirectory() {
+      const form = this.newDir;
+      try {
+        const path = await PickDirectory('选择脚本目录', form.path);
+        if (path && this.newDir === form) form.path = path;
+      } catch (e) { this.showError(`选择脚本目录失败：${e}`); }
+    },
+
+    wbShowDirDiagnosis(path) {
+      this.wbDirDiagPath = path;
+      return this.wbDiagnoseDir(path, { force: true });
+    },
+
+    async wbDiagnoseDir(path, { force = false } = {}) {
+      if (this.wbDirDiagBusy[path] || (!force && (this.wbDirDiag[path] || this.wbDirDiagError[path]))) return;
+      this.wbDirDiagBusy[path] = true;
+      delete this.wbDirDiagError[path];
+      try {
+        this.wbDirDiag[path] = await DiagnoseScriptDir(path);
+      } catch (e) {
+        delete this.wbDirDiag[path];
+        this.wbDirDiagError[path] = `无法检查目录：${e}`;
+      } finally { this.wbDirDiagBusy[path] = false; }
+    },
+
+    async wbMakeDirScriptsExecutable(path) {
+      const candidates = this.wbDirDiag[path]?.nonExecCandidates;
+      if (this.wbChmodBusy[path] || this.wbDirDiagBusy[path] || !candidates?.length) return;
+      const batch = candidates.map(candidate => ({ ...candidate }));
+      const names = batch.slice(0, 5).map(c => this.baseName(c.path)).join('、');
+      this.wbChmodBusy[path] = true;
+      try {
+        if (!(await this.askConfirm(
+          `为「${path}」中的 ${batch.length} 个脚本添加执行权限？\n${names}${batch.length > 5 ? '…' : ''}\n仅添加当前用户执行位（chmod u+x）。`,
+          { title: '确认添加执行权限', confirmText: '添加权限' },
+        ))) return;
+        try {
+          const count = await MakeScriptsExecutable(batch);
+          this.showSuccess(`已为 ${count} 个脚本添加执行权限`);
+        } catch (e) { this.showError(`添加执行权限失败：${e}`); }
+        // A write can partially succeed. Re-read both views even when it reports an error.
+        await Promise.all([this.scanAll(), this.wbDiagnoseDir(path, { force: true })]);
+      } finally {
+        this.wbChmodBusy[path] = false;
+      }
+    },
+
     async addDirectory() {
       if (!this.newDir.path) return;
       try {
@@ -1370,6 +1522,9 @@ esac
       if (!(await this.askConfirm(`移除目录「${path}」？\n脚本文件不会被删除，但该目录的导出与 Hatch 中的配置会被移除。`, { title: '确认移除', confirmText: '移除' }))) return;
       try {
         await RemoveDirectory(path);
+        if (this.wbDirDiagPath === path) this.wbDirDiagPath = '';
+        delete this.wbDirDiag[path];
+        delete this.wbDirDiagError[path];
         await this.loadConfig();
         await this.scanAll();
         this.showSuccess('目录已移除');

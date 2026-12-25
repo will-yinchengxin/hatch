@@ -57,14 +57,14 @@
   </template>
 
   <!-- ══════════════════════════════════════════════════════════════════
-       COMMAND PALETTE (⌘K) — search scripts / presets, Enter runs
+       COMMAND PALETTE (⌘K) — search pages, actions, scripts and presets
   ══════════════════════════════════════════════════════════════════ -->
-  <template x-if="palette.open && moduleOn('scripts')">
+  <template x-if="palette.open">
     <div class="modal-backdrop wb-palette-backdrop" data-escape-modal="closePalette" @click.self="closePalette()">
       <div class="wb-palette" role="dialog" aria-modal="true" aria-label="命令面板"
         @keydown="paletteKey($event)">
         <div class="clearable-search">
-          <input aria-label="搜索脚本或预设，回车运行" data-clear-search="overlay" type="text" class="wb-palette-input" x-model="palette.query" placeholder="搜索脚本或预设，回车运行…"
+          <input aria-label="搜索页面、操作、脚本或预设" data-clear-search="overlay" type="text" class="wb-palette-input" x-model="palette.query" placeholder="搜索页面、操作、脚本或预设…"
             x-init="$nextTick(() => $el.focus())" @input="palette.index = 0" />
           <button type="button" class="search-clear icon-btn" x-show="palette.query"
             @click="clearSearchInput($el.previousElementSibling, true)" aria-label="清除搜索" title="清除搜索">✕</button>
@@ -82,7 +82,7 @@
           </template>
           <p class="muted wb-palette-empty" x-show="!paletteItems.length">没有匹配项</p>
         </div>
-        <div class="wb-palette-foot muted"><span><kbd>↵</kbd> 执行</span><span><kbd>⌘↵</kbd> 打开详情</span><span><kbd>esc</kbd> 关闭</span></div>
+        <div class="wb-palette-foot muted"><span><kbd>↵</kbd> 执行</span><span><kbd>⌘↵</kbd> 打开详情</span><span><kbd>esc</kbd> 清除或关闭</span></div>
       </div>
     </div>
   </template>
