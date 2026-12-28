@@ -24,17 +24,19 @@ Hatch 是一款面向 Apple Silicon Mac 的桌面工具。在任意页面按 `�
 
 ## 界面一览
 
-以下截图来自当前前端，脚本、用量、主机指标和网络信息均为演示数据。点击表格中的图片可查看大图。
+以下截图来自当前生产构建，脚本、用量、主机指标、网络信息和备忘录均为虚构演示数据。五个模块各有一枚蛋壳图标，概览使用大图，AI 和 VPN 子页使用紧凑页头。点击表格中的图片可查看大图。
 
 | AI 概览 | 编码助手 |
 |---|---|
 | [![模型连接、助手用量和工具统计](docs/screenshots/ai-overview.png)](docs/screenshots/ai-overview.png) | [![Claude Code、Codex 和 Antigravity 三栏用量与配置](docs/screenshots/ai-agents.png)](docs/screenshots/ai-agents.png) |
 | **Skills 同步** | **MCP 配置** |
 | [![按客户端筛选和同步 Skills](docs/screenshots/ai-skills.png)](docs/screenshots/ai-skills.png) | [![按服务查看各客户端的 MCP 配置与启用状态](docs/screenshots/ai-mcp.png)](docs/screenshots/ai-mcp.png) |
-| **VPN 策略组与节点** | **VPN 自定义规则** |
-| [![节点延迟、整组测速与切换](docs/screenshots/vpn-nodes.png)](docs/screenshots/vpn-nodes.png) | [![分流规则、规则测试和配置预览](docs/screenshots/vpn-rules.png)](docs/screenshots/vpn-rules.png) |
-| **主机监控** | **备忘录** |
-| [![主机资源趋势和进程列表](docs/screenshots/host.png)](docs/screenshots/host.png) | [![单词本、词义和复习入口](docs/screenshots/memo.png)](docs/screenshots/memo.png) |
+| **VPN 体检概览** | **VPN 策略组与节点** |
+| [![连接状态、公网出口、当前节点与订阅流量](docs/screenshots/vpn-overview.png)](docs/screenshots/vpn-overview.png) | [![节点延迟、整组测速与切换](docs/screenshots/vpn-nodes.png)](docs/screenshots/vpn-nodes.png) |
+| **VPN 自定义规则** | **主机监控** |
+| [![分流规则、规则测试和配置预览](docs/screenshots/vpn-rules.png)](docs/screenshots/vpn-rules.png) | [![主机资源趋势和进程列表](docs/screenshots/host.png)](docs/screenshots/host.png) |
+| **备忘录** | **设置与模块图鉴** |
+| [![单词本、词义和复习入口](docs/screenshots/memo.png)](docs/screenshots/memo.png) | [![关于 Hatch 与五枚模块蛋壳图鉴](docs/screenshots/about-gallery.png)](docs/screenshots/about-gallery.png) |
 
 ## 功能模块
 
@@ -103,6 +105,8 @@ make open       # 直接运行构建产物
 
 点击顶栏「⚙ 设置」，打开「模块显示」，即可显示或隐藏工作台、AI、VPN、备忘录或主机。更改即时生效，界面会保留至少一个模块。定时任务、备忘提醒和自动清理照常运行。
 
+「设置 → 快捷键与关于」中的模块蛋壳图鉴始终展示五枚蛋壳，点击可见模块的卡片即可打开对应页面。
+
 也可以编辑 `~/Library/Application Support/Hatch/config.json` 中的 `modules`。
 
 ```json
@@ -117,13 +121,13 @@ make open       # 直接运行构建产物
 }
 ```
 
-| 键 | 模块 |
-|---|---|
-| `workbench` | 🗂 工作台 |
-| `ai` | ✦ AI（同时隐藏右上角「✦ AI」快捷面板） |
-| `vpn` | 🔒 VPN（同时隐藏右上角 VPN 状态按钮） |
-| `memo` | ✓ 备忘录 |
-| `host` | ◉ 主机 |
+| 键 | 模块 | 顶栏蛋壳 |
+|---|---|---|
+| `workbench` | 工作台 | 鸡蛋 |
+| `ai` | AI（同时隐藏右上角「✦ AI」快捷面板） | 恐龙蛋 |
+| `vpn` | VPN（同时隐藏右上角 VPN 状态按钮） | 海龟蛋 |
+| `host` | 主机 | 鸸鹋蛋 |
+| `memo` | 备忘录 | 鹌鹑蛋 |
 
 - 未写 `modules` 或缺少某个键时，该模块默认**显示**。
 - 修改后**无需重启**：点击顶部「↻ 刷新」或切回 Hatch 窗口即生效；当前模块被隐藏时自动切到其他可见模块。
