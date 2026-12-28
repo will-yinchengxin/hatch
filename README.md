@@ -18,7 +18,7 @@
 
 Hatch 是一款面向 Apple Silicon Mac 的桌面工具。在任意页面按 `⌘K`，就能查找并运行脚本或预设、跳转页面和执行常用操作。你也可以在同一个窗口管理 AI 编码助手、维护 Clash Verge Rev、查看主机状态和记录待办。
 
-[快速开始](#快速开始) · [功能模块](#功能模块) · [模块开关](#模块开关) · [开发](#开发) · [打包发布](#打包发布)
+[快速开始](#快速开始) · [功能模块](#功能模块) · [模块开关](#模块开关)
 
 ![工作台按目录和收藏分组展示脚本，右侧可选择参数预设并查看运行日志](docs/screenshots/workbench.png)
 
@@ -133,54 +133,6 @@ make open       # 直接运行构建产物
 - 修改后**无需重启**：点击顶部「↻ 刷新」或切回 Hatch 窗口即生效；当前模块被隐藏时自动切到其他可见模块。
 - 全部关闭时会保留工作台，窗口不会为空。
 - 其他设置的保存会保留磁盘上的 `modules`。在「模块显示」修改开关会保存新的显示设置。
-
----
-
-## 开发
-
-```bash
-make dev          # cd src && wails dev，热更新开发模式（自动打开窗口）
-make test         # 后端 go test -race ./...，前端 npm test
-make test-short   # 仅运行后端常规测试
-```
-
-- 开发服务器地址以终端输出为准，可在浏览器开发者工具中通过 `window.go.app.App.<Method>()` 调用 Go 方法。
-- 新克隆的仓库需要先构建一次前端（`make build` 或 `cd frontend && npm ci && npm run build`），生成 `src/web/dist` 后 `go test` / `go vet` 才能编译通过（该目录会被嵌入二进制）。
-- `frontend/wailsjs/**` 由 Wails 在 `wails dev` / `wails build` 时自动生成，请勿手动编辑。
-
-### 架构约定
-
-- **前后端分离**：`frontend/` 是独立的 Vite 工程；`src/` 是 Go module（`module hatch`）与 Wails 工程目录。所有 Go / Wails 命令都在 `src/` 下执行（Makefile 已内置 `cd src`）。
-- **后端分层**：`src/app` 是唯一绑定到前端的包（JS 中为 `window.go.app.App`），按界面模块拆分文件，只负责加锁、保存配置、发送事件；具体逻辑放在对应的模块包（`core` / `workbench` / `ai` / `vpn` / `memo` / `hostmonitor`）。模块包不依赖 Wails 和 `app`，`core` 不依赖任何业务模块。
-- **前端约定**：Alpine.js v3 + Pico CSS v2，不使用 Tailwind；`main.js` 先 import Pico 再 import `./style.css`；新功能不写内联 `style`，在 `frontend/src/styles/` 的对应文件定义具名 class。
-
----
-
-## 打包发布
-
-目标平台固定为 **Apple Silicon macOS（`darwin/arm64`）**，由根目录 `Makefile` 驱动：
-
-| 命令 | 作用 |
-|---|---|
-| `make build` | `cd src && wails build -platform darwin/arm64`，增量编译 → `build/bin/Hatch.app` |
-| `make build-clean` | 加 `-clean` 完整重新编译 |
-| `make sign` | 对 `Hatch.app` 做 **ad-hoc 自签名**（`codesign --sign -`，无需开发者证书） |
-| `make dmg` | 用 `create-dmg` 打成 `build/bin/Hatch-<version>-arm64.dmg`（依赖 `sign`） |
-| `make release` | 完整发布链：`build-clean → sign → dmg` |
-| `make install` | 替换 `/Applications/Hatch.app` 并 `xattr -cr` 清除隔离属性 |
-| `make open` | `xattr -cr` 后直接运行，绕过 Gatekeeper |
-
-也可以使用 `./scripts/release.sh <version>` 一次完成构建、签名和 DMG 打包。
-
-### 发布要点
-
-- **签名策略** 使用 ad-hoc 自签名。请只运行来源可信的构建产物，`make install` 和 `make open` 会清除应用包的扩展属性。
-- **分发物**：单个 `.dmg`，拖入 `/Applications` 即可。
-- **版本号**：`Makefile` 的 `VERSION` 与 `src/wails.json` 的 `productVersion` 需要保持一致：
-
-  ```bash
-  make release VERSION=2.2.2   # 仅设置打包版本，需事先手动更新 productVersion
-  ```
 
 ---
 
