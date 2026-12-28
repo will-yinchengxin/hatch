@@ -1,13 +1,16 @@
   <!-- ══════════════════════════════════════════════════════════════════
        WORKBENCH — scripts · env · directories · runs
   ══════════════════════════════════════════════════════════════════ -->
-  <main x-show="tab==='scripts'" class="ai-main wb-main"
+  <main x-show="tab==='scripts'" class="ai-main wb-main" data-module="workbench"
     x-effect="wbPreviewSchedule(tab === 'scripts' && wbSubTab === 'scripts' && wbPane === 'config' && wbFormSnapshot ? editForm.schedule : '')">
-    <section class="page-hero ai-hero hero-compact scripts-hero">
-      <div>
-        <p class="eyebrow">Script Workbench</p>
-        <h1>脚本工作台</h1>
-        <p class="page-subtitle">维护本地脚本与环境变量；按 <kbd>⌘K</kbd> 搜索即可运行，AI 起草的修改需确认后才会写入。</p>
+    <section class="page-hero ai-hero hero-compact scripts-hero" :class="{ 'module-hero-enter': moduleHeroEntering === 'workbench' }">
+      <div class="hero-title-with-egg">
+        <span class="module-hero-egg-wrap" :class="{ 'egg-fx-launch': moduleEggFx.workbench }"><img class="module-hero-egg" src="./module-eggs/master/workbench.svg" alt="" aria-hidden="true"></span>
+        <div>
+          <p class="eyebrow">Script Workbench</p>
+          <h1>脚本工作台</h1>
+          <p class="page-subtitle">维护本地脚本与环境变量；按 <kbd>⌘K</kbd> 搜索即可运行，AI 起草的修改需确认后才会写入。</p>
+        </div>
       </div>
       <div class="hero-stats">
         <div class="hero-stat-card">
@@ -48,7 +51,8 @@
 
         <!-- ══ 脚本 ════════════════════════════════════════════════════ -->
         <div x-show="wbSubTab==='scripts'">
-          <div class="empty-state wb-empty" x-show="!loading && scriptDirs.length===0">
+          <div class="empty-state wb-empty" x-show="wbInitialScanFinished && !loading && !wbInitialScanning && scriptDirs.length===0">
+            <img class="empty-egg-illustration" src="./module-eggs/master/workbench.svg" alt="" aria-hidden="true">
             <p><strong>还没有脚本目录</strong></p>
             <p class="muted">添加一个存放脚本的目录，Hatch 会扫描其中的可执行文件。</p>
             <div class="add-dir-form wb-add-dir">

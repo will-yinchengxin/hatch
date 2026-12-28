@@ -9,11 +9,26 @@
 
     <nav class="tab-nav" aria-label="Hatch 模块">
       <!-- Visibility comes from config.json "modules" (see loadModules) -->
-      <button class="tab" x-show="moduleOn('scripts')" :class="tab==='scripts' ? 'active' : ''" :aria-current="tab === 'scripts' ? 'page' : null" @click="openTab('scripts')">▦ 工作台</button>
-      <button class="tab" x-show="moduleOn('ai')"      :class="tab==='ai'      ? 'active' : ''" :aria-current="tab === 'ai' ? 'page' : null" @click="openTab('ai')">✦ AI</button>
-      <button class="tab" x-show="moduleOn('vpn')"     :class="tab==='vpn'     ? 'active' : ''" :aria-current="tab === 'vpn' ? 'page' : null" @click="openTab('vpn')">◈ VPN</button>
-      <button class="tab" x-show="moduleOn('host')"    :class="tab==='host'    ? 'active' : ''" :aria-current="tab === 'host' ? 'page' : null" @click="openTab('host')">◉ 主机</button>
-      <button class="tab" x-show="moduleOn('memo')"    :class="tab==='memo'    ? 'active' : ''" :aria-current="tab === 'memo' ? 'page' : null" @click="openTab('memo')">✓ 备忘录</button>
+      <button type="button" class="tab" x-show="moduleOn('scripts')" :class="tab==='scripts' ? 'active' : ''" :aria-current="tab === 'scripts' ? 'page' : null" @click="openTab('scripts')">
+        <img class="nav-egg-icon" src="./module-eggs/small/workbench.svg" alt="" aria-hidden="true">
+        工作台
+      </button>
+      <button type="button" class="tab" x-show="moduleOn('ai')"      :class="tab==='ai'      ? 'active' : ''" :aria-current="tab === 'ai' ? 'page' : null" @click="openTab('ai')">
+        <img class="nav-egg-icon" src="./module-eggs/small/ai.svg" alt="" aria-hidden="true">
+        AI
+      </button>
+      <button type="button" class="tab" x-show="moduleOn('vpn')"     :class="tab==='vpn'     ? 'active' : ''" :aria-current="tab === 'vpn' ? 'page' : null" @click="openTab('vpn')">
+        <img class="nav-egg-icon" src="./module-eggs/small/vpn.svg" alt="" aria-hidden="true">
+        VPN
+      </button>
+      <button type="button" class="tab" x-show="moduleOn('host')"    :class="tab==='host'    ? 'active' : ''" :aria-current="tab === 'host' ? 'page' : null" @click="openTab('host')">
+        <img class="nav-egg-icon" src="./module-eggs/small/host.svg" alt="" aria-hidden="true">
+        主机
+      </button>
+      <button type="button" class="tab" x-show="moduleOn('memo')"    :class="tab==='memo'    ? 'active' : ''" :aria-current="tab === 'memo' ? 'page' : null" @click="openTab('memo')">
+        <img class="nav-egg-icon" src="./module-eggs/small/memo.svg" alt="" aria-hidden="true">
+        备忘录
+      </button>
     </nav>
 
     <div class="header-right">

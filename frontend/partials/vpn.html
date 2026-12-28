@@ -1,20 +1,23 @@
   <!-- ══════════════════════════════════════════════════════════════════ -->
   <!-- VPN 配置中心                                                       -->
   <!-- ══════════════════════════════════════════════════════════════════ -->
-  <main x-show="tab==='vpn'" class="ai-main">
+  <main x-show="tab==='vpn'" class="ai-main" data-module="vpn">
 
     <!-- Hero -->
-    <section class="page-hero ai-hero vpn-hero" x-show="vpnSubTab === 'overview'">
+    <section class="page-hero ai-hero vpn-hero" x-show="vpnSubTab === 'overview'" :class="{ 'module-hero-enter': moduleHeroEntering === 'vpn' }">
       <button class="btn-refresh vpn-hero-refresh-btn"
               @click="refreshVPNStatus()"
               :aria-busy="vpnStatusRefreshing"
               :disabled="vpnStatusRefreshing"
               aria-label="刷新 VPN 状态和网络地址" title="刷新 VPN 状态和网络地址">↻</button>
 
-      <div class="vpn-hero-left">
-        <p class="eyebrow">代理配置管理</p>
-        <h1>VPN 配置中心</h1>
-        <p class="page-subtitle">Clash Verge Rev 配置查看、编辑、备份与恢复。</p>
+      <div class="vpn-hero-left hero-title-with-egg">
+        <span class="module-hero-egg-wrap"><img class="module-hero-egg" src="./module-eggs/master/vpn.svg" alt="" aria-hidden="true"></span>
+        <div>
+          <p class="eyebrow">代理配置管理</p>
+          <h1>VPN 配置中心</h1>
+          <p class="page-subtitle">Clash Verge Rev 配置查看、编辑、备份与恢复。</p>
+        </div>
       </div>
       <div class="vpn-dash" x-show="!vpnDirMissing">
         <!-- 连接状态 -->
@@ -158,8 +161,11 @@
       </div>
     </section>
 
-    <section class="page-hero vpn-hero-compact" x-show="vpnSubTab !== 'overview'">
-      <h1><span>VPN</span><span x-text="vpnPageTitles[vpnSubTab]"></span></h1>
+    <section class="page-hero vpn-hero-compact" x-show="vpnSubTab !== 'overview'" :class="{ 'module-hero-enter': moduleHeroEntering === 'vpn' }">
+      <div class="hero-compact-title-with-egg">
+        <img class="module-compact-egg" src="./module-eggs/small/vpn.svg" alt="" aria-hidden="true">
+        <h1><span>VPN</span><span x-text="vpnPageTitles[vpnSubTab]"></span></h1>
+      </div>
       <div class="compact-hero-status" aria-label="VPN 实时状态">
         <span class="vpn-dash-chip" :class="{ on: vpnStatus?.coreOnline }" x-text="vpnConnState().text"></span>
         <span class="vpn-dash-chip" x-text="vpnStatus?.mode ? vpnModeLabel(vpnStatus.mode) : '模式 —'"></span>

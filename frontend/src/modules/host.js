@@ -201,10 +201,11 @@ export function hostState() {
       }
     },
 
-    refreshHostPage() {
+    async refreshHostPage() {
+      const fxGeneration = this.moduleEggFxGeneration;
       this.hostLoadHardware(true);
       this.hostLoadCaffeinate();
-      this.refreshHost(true);
+      const sample = this.refreshHost(true);
       if (this.hostSubTab === 'overview') {
         this.hostLoadProcesses();
         if (!this.hostAlertsDirty) this.hostLoadAlerts();
@@ -212,6 +213,10 @@ export function hostState() {
       if (this.hostSubTab === 'network') {
         this.hostLoadNetworkSummary();
         this.hostLoadPorts();
+      }
+      const sampled = await sample;
+      if (sampled && !this.hostError && fxGeneration === this.moduleEggFxGeneration) {
+        this.triggerModuleEggFx?.('host', 240);
       }
     },
 
@@ -597,6 +602,7 @@ export function hostState() {
         if (this.hostCanSample() && this.hostSubTab === 'overview' && Date.now() - this.hostProcessAt >= 5000) {
           this.hostLoadProcesses();
         }
+        return true;
       } catch (error) { this.hostError = '采集失败：' + error; }
       finally {
         this.hostLoading = false;

@@ -1,0 +1,78 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 220 220">
+  <defs>
+    <radialGradient id="egg-wb-ground">
+      <stop stop-color="#734B2B" stop-opacity=".25"/>
+      <stop offset=".6" stop-color="#734B2B" stop-opacity=".1"/>
+      <stop offset="1" stop-color="#734B2B" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="egg-wb-core" cx="49%" cy="49%" r="58%">
+      <stop stop-color="#FFF8C6"/>
+      <stop offset=".48" stop-color="#FFCF52"/>
+      <stop offset=".88" stop-color="#E89226" stop-opacity=".9"/>
+      <stop offset="1" stop-color="#E89226" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="egg-wb-shell" gradientUnits="userSpaceOnUse" cx="75" cy="70" r="151" gradientTransform="matrix(1 0 0 1.04 0 -2.8)">
+      <stop stop-color="#FFF6E6"/>
+      <stop offset=".43" stop-color="#F9E7C9"/>
+      <stop offset=".73" stop-color="#E8BC8B"/>
+      <stop offset=".9" stop-color="#C98C56"/>
+      <stop offset="1" stop-color="#B97943"/>
+    </radialGradient>
+    <linearGradient id="egg-wb-light" x1="0" y1="0" x2=".72" y2="1">
+      <stop stop-color="#FFFDF4" stop-opacity=".86"/>
+      <stop offset=".52" stop-color="#FFF6E6" stop-opacity=".2"/>
+      <stop offset="1" stop-color="#FFF6E6" stop-opacity="0"/>
+    </linearGradient>
+    <linearGradient id="egg-wb-thickness">
+      <stop stop-color="#B56F37"/>
+      <stop offset=".5" stop-color="#ECA949"/>
+      <stop offset="1" stop-color="#A96732"/>
+    </linearGradient>
+    <linearGradient id="egg-wb-edge">
+      <stop stop-color="#ECA94D"/>
+      <stop offset=".49" stop-color="#FFF1AD"/>
+      <stop offset="1" stop-color="#E5A04B"/>
+    </linearGradient>
+    <path id="egg-wb-crown" d="M68 53C80 32 95 16 110 16c16 0 32 14 44 34l-11 4-5 14-12 5-9 15-8 4-9-7-8-13-12-5-4-11Z"/>
+    <path id="egg-wb-left" d="M60 57C45 76 37 98 37 114l11-7 9 6 9-8 10-2 6-11-8-10-6-14Z"/>
+    <path id="egg-wb-right" d="M160 55c15 17 25 40 25 59l-12-5-9 5-9-8-12-3-5-10 10-10 5-17Z"/>
+    <path id="egg-wb-bowl" d="M41 120l10-8 11 9 17-13 13 8 11 11q6 6 12 0l14-13 11-6 17 12 11-8 12 8q5 13 3 27c-4 35-31 57-73 57-38 0-64-20-70-50-3-12-2-24 1-34Z"/>
+    <clipPath id="egg-wb-surface">
+      <use href="#egg-wb-crown"/><use href="#egg-wb-left"/><use href="#egg-wb-right"/><use href="#egg-wb-bowl"/>
+    </clipPath>
+  </defs>
+
+  <ellipse cx="110" cy="203" rx="83" ry="11" fill="url(#egg-wb-ground)"/>
+  <ellipse cx="110" cy="109" rx="69" ry="43" fill="url(#egg-wb-core)"/>
+  <g fill="url(#egg-wb-thickness)" transform="translate(0 3)">
+    <use href="#egg-wb-crown"/><use href="#egg-wb-left"/><use href="#egg-wb-right"/>
+  </g>
+  <path d="m41 120 10-8 11 9 17-13 13 8 11 11q6 6 12 0l14-13 11-6 17 12 11-8 12 8"
+        fill="none" stroke="url(#egg-wb-thickness)" stroke-width="6" stroke-linejoin="round"/>
+  <g fill="url(#egg-wb-shell)" stroke="#9C602F" stroke-opacity=".28" stroke-width=".85" stroke-linejoin="round">
+    <use href="#egg-wb-crown"/><use href="#egg-wb-left"/><use href="#egg-wb-right"/><use href="#egg-wb-bowl"/>
+  </g>
+
+  <g clip-path="url(#egg-wb-surface)">
+    <!-- Sparse sand grains, with a denser band where the bowl curves into shadow. -->
+    <g fill="#9F653A" opacity=".32">
+      <circle cx="89" cy="42" r="1"/><circle cx="98" cy="33" r=".65"/><circle cx="112" cy="28" r=".8"/>
+      <circle cx="121" cy="39" r=".85"/><circle cx="133" cy="46" r="1.25"/><circle cx="109" cy="52" r=".8"/>
+      <circle cx="98" cy="60" r="1.2"/><circle cx="122" cy="70" r=".75"/><circle cx="56" cy="83" r=".9"/>
+      <circle cx="68" cy="94" r="1.25"/><circle cx="48" cy="101" r=".7"/><circle cx="164" cy="76" r=".9"/>
+      <circle cx="173" cy="89" r="1.25"/><circle cx="155" cy="96" r=".85"/><circle cx="175" cy="101" r=".75"/>
+      <circle cx="59" cy="132" r=".95"/><circle cx="72" cy="128" r="1.3"/><circle cx="88" cy="138" r=".85"/>
+      <circle cx="108" cy="142" r=".75"/><circle cx="140" cy="126" r=".9"/><circle cx="148" cy="142" r="1.3"/>
+      <circle cx="169" cy="131" r="1"/><circle cx="162" cy="148" r=".8"/><circle cx="174" cy="155" r="1.35"/>
+      <circle cx="126" cy="148" r="1.25"/><circle cx="100" cy="157" r="1.05"/><circle cx="77" cy="154" r="1.4"/>
+      <circle cx="61" cy="162" r=".7"/><circle cx="68" cy="174" r="1.15"/><circle cx="86" cy="181" r=".9"/>
+      <circle cx="103" cy="176" r="1.4"/><circle cx="115" cy="188" r=".8"/><circle cx="126" cy="174" r="1.2"/>
+      <circle cx="137" cy="190" r=".95"/><circle cx="147" cy="174" r="1.45"/><circle cx="157" cy="181" r=".65"/>
+      <circle cx="159" cy="164" r=".95"/><circle cx="135" cy="161" r=".7"/><circle cx="91" cy="191" r=".65"/>
+    </g>
+    <path d="M69 54C82 30 96 20 111 19 94 26 84 39 79 54Zm-29 56c1-18 10-37 21-49-9 17-13 29-15 44Zm5 18 7-5 8 5c-4 20 4 39 19 51-21-9-34-28-34-51Z" fill="url(#egg-wb-light)"/>
+    <path d="M56 167c10 20 28 32 55 33 25 0 47-13 57-30" fill="none" stroke="#FFF0D4" stroke-opacity=".19" stroke-width="1.5"/>
+  </g>
+  <path d="m41 120 10-8 11 9 17-13 13 8 11 11q6 6 12 0l14-13 11-6 17 12 11-8 12 8"
+        fill="none" stroke="url(#egg-wb-edge)" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

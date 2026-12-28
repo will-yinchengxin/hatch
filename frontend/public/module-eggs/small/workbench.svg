@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">
+  <defs>
+    <linearGradient id="egg-wb-small-shell" x1="0" y1="0" x2=".85" y2="1">
+      <stop stop-color="#FFF6E6"/>
+      <stop offset=".53" stop-color="#F3D7AE"/>
+      <stop offset="1" stop-color="#C98C56"/>
+    </linearGradient>
+    <linearGradient id="egg-wb-small-crack">
+      <stop stop-color="#F2A42B"/>
+      <stop offset=".48" stop-color="#FFD55A"/>
+      <stop offset="1" stop-color="#F2A42B"/>
+    </linearGradient>
+    <path id="egg-wb-small-seam" d="m4.5 13 2.9-2 4.4 3.4 4-3.2 3.7 2"/>
+  </defs>
+  <path d="M12 2.1c3.5 0 7.8 6.5 7.8 12.4 0 4.6-3.2 7.4-7.8 7.4s-7.8-2.8-7.8-7.4C4.2 8.6 8.5 2.1 12 2.1Z"
+        fill="url(#egg-wb-small-shell)" stroke="#A97043" stroke-width="1"/>
+  <g fill="none" stroke-linecap="round" stroke-linejoin="round">
+    <use href="#egg-wb-small-seam" stroke="#986035" stroke-opacity=".66" stroke-width="2.3"/>
+    <use href="#egg-wb-small-seam" stroke="url(#egg-wb-small-crack)" stroke-width="1.5"/>
+  </g>
+</svg>

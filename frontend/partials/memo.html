@@ -1,12 +1,15 @@
   <!-- ══════════════════════════════════════════════════════════════════ -->
   <!-- 备忘录                                                           -->
   <!-- ══════════════════════════════════════════════════════════════════ -->
-  <main x-show="tab==='memo'" class="ai-main memo-main">
-    <section class="page-hero ai-hero hero-compact memo-hero">
-      <div>
-        <p class="eyebrow">Todos &amp; Words</p>
-        <h1>备忘录</h1>
-        <p class="page-subtitle">一句话记下待办（如「明天 9:30 交周报 #工作」），到点提醒；生词查词后入库，按间隔复习。</p>
+  <main x-show="tab==='memo'" class="ai-main memo-main" data-module="memo">
+    <section class="page-hero ai-hero hero-compact memo-hero" :class="{ 'module-hero-enter': moduleHeroEntering === 'memo' }">
+      <div class="hero-title-with-egg">
+        <span class="module-hero-egg-wrap" :class="{ 'egg-fx-complete': moduleEggFx.memo }"><img class="module-hero-egg" src="./module-eggs/master/memo.svg" alt="" aria-hidden="true"></span>
+        <div>
+          <p class="eyebrow">Todos &amp; Words</p>
+          <h1>备忘录</h1>
+          <p class="page-subtitle">一句话记下待办（如「明天 9:30 交周报 #工作」），到点提醒；生词查词后入库，按间隔复习。</p>
+        </div>
       </div>
       <div class="hero-stats">
         <div class="hero-stat-card">
@@ -121,7 +124,12 @@
                 <button class="btn-sm" @click="memoSearch = ''">清除搜索</button>
               </div>
               <div class="memo-empty" x-show="!memoSearch.trim() && !memoGroups.length">
-                <template x-if="memoSubTab==='today'"><p>今天没有待办 🎉<br><span class="muted">在上方输入框写一句话就能添加。</span></p></template>
+                <template x-if="memoSubTab==='today' && memoTodosReady">
+                  <div>
+                    <img class="empty-egg-illustration" src="./module-eggs/master/memo.svg" alt="" aria-hidden="true">
+                    <p>今天没有待办 🎉<br><span class="muted">在上方输入框写一句话就能添加。</span></p>
+                  </div>
+                </template>
                 <template x-if="memoSubTab==='upcoming'"><p>没有安排在未来的待办。<br><span class="muted">输入「明天 / 周五 / 11月3日」等日期词即可排期。</span></p></template>
                 <template x-if="memoSubTab==='done'"><p class="muted">还没有完成的待办。</p></template>
               </div>

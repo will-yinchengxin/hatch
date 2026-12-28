@@ -1,0 +1,78 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 220 220">
+  <defs>
+    <radialGradient id="egg-host-ground">
+      <stop stop-color="#253B32" stop-opacity=".28"/>
+      <stop offset=".56" stop-color="#253B32" stop-opacity=".1"/>
+      <stop offset="1" stop-color="#253B32" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="egg-host-core" cx="50%" cy="49%" r="57%">
+      <stop stop-color="#FFF8C6"/>
+      <stop offset=".48" stop-color="#FFCF52"/>
+      <stop offset=".88" stop-color="#E89226" stop-opacity=".9"/>
+      <stop offset="1" stop-color="#E89226" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="egg-host-shell" gradientUnits="userSpaceOnUse" cx="77" cy="63" r="113" gradientTransform="matrix(1 0 0 1.4 0 -25.2)">
+      <stop stop-color="#5A857A"/>
+      <stop offset=".47" stop-color="#476F64"/>
+      <stop offset=".7" stop-color="#345E55"/>
+      <stop offset="1" stop-color="#17332D"/>
+    </radialGradient>
+    <linearGradient id="egg-host-light" x1="0" y1="0" x2=".57" y2="1">
+      <stop stop-color="#D7F0E4" stop-opacity=".71"/>
+      <stop offset=".55" stop-color="#A7D8C5" stop-opacity=".25"/>
+      <stop offset="1" stop-color="#A7D8C5" stop-opacity="0"/>
+    </linearGradient>
+    <linearGradient id="egg-host-thickness">
+      <stop stop-color="#617A65"/>
+      <stop offset=".49" stop-color="#BD924C"/>
+      <stop offset="1" stop-color="#3C5950"/>
+    </linearGradient>
+    <linearGradient id="egg-host-edge">
+      <stop stop-color="#CAA360"/>
+      <stop offset=".48" stop-color="#FFF0AB"/>
+      <stop offset="1" stop-color="#E5A44E"/>
+    </linearGradient>
+    <linearGradient id="egg-host-pulse">
+      <stop stop-color="#A7D8C5" stop-opacity=".6"/>
+      <stop offset=".37" stop-color="#D7F0E4"/>
+      <stop offset=".61" stop-color="#F5E6AA"/>
+      <stop offset=".85" stop-color="#D7F0E4"/>
+      <stop offset="1" stop-color="#A7D8C5" stop-opacity=".6"/>
+    </linearGradient>
+    <path id="egg-host-crown" d="M75 56c9-25 22-41 35-41 14 0 28 16 36 37l-10 6-2 11-11 8-7 14-7 5-8-8-6-12-11-7-3-10Z"/>
+    <path id="egg-host-left" d="M68 62c-11 16-18 36-19 54l9-6 8 5 8-9 9-3 4-10-8-9-3-12Z"/>
+    <path id="egg-host-right" d="M151 58c12 17 19 39 20 57l-9-5-8 5-7-8-10-4-5-9 9-10 4-13Z"/>
+    <path id="egg-host-bowl" d="M51 122l9-8 9 8 14-12 10 6 10 12q6 6 12 0l12-12 10-6 13 12 9-8 10 8c3 10 4 22 2 34-5 30-27 48-61 48-33 0-54-17-60-47-3-13-2-24 1-35Z"/>
+    <clipPath id="egg-host-surface">
+      <use href="#egg-host-crown"/><use href="#egg-host-left"/><use href="#egg-host-right"/><use href="#egg-host-bowl"/>
+    </clipPath>
+  </defs>
+
+  <ellipse cx="110" cy="203" rx="74" ry="11" fill="url(#egg-host-ground)"/>
+  <ellipse cx="110" cy="110" rx="59" ry="40" fill="url(#egg-host-core)"/>
+  <g fill="url(#egg-host-thickness)" transform="translate(0 3)">
+    <use href="#egg-host-crown"/><use href="#egg-host-left"/><use href="#egg-host-right"/>
+  </g>
+  <path d="m51 122 9-8 9 8 14-12 10 6 10 12q6 6 12 0l12-12 10-6 13 12 9-8 10 8"
+        fill="none" stroke="url(#egg-host-thickness)" stroke-width="6" stroke-linejoin="round"/>
+  <g fill="url(#egg-host-shell)" stroke="#244239" stroke-opacity=".58" stroke-width=".85" stroke-linejoin="round">
+    <use href="#egg-host-crown"/><use href="#egg-host-left"/><use href="#egg-host-right"/><use href="#egg-host-bowl"/>
+  </g>
+
+  <g clip-path="url(#egg-host-surface)">
+    <!-- Small mineral flecks sit under an etched pulse line. -->
+    <g fill="#A7D8C5" opacity=".38">
+      <path d="m95 36 2-1 1 2-2 1Zm18-12 2 1v2l-3-1Zm8 21 2 1-1 2-2-1Zm-25 11 1-1 2 2-1 1Zm19 12 2-1 1 2-2 1Zm-51 20 2-2 1 2-2 2Zm-8 14 2-1v2l-2 1Zm105-10 2-1 1 2-2 1Zm-9-18 2 1-1 2-2-1Zm-78 56 2-1 1 2-2 1Zm14 9 2-1 1 1-2 2Zm46-11 2-1 1 1-2 2Zm22 8 3 1-1 2-2-1Zm-92 31 2-1 1 2-2 1Zm21 9 2 1-1 2-2-1Zm17 11 2-1 1 2-2 1Zm28-5 2-1v2l-2 1Zm20-14 2-1 1 2-2 1Z"/>
+      <circle cx="109" cy="41" r=".8"/><circle cx="105" cy="76" r=".9"/><circle cx="127" cy="58" r=".9"/>
+      <circle cx="71" cy="99" r=".75"/><circle cx="143" cy="99" r="1.1"/><circle cx="59" cy="145" r=".85"/>
+      <circle cx="82" cy="147" r=".7"/><circle cx="98" cy="179" r=".85"/><circle cx="122" cy="190" r=".9"/>
+      <circle cx="151" cy="151" r=".85"/><circle cx="141" cy="178" r="1.15"/><circle cx="116" cy="177" r=".7"/>
+    </g>
+    <path d="M78 57c9-23 20-37 31-39-10 9-17 22-21 38Zm-25 53c2-18 9-32 15-42-2 13-6 26-7 40Zm0 17 7-7 6 7c-3 22 2 42 13 54-17-10-26-29-26-54Z" fill="url(#egg-host-light)"/>
+    <path d="M57 157h28l7-6 7 9 10-25 9 34 8-12h37" fill="none" stroke="#17332D" stroke-opacity=".76" stroke-width="4.8" stroke-linecap="round" stroke-linejoin="round"/>
+    <path d="M57 156h28l7-6 7 9 10-25 9 34 8-12h37" fill="none" stroke="url(#egg-host-pulse)" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/>
+    <path d="M68 178c10 13 25 22 42 22 18 0 32-7 42-19" fill="none" stroke="#A7D8C5" stroke-width="1.5" stroke-opacity=".22"/>
+  </g>
+  <path d="m51 122 9-8 9 8 14-12 10 6 10 12q6 6 12 0l12-12 10-6 13 12 9-8 10 8"
+        fill="none" stroke="url(#egg-host-edge)" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

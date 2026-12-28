@@ -27,13 +27,13 @@ const todoPages = ['today', 'upcoming', 'done'];
 export function memoState() {
   const reads = createKeyedLoader();
   const thumbnails = createByteLRU(16 * 1024 * 1024);
-  let todosLoaded = false;
   let vocabLoaded = false;
 
   return {
     // Memo module: todos (today / upcoming / done) + word book + flashcard review
     memoSubTab: 'today',      // today | upcoming | done | words | review | storage
     memos: [],
+    memoTodosReady: false,
     memoLoadCount: 0,
     memoSearch: '',
     memoQuick: '',            // quick-add text, parsed by parseQuickTodo
@@ -174,7 +174,7 @@ export function memoState() {
 
     loadMemoModule() {
       const tasks = [];
-      if (todoPages.includes(this.memoSubTab) || !todosLoaded) tasks.push(this.loadMemoTodos());
+      if (todoPages.includes(this.memoSubTab) || !this.memoTodosReady) tasks.push(this.loadMemoTodos());
       if (['words', 'review'].includes(this.memoSubTab) || !vocabLoaded) tasks.push(this.loadMemoVocab());
       if (this.memoSubTab === 'storage') tasks.push(this.loadMemoSettings());
       return Promise.all(tasks);
@@ -194,7 +194,7 @@ export function memoState() {
     loadMemoTodos() {
       return this.loadMemoResource('todos', ListMemos, rows => {
         this.memos = rows || [];
-        todosLoaded = true;
+        this.memoTodosReady = true;
       });
     },
 
@@ -216,13 +216,13 @@ export function memoState() {
 
     onMemoReminder() {
       reads.invalidate('todos');
-      if (todosLoaded || this.tab === 'memo') return this.loadMemoTodos();
+      if (this.memoTodosReady || this.tab === 'memo') return this.loadMemoTodos();
     },
 
     clearMemoReads() {
       reads.clear();
       this.invalidateMemoThumbnails();
-      todosLoaded = false;
+      this.memoTodosReady = false;
       vocabLoaded = false;
     },
 
@@ -459,10 +459,16 @@ export function memoState() {
     },
 
     async toggleMemoDone(item) {
+      const hadTodayTodos = this.memoTodayCount > 0;
+      const fxGeneration = this.moduleEggFxGeneration;
       try {
         const saved = await MarkMemoDone(item.id, item.status !== 'done');
+        const completingToday = hadTodayTodos && saved.status === 'done' && this.memoTodayCount > 0;
         this.replaceMemo(saved);
         if (this.memoDraft?.id === saved.id) this.memoDraft.status = saved.status;
+        if (completingToday && this.memoTodayCount === 0 && fxGeneration === this.moduleEggFxGeneration) {
+          this.triggerModuleEggFx?.('memo', 240);
+        }
       } catch (e) {
         this.showError(`更新状态失败: ${e}`);
       }

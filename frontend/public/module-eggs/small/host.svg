@@ -1,0 +1,27 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">
+  <defs>
+    <linearGradient id="egg-host-small-shell" x1="0" y1="0" x2=".8" y2="1">
+      <stop stop-color="#6F998C"/>
+      <stop offset=".48" stop-color="#345E55"/>
+      <stop offset="1" stop-color="#17332D"/>
+    </linearGradient>
+    <linearGradient id="egg-host-small-rim" x1="0" y1="0" x2=".8" y2="1">
+      <stop stop-color="#9AC4B5"/>
+      <stop offset="1" stop-color="#648A7D"/>
+    </linearGradient>
+    <linearGradient id="egg-host-small-crack">
+      <stop stop-color="#F2A42B"/>
+      <stop offset=".49" stop-color="#FFD55A"/>
+      <stop offset="1" stop-color="#F2A42B"/>
+    </linearGradient>
+    <path id="egg-host-small-seam" d="m5.6 12.3 2.5-1.9 3.8 3.2 3.4-2.9 3.1 1.6"/>
+  </defs>
+  <path d="M12 1.6c3.2 0 6.8 7.1 6.8 13 0 4.6-2.7 7.7-6.8 7.7s-6.8-3.1-6.8-7.7c0-5.9 3.6-13 6.8-13Z"
+        fill="url(#egg-host-small-shell)" stroke="url(#egg-host-small-rim)" stroke-width="1"/>
+  <path d="M7.1 17.4h2.5l1.8-2.2 1.6 4.2 1.4-2h2.5"
+        fill="none" stroke="#D7F0E4" stroke-width="1.1" stroke-linecap="round" stroke-linejoin="round"/>
+  <g fill="none" stroke-linecap="round" stroke-linejoin="round">
+    <use href="#egg-host-small-seam" stroke="#473F28" stroke-opacity=".82" stroke-width="2.3"/>
+    <use href="#egg-host-small-seam" stroke="url(#egg-host-small-crack)" stroke-width="1.5"/>
+  </g>
+</svg>

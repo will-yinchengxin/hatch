@@ -36,6 +36,12 @@ function scriptDirectory(dirs, path) {
   return dirs.find(d => path.startsWith(d.path + '/'));
 }
 
+// Scheduled runs use the path itself. Manual IDs retain the path so logs and
+// status can still be routed after the feedback record has been cleared.
+function scriptEventPath(id) {
+  return id.replace(/^manual:\d+-\d+:/, '');
+}
+
 const LOG_SCRIPT_LINES = 500;
 const LOG_SCRIPT_BYTES = 256 * 1024;
 const LOG_TOTAL_BYTES = 2 * 1024 * 1024;
@@ -43,6 +49,8 @@ const LOG_TOTAL_BYTES = 2 * 1024 * 1024;
 export function workbenchState() {
   const reads = createKeyedLoader();
   const earlyStatuses = new Map();
+  const manualRunEggFx = new Map();
+  let manualRunSequence = 0;
   let scriptListKnown = false;
   const logScripts = new Map();
   const logOrder = new Set();
@@ -70,6 +78,7 @@ export function workbenchState() {
     wbScriptScan: Promise.resolve(),
     wbScriptsRefreshing: false,
     wbInitialScanning: false,
+    wbInitialScanFinished: false,
     wbScriptListReady: false,
 
     // Workbench (工作台): sidebar sub-page, master list filter, selected script + detail pane
@@ -410,7 +419,10 @@ esac
       // ScanAll also reconciles backend schedules and tracks services.
       this.wbInitialScanning = true;
       try { await this.scanAll({ background: true }); }
-      finally { this.wbInitialScanning = false; }
+      finally {
+        this.wbInitialScanning = false;
+        this.wbInitialScanFinished = true;
+      }
     },
 
     async scanAll({ background = false } = {}) {
@@ -687,15 +699,18 @@ esac
         if (built.missing.length) { this.showError(`请填写必填参数：${built.missing.join('、')}`); return; }
         args = built.args;
       }
-      const id = s.path;
-      this.runningSet = { ...this.runningSet, [id]: true };
-      this.clearLog(id);
+      const path = s.path;
+      const id = `manual:${Date.now()}-${++manualRunSequence}:${path}`;
+      this.runningSet = { ...this.runningSet, [path]: true };
+      this.clearLog(path);
+      manualRunEggFx.set(id, this.moduleEggFxGeneration);
       try {
-        await RunScript(id, s.path, args);
+        await RunScript(id, path, args);
       } catch (e) {
+        manualRunEggFx.delete(id);
         this.showError(`运行失败: ${e}`);
         const next = { ...this.runningSet };
-        delete next[id];
+        delete next[path];
         this.runningSet = next;
       }
     },
@@ -1328,7 +1343,28 @@ esac
       return statusPoll.refresh({ invalidate });
     },
 
-    onScriptStatus({ id, status }) {
+    clearManualRunEggFx() {
+      manualRunEggFx.clear();
+    },
+
+    onScriptDone({ id, exitCode }) {
+      const path = scriptEventPath(id);
+      const generation = manualRunEggFx.get(id);
+      const manual = manualRunEggFx.delete(id);
+      if (manual && exitCode === 0 && generation === this.moduleEggFxGeneration) {
+        this.triggerModuleEggFx?.('workbench', 280);
+      }
+      delete this.runningSet[path];
+      this.runningSet = { ...this.runningSet };
+      this.scriptExitCodes = { ...this.scriptExitCodes, [path]: exitCode };
+      this.loadRecentRuns({ afterWrite: true });
+      if (this.historyTarget?.path === path && this.wbPane === 'history') {
+        this.openHistory(this.historyTarget, { refresh: true });
+      }
+    },
+
+    onScriptStatus({ id: eventID, status }) {
+      const id = scriptEventPath(eventID);
       const type = this.allScripts.find(script => script.path === id)?.type;
       if (!type && !scriptListKnown) {
         earlyStatuses.set(id, status);
@@ -1345,8 +1381,9 @@ esac
       this.syncServicePolling(true);
     },
 
-    queueScriptLog({ id: path, line, stream }) {
+    queueScriptLog({ id, line, stream }) {
       if (this.rootDestroyed) return;
+      const path = scriptEventPath(id);
       let bytes = byteLength(line) + 1;
       if (bytes > LOG_SCRIPT_BYTES) {
         line = line.slice(-Math.floor(LOG_SCRIPT_BYTES / 4) + 1);

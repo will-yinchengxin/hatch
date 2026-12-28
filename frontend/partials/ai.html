@@ -1,14 +1,17 @@
   <!-- ══════════════════════════════════════════════════════════════════
        AI — Left-sidebar sub-navigation layout
   ══════════════════════════════════════════════════════════════════ -->
-  <main x-show="tab==='ai'" class="ai-main">
+  <main x-show="tab==='ai'" class="ai-main" data-module="ai">
 
     <!-- ── Hero ──────────────────────────────────────────────────────── -->
-    <section class="page-hero ai-hero" x-show="aiSubTab === 'overview'">
-      <div>
-        <p class="eyebrow">AI 工具中心</p>
-        <h1>AI &amp; Skills</h1>
-        <p class="page-subtitle">管理模型连接、Skills 仓库，配置编码助手与 MCP 工具链。</p>
+    <section class="page-hero ai-hero" x-show="aiSubTab === 'overview'" :class="{ 'module-hero-enter': moduleHeroEntering === 'ai' }">
+      <div class="hero-title-with-egg">
+        <span class="module-hero-egg-wrap" :class="{ 'egg-fx-generating': promptGenerating && moduleEggFxAI }"><img class="module-hero-egg module-hero-egg--ai" src="./module-eggs/master/ai.svg" alt="" aria-hidden="true"></span>
+        <div>
+          <p class="eyebrow">AI 工具中心</p>
+          <h1>AI &amp; Skills</h1>
+          <p class="page-subtitle">管理模型连接、Skills 仓库，配置编码助手与 MCP 工具链。</p>
+        </div>
       </div>
       <div class="hero-stats">
         <button type="button" class="hero-stat-card ai-hero-link" @click="aiGo('connect')">
@@ -60,8 +63,11 @@
       </div>
     </section>
 
-    <section class="page-hero ai-hero ai-hero-compact" x-show="aiSubTab !== 'overview'">
-      <h1><span>AI 工具中心</span><span x-text="aiPageTitles[aiSubTab]"></span></h1>
+    <section class="page-hero ai-hero ai-hero-compact" x-show="aiSubTab !== 'overview'" :class="{ 'module-hero-enter': moduleHeroEntering === 'ai' }">
+      <div class="hero-compact-title-with-egg">
+        <span class="module-hero-egg-wrap" :class="{ 'egg-fx-generating': promptGenerating && moduleEggFxAI }"><img class="module-compact-egg" src="./module-eggs/small/ai.svg" alt="" aria-hidden="true"></span>
+        <h1><span>AI 工具中心</span><span x-text="aiPageTitles[aiSubTab]"></span></h1>
+      </div>
       <button type="button" class="btn-sm ai-status-chip" :class="aiStatusClass" @click="aiGo('connect')">
         AI <strong x-text="aiStatusText"></strong>
       </button>

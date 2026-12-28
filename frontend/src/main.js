@@ -14,6 +14,7 @@ import { hostState } from './modules/host.js';
 import { settingsState } from './modules/settings.js';
 import { docsState } from './modules/docs.js';
 import { searchState } from './modules/search.js';
+import { eggFxState } from './modules/egg-fx.js';
 
 import {
   EventsOff,
@@ -24,7 +25,7 @@ import {
 window.hatchApp = function () {
   let cleanup;
   let lifecycle = 0;
-  let watchingSelection = false;
+  let watchingState = false;
   const app = {
     // ── State ──────────────────────────────────────────────────────────
     tab: 'scripts',
@@ -54,11 +55,12 @@ window.hatchApp = function () {
       this.setupSearchShortcuts();
       this.setupWorkbenchKeys();
       // Selection can change via list clicks, ⌘K, ↑/↓ or a restored state.
-      if (!watchingSelection) {
+      if (!watchingState) {
         this.$watch('wbSelected', () => {
           if (!this.rootDestroyed) this.wbCheckHealth(this.wbCurrent);
         });
-        watchingSelection = true;
+        this.$watch('promptGenerating', generating => this.syncPromptEggFx(generating));
+        watchingState = true;
       }
       // A slow or unavailable status read must only delay automatic onboarding.
       const status = Promise.resolve().then(GetStartupStatus).catch(() => null);
@@ -101,6 +103,7 @@ window.hatchApp = function () {
       if (!cleanup) return;
       this.rootDestroyed = true;
       lifecycle++;
+      this.clearModuleEggFx();
       this.setupEvents(false);
       this.destroySettings();
       const listeners = [
@@ -194,7 +197,9 @@ window.hatchApp = function () {
       if (previous === tab && (!sub || sub === this.currentSubTab)) return true;
       if (previous === 'vpn' && tab !== 'vpn') this.stopVPNConnectionPolling();
       if (previous === 'host' && tab !== 'host') this.hostStopSampling();
+      if (previous !== tab) this.clearModuleEggFx();
       this.tab = tab;
+      if (previous !== tab) this.triggerModuleHeroEnter(tab);
       if (previous === 'settings' && tab !== 'settings') this.syncBackgroundActivity();
       if (previous === 'scripts' && tab !== 'scripts') this.closeHistory();
       if (previous === 'ai' && tab !== 'ai') this.closeAITraceDetail();
@@ -226,8 +231,10 @@ window.hatchApp = function () {
       window.addEventListener('focus', window.__hatchModuleReload);
       window.__hatchVisibility = () => {
         this.syncServicePolling(!document.hidden);
-        if (document.hidden) this.stopVPNConnectionPolling();
-        else if (this.vpnConnections.polling) this.pollVPNConnections();
+        if (document.hidden) {
+          this.clearModuleEggFx();
+          this.stopVPNConnectionPolling();
+        } else if (this.vpnConnections.polling) this.pollVPNConnections();
         this.hostSamplingChanged();
         this.syncBackgroundActivity();
       };
@@ -305,15 +312,7 @@ window.hatchApp = function () {
 
       EventsOn('executor:log', ev => this.queueScriptLog(ev));
 
-      EventsOn('executor:done', ev => {
-        delete this.runningSet[ev.id];
-        this.runningSet = { ...this.runningSet };
-        this.scriptExitCodes = { ...this.scriptExitCodes, [ev.id]: ev.exitCode };
-        this.loadRecentRuns({ afterWrite: true });
-        if (this.historyTarget?.path === ev.id && this.wbPane === 'history') {
-          this.openHistory(this.historyTarget, { refresh: true });
-        }
-      });
+      EventsOn('executor:done', ev => this.onScriptDone(ev));
 
       EventsOn('executor:status', ev => this.onScriptStatus(ev));
       EventsOn('workbench:scan-warning', warnings => this.onWorkbenchScanWarning(warnings));
@@ -586,6 +585,7 @@ window.hatchApp = function () {
     settingsState(),
     docsState(),
     searchState(),
+    eggFxState(),
   ];
   for (const state of states) {
     Object.defineProperties(app, Object.getOwnPropertyDescriptors(state));

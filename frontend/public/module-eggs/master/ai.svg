@@ -1,0 +1,81 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 220 220">
+  <defs>
+    <radialGradient id="egg-ai-ground">
+      <stop stop-color="#3E4727" stop-opacity=".26"/>
+      <stop offset=".57" stop-color="#3E4727" stop-opacity=".12"/>
+      <stop offset="1" stop-color="#3E4727" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="egg-ai-core" cx="49%" cy="49%" r="57%">
+      <stop stop-color="#FFF8C6"/>
+      <stop offset=".48" stop-color="#FFCF52"/>
+      <stop offset=".88" stop-color="#E89226" stop-opacity=".9"/>
+      <stop offset="1" stop-color="#E89226" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="egg-ai-shell" gradientUnits="userSpaceOnUse" cx="73" cy="65" r="151">
+      <stop stop-color="#EEF2DD"/>
+      <stop offset=".41" stop-color="#DFE6C1"/>
+      <stop offset=".69" stop-color="#B8C490"/>
+      <stop offset=".89" stop-color="#93A36B"/>
+      <stop offset="1" stop-color="#788B50"/>
+    </radialGradient>
+    <linearGradient id="egg-ai-light" x1="0" y1="0" x2=".64" y2="1">
+      <stop stop-color="#FAFBEF" stop-opacity=".83"/>
+      <stop offset=".56" stop-color="#EEF2DD" stop-opacity=".23"/>
+      <stop offset="1" stop-color="#EEF2DD" stop-opacity="0"/>
+    </linearGradient>
+    <linearGradient id="egg-ai-thickness">
+      <stop stop-color="#777248"/>
+      <stop offset=".51" stop-color="#DE9B3D"/>
+      <stop offset="1" stop-color="#656540"/>
+    </linearGradient>
+    <linearGradient id="egg-ai-edge">
+      <stop stop-color="#D9B05F"/>
+      <stop offset=".49" stop-color="#FFF3AE"/>
+      <stop offset="1" stop-color="#E5A04B"/>
+    </linearGradient>
+    <path id="egg-ai-crown" d="M60 55c12-24 31-38 50-38 21 0 38 12 51 31l-16 6-4 14-14 7-8 14-10 4-12-10-7-12-13-2-6-12Z"/>
+    <path id="egg-ai-left" d="M52 59c-15 17-26 40-27 62l13-8 11 4 9-8 13-2 9-13-9-9-7-15Z"/>
+    <path id="egg-ai-right" d="M166 53c18 16 28 40 31 64l-12-5-15 6-9-8-15-2-8-11 10-13 6-15Z"/>
+    <path id="egg-ai-bowl" d="M28 126l13-9 13 8 17-12 15 4 16 13q7 5 14 0l16-15 13-2 17 11 16-8 15 7q5 15 1 30c-6 31-37 51-84 51-44 0-74-17-82-47-3-11-3-22 0-31Z"/>
+    <clipPath id="egg-ai-surface">
+      <use href="#egg-ai-crown"/><use href="#egg-ai-left"/><use href="#egg-ai-right"/><use href="#egg-ai-bowl"/>
+    </clipPath>
+  </defs>
+
+  <ellipse cx="110" cy="203" rx="93" ry="11" fill="url(#egg-ai-ground)"/>
+  <ellipse cx="110" cy="108" rx="79" ry="44" fill="url(#egg-ai-core)"/>
+  <g fill="url(#egg-ai-thickness)" transform="translate(0 3)">
+    <use href="#egg-ai-crown"/><use href="#egg-ai-left"/><use href="#egg-ai-right"/>
+  </g>
+  <path d="m28 126 13-9 13 8 17-12 15 4 16 13q7 5 14 0l16-15 13-2 17 11 16-8 15 7"
+        fill="none" stroke="url(#egg-ai-thickness)" stroke-width="6" stroke-linejoin="round"/>
+  <g fill="url(#egg-ai-shell)" stroke="#445433" stroke-opacity=".27" stroke-width=".85" stroke-linejoin="round">
+    <use href="#egg-ai-crown"/><use href="#egg-ai-left"/><use href="#egg-ai-right"/><use href="#egg-ai-bowl"/>
+  </g>
+
+  <g clip-path="url(#egg-ai-surface)">
+    <!-- Rounded, asymmetric markings leave the crown and its lit seam open. -->
+    <g fill="#6D8247" opacity=".86">
+      <path d="M115 14c7-4 25 3 32 12 6 8 1 14-8 15-8 1-11-5-17-7-7-2-13-4-13-10 0-4 2-8 6-10Z"/>
+      <path d="M35 76c7-7 21-6 28 1 6 6 4 12-1 16-7 5-14 0-19 4-5 4-12 4-17-1-4-6 1-14 9-20Z"/>
+      <path d="M182 88c12-6 23-1 24 9 1 9-7 16-16 15-11-1-21-2-22-10-1-6 6-10 14-14Z"/>
+      <path d="M40 135c11-6 24-3 29 5 6 10-3 19-15 19-8 0-15-2-22 4-7 5-13 2-15-4-2-8 11-18 23-24Z"/>
+      <path d="M121 186c7-4 13-2 18-4 7-3 16-6 22-1 8 7 1 17-8 22-11 6-29 5-35 0-7-5-5-13 3-17Z"/>
+      <path d="M174 166c3-7 13-9 20-7s9 7 5 13c-3 6-16 10-21 7-5-2-7-7-4-13Z"/>
+    </g>
+    <g fill="#4F6332" opacity=".82">
+      <path d="M156 62c9-6 18-2 18 5 1 7-8 13-14 11-6-1-10-5-9-9 0-3 2-5 5-7Z"/>
+      <path d="M78 164c9-5 13-2 21-3 9-2 17 0 20 7 4 10-10 16-19 17-9 1-14 9-23 6-8-3-12-9-10-15 2-5 6-9 11-12Z"/>
+      <path d="M145 131c8-6 17-2 20 5 4 10-3 20-13 22-8 2-16-3-17-10-1-6 4-12 10-17Z"/>
+    </g>
+    <g fill="#4F6332" opacity=".43">
+      <ellipse cx="59" cy="169" rx="3.3" ry="2.2"/><ellipse cx="123" cy="162" rx="2.5" ry="1.9"/>
+      <ellipse cx="170" cy="151" rx="3.6" ry="2.4"/><ellipse cx="69" cy="97" rx="2.8" ry="1.7"/>
+      <ellipse cx="151" cy="41" rx="2.4" ry="1.9"/><circle cx="105" cy="196" r="2"/>
+    </g>
+    <path d="M63 55c11-22 28-35 45-35-17 7-28 20-34 35Zm-34 60c3-21 12-38 23-51-6 13-12 28-15 46Zm2 14 8-4 9 4c-2 18 3 32 16 48-22-12-32-27-33-48Z" fill="url(#egg-ai-light)"/>
+    <path d="M50 182c17 13 36 19 62 19 30 0 52-9 66-24" fill="none" stroke="#EAF0D2" stroke-width="1.6" stroke-opacity=".2"/>
+  </g>
+  <path d="m28 126 13-9 13 8 17-12 15 4 16 13q7 5 14 0l16-15 13-2 17 11 16-8 15 7"
+        fill="none" stroke="url(#egg-ai-edge)" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

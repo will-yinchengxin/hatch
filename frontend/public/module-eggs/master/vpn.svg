@@ -1,0 +1,81 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 220 220">
+  <defs>
+    <radialGradient id="egg-vpn-ground">
+      <stop stop-color="#2F504A" stop-opacity=".25"/>
+      <stop offset=".57" stop-color="#2F504A" stop-opacity=".11"/>
+      <stop offset="1" stop-color="#2F504A" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="egg-vpn-core" cx="50%" cy="48%" r="57%">
+      <stop stop-color="#FFF8C6"/>
+      <stop offset=".48" stop-color="#FFCF52"/>
+      <stop offset=".88" stop-color="#E89226" stop-opacity=".9"/>
+      <stop offset="1" stop-color="#E89226" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="egg-vpn-shell" gradientUnits="userSpaceOnUse" cx="69" cy="68" r="160">
+      <stop stop-color="#E4F4F1"/>
+      <stop offset=".35" stop-color="#BFDFD9"/>
+      <stop offset=".65" stop-color="#85B8B0"/>
+      <stop offset=".85" stop-color="#518D89"/>
+      <stop offset="1" stop-color="#336B68"/>
+    </radialGradient>
+    <linearGradient id="egg-vpn-light" x1="0" y1="0" x2=".74" y2="1">
+      <stop stop-color="#F6FFFC" stop-opacity=".92"/>
+      <stop offset=".55" stop-color="#E4F4F1" stop-opacity=".25"/>
+      <stop offset="1" stop-color="#E4F4F1" stop-opacity="0"/>
+    </linearGradient>
+    <linearGradient id="egg-vpn-thickness">
+      <stop stop-color="#648981"/>
+      <stop offset=".51" stop-color="#D9A04B"/>
+      <stop offset="1" stop-color="#42736E"/>
+    </linearGradient>
+    <linearGradient id="egg-vpn-edge">
+      <stop stop-color="#D8B662"/>
+      <stop offset=".48" stop-color="#FFF3B1"/>
+      <stop offset="1" stop-color="#E5A04B"/>
+    </linearGradient>
+    <linearGradient id="egg-vpn-current">
+      <stop stop-color="#F5FFFA" stop-opacity=".68"/>
+      <stop offset=".56" stop-color="#E4F4F1" stop-opacity=".95"/>
+      <stop offset="1" stop-color="#D8F2EC" stop-opacity=".52"/>
+    </linearGradient>
+    <path id="egg-vpn-crown" d="M56 55c13-16 33-29 54-29 20 0 39 9 54 24l-14 6-4 13-15 6-12 13-10 4-13-8-9-12-15-5-4-9Z"/>
+    <path id="egg-vpn-left" d="M47 60c-17 16-26 35-28 57l14-6 11 4 12-8 14-3 10-11-12-9-8-14Z"/>
+    <path id="egg-vpn-right" d="M171 54c18 15 29 38 30 60l-13-4-12 5-11-8-15-2-10-11 12-9 7-15Z"/>
+    <path id="egg-vpn-bowl" d="M21 123l13-8 13 8 18-12 19 6 17 13q8 6 16 0l16-12 18-6 19 11 15-8 13 7c2 12 1 25-4 36-13 29-43 44-84 44-40 0-72-15-85-41-6-12-7-25-4-38Z"/>
+    <clipPath id="egg-vpn-surface">
+      <use href="#egg-vpn-crown"/><use href="#egg-vpn-left"/><use href="#egg-vpn-right"/><use href="#egg-vpn-bowl"/>
+    </clipPath>
+  </defs>
+
+  <ellipse cx="110" cy="201" rx="96" ry="11" fill="url(#egg-vpn-ground)"/>
+  <ellipse cx="110" cy="108" rx="84" ry="42" fill="url(#egg-vpn-core)"/>
+  <g fill="url(#egg-vpn-thickness)" transform="translate(0 3)">
+    <use href="#egg-vpn-crown"/><use href="#egg-vpn-left"/><use href="#egg-vpn-right"/>
+  </g>
+  <path d="m21 123 13-8 13 8 18-12 19 6 17 13q8 6 16 0l16-12 18-6 19 11 15-8 13 7"
+        fill="none" stroke="url(#egg-vpn-thickness)" stroke-width="6" stroke-linejoin="round"/>
+  <g fill="url(#egg-vpn-shell)" stroke="#336B68" stroke-opacity=".34" stroke-width=".9" stroke-linejoin="round">
+    <use href="#egg-vpn-crown"/><use href="#egg-vpn-left"/><use href="#egg-vpn-right"/><use href="#egg-vpn-bowl"/>
+  </g>
+
+  <g clip-path="url(#egg-vpn-surface)">
+    <!-- Ocean currents follow the bowl and cross the crown as separate arcs. -->
+    <g fill="none" stroke="url(#egg-vpn-current)" stroke-linecap="round">
+      <path d="M45 54c24 0 44-14 64-11 22 3 34 14 59 8M21 86c17 4 30-5 49-8m83-2c18-5 29 7 45 6" stroke-width="2.2"/>
+      <path d="M41 64c26 0 48-13 68-10 20 3 35 15 59 8M18 96c22 3 39-8 55-8m75-2c19-7 34 8 52 7" stroke-width="1.25" opacity=".8"/>
+      <path d="M18 142c25 8 43-7 66-5 25 3 45 22 70 14 16-5 30-15 50-12" stroke-width="2.65"/>
+      <path d="M19 155c28 8 45-7 64-5 26 3 47 23 73 15 16-5 30-15 48-11" stroke-width="1.8"/>
+      <path d="M35 171c23 4 33-7 49-5 24 3 43 18 64 15 14-2 28-13 47-12" stroke-width="1.2" opacity=".81"/>
+    </g>
+    <g fill="#F1FFF9" opacity=".76">
+      <circle cx="106" cy="35" r="1.1"/><circle cx="126" cy="72" r="1.35"/>
+      <circle cx="48" cy="98" r="1.1"/><circle cx="171" cy="101" r="1.1"/>
+      <circle cx="75" cy="128" r="1.25"/><circle cx="100" cy="174" r="1.5"/>
+      <circle cx="114" cy="181" r=".85"/><circle cx="163" cy="140" r="1.35"/>
+    </g>
+    <path d="M59 55c15-16 33-26 51-26-16 5-32 16-40 24Zm-36 55c4-20 13-36 24-46-6 13-11 26-14 42Zm0 17 11-5 9 4c-2 12 3 31 13 41-16-8-29-22-33-40Z" fill="url(#egg-vpn-light)"/>
+    <path d="M49 180c17 13 36 18 63 18 29-1 53-10 68-24" fill="none" stroke="#D9F7EF" stroke-width="1.55" stroke-opacity=".24"/>
+  </g>
+  <path d="m21 123 13-8 13 8 18-12 19 6 17 13q8 6 16 0l16-12 18-6 19 11 15-8 13 7"
+        fill="none" stroke="url(#egg-vpn-edge)" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

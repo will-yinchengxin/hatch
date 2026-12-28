@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">
+  <defs>
+    <linearGradient id="egg-vpn-small-shell" x1="0" y1="0" x2=".8" y2="1">
+      <stop stop-color="#D6EFEA"/>
+      <stop offset=".45" stop-color="#80B5AE"/>
+      <stop offset="1" stop-color="#3E7975"/>
+    </linearGradient>
+    <linearGradient id="egg-vpn-small-crack">
+      <stop stop-color="#F2A42B"/>
+      <stop offset=".49" stop-color="#FFD55A"/>
+      <stop offset="1" stop-color="#F2A42B"/>
+    </linearGradient>
+    <path id="egg-vpn-small-seam" d="m3 12.8 3.7-2 5.2 3.3 4.8-3 4.3 1.7"/>
+  </defs>
+  <path d="M12 3.2c4.9 0 9.3 5.5 9.3 10.7 0 4.6-3.9 7.4-9.3 7.4s-9.3-2.8-9.3-7.4C2.7 8.7 7.1 3.2 12 3.2Z"
+        fill="url(#egg-vpn-small-shell)" stroke="#5A8F89" stroke-width="1"/>
+  <path d="M6.2 8.5c2 .4 3.6-1.1 5.3-1.2 2-.1 3.5 1.3 5.9.9M5.7 16c2.3-.2 3.9 1.8 6.2 1.9 2.1.1 3.7-1.5 6.5-1.4"
+        fill="none" stroke="#E4F4F1" stroke-width="1.3" stroke-linecap="round"/>
+  <g fill="none" stroke-linecap="round" stroke-linejoin="round">
+    <use href="#egg-vpn-small-seam" stroke="#645C3A" stroke-opacity=".75" stroke-width="2.3"/>
+    <use href="#egg-vpn-small-seam" stroke="url(#egg-vpn-small-crack)" stroke-width="1.5"/>
+  </g>
+</svg>

@@ -252,6 +252,40 @@
               </svg>
               </div>
             </div>
+            <h4 class="about-egg-gallery-title" id="about-egg-gallery-title">模块蛋壳图鉴</h4>
+            <div class="about-egg-gallery" role="group" aria-labelledby="about-egg-gallery-title">
+              <template x-for="egg in [
+                { tab: 'scripts', key: 'workbench', label: '工作台', species: '鸡蛋', tagline: '从一行命令开始。' },
+                { tab: 'ai', key: 'ai', label: 'AI', species: '恐龙蛋', tagline: '让未知破壳而出。' },
+                { tab: 'vpn', key: 'vpn', label: 'VPN', species: '海龟蛋', tagline: '穿越山海，自在连接。' },
+                { tab: 'host', key: 'host', label: '主机', species: '鸸鹋蛋', tagline: '听见机器的脉搏。' },
+                { tab: 'memo', key: 'memo', label: '备忘录', species: '鹌鹑蛋', tagline: '小小记录，慢慢生长。' },
+              ]" :key="egg.tab">
+                <div>
+                  <template x-if="moduleOn(egg.tab)">
+                    <button type="button" class="about-egg-card is-clickable" @click="openTab(egg.tab)">
+                      <img class="about-egg-img" :src="'./module-eggs/master/' + egg.key + '.svg'" alt="" aria-hidden="true">
+                      <span class="about-egg-meta">
+                        <strong x-text="egg.label"></strong>
+                        <span class="about-egg-species" x-text="egg.species"></span>
+                        <span class="about-egg-tagline" x-text="egg.tagline"></span>
+                      </span>
+                    </button>
+                  </template>
+                  <template x-if="!moduleOn(egg.tab)">
+                    <div class="about-egg-card is-hidden-module" aria-disabled="true">
+                      <img class="about-egg-img" :src="'./module-eggs/master/' + egg.key + '.svg'" alt="" aria-hidden="true">
+                      <span class="about-egg-meta">
+                        <strong x-text="egg.label"></strong>
+                        <span class="about-egg-species" x-text="egg.species"></span>
+                        <span class="about-egg-tagline" x-text="egg.tagline"></span>
+                        <span class="about-egg-species">已隐藏</span>
+                      </span>
+                    </div>
+                  </template>
+                </div>
+              </template>
+            </div>
           </section>
         </div>
       </div>
