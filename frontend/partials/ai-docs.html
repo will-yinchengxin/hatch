@@ -47,25 +47,23 @@
                   </div>
 
                   <!-- ── 编辑模式（内联） ── -->
-                  <div class="doc-link-edit-form" x-show="editingDocLinkIdx === idx">
+                  <div class="doc-link-edit-form" :inert="docLinksSaving" @keyup.escape="cancelDocLinkDraft(true)" x-show="editingDocLinkIdx === idx">
                     <input
                       class="field-input doc-link-label-input"
                       x-model="editingDocLinkForm.label"
                       placeholder="显示名称（可选）"
                       @keyup.enter="editingDocLinkForm.path.trim() && saveEditDocLink()"
-                      @keyup.escape="cancelEditDocLink()"
                     />
                     <input
                       class="field-input doc-link-path-input"
                       x-model="editingDocLinkForm.path"
                       placeholder="文件路径"
                       @keyup.enter="saveEditDocLink()"
-                      @keyup.escape="cancelEditDocLink()"
                     />
                     <div class="doc-link-edit-actions">
                       <button type="button" class="btn-sm" @click="pickDocLinkFile(true)" :disabled="docLinksSaving">选择文件…</button>
                       <button class="btn-sm btn-primary" @click="saveEditDocLink()" :disabled="!!(docLinksSaving || !editingDocLinkForm.path.trim())" :aria-busy="docLinksSaving">保存</button>
-                      <button class="btn-sm" @click="cancelEditDocLink()" :disabled="!!docLinksSaving">取消</button>
+                      <button class="btn-sm" @click="cancelDocLinkDraft(true)" :disabled="!!docLinksSaving">取消</button>
                     </div>
                   </div>
 
@@ -80,7 +78,7 @@
               暂无文档链接。添加后可在此快速打开 PDF、HTML、Markdown 等本地文件。
             </div>
 
-            <div class="doc-link-add-form">
+            <div class="doc-link-add-form" :inert="docLinksSaving" @keyup.escape="cancelDocLinkDraft(false)">
               <input type="text"
                 x-model="docLinkForm.path"
                 placeholder="/path/to/doc.pdf 或 /path/to/page.html"

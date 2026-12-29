@@ -10,6 +10,7 @@ WAILS     := $(shell go env GOPATH)/bin/wails
 # build artifacts still land in build/bin (wails.json "build:dir": "../build").
 BACKEND   := src
 APP       := build/bin/Hatch.app
+APPLICATIONS_DIR ?= /Applications
 DMG       := build/bin/Hatch-$(VERSION)-arm64.dmg
 CREATE_DMG := /opt/homebrew/bin/create-dmg
 
@@ -76,12 +77,45 @@ release: build-clean sign dmg
 
 ## ─── 安装 & 运行 ─────────────────────────────────────────────────────────────
 
-## install  — 将 Hatch.app 复制到 /Applications（需要管理员权限）
-install: $(APP)
-	rm -rf /Applications/Hatch.app
-	cp -R $(APP) /Applications/Hatch.app
-	xattr -cr /Applications/Hatch.app
-	@echo "✓ 已安装到 /Applications/Hatch.app"
+## install  — 验签后安全替换 /Applications 中的 Hatch.app
+install:
+	@set -eu; \
+	src="$(APP)"; dest="$(APPLICATIONS_DIR)/Hatch.app"; \
+	stage="$(APPLICATIONS_DIR)/.Hatch.app.new.$$$$"; \
+	old="$(APPLICATIONS_DIR)/.Hatch.app.old.$$$$"; \
+	lock="$(APPLICATIONS_DIR)/.Hatch.app.install.lock"; \
+	if [ ! -d "$$src" ]; then echo "Hatch.app 不存在，请先运行 make build。" >&2; exit 1; fi; \
+	if ! codesign --verify --deep --strict "$$src"; then echo "Hatch.app 验签失败，请先运行 make sign。" >&2; exit 1; fi; \
+	if ! mkdir "$$lock"; then echo "无法锁定 Hatch.app 安装，请检查目录权限或正在进行的安装。" >&2; exit 1; fi; \
+	if [ -e "$$stage" ] || [ -L "$$stage" ] || [ -e "$$old" ] || [ -L "$$old" ]; then \
+	  rmdir "$$lock"; echo "Hatch.app 安装暂存路径已存在。" >&2; exit 1; \
+	fi; \
+	committed=0; \
+	cleanup() { \
+	  install_rc=$$?; \
+	  trap - EXIT; trap '' HUP INT TERM; \
+	  if [ "$$committed" -eq 1 ]; then \
+	    rm -rf "$$old" || echo "Hatch.app 已安装，旧副本保留在 $$old。" >&2; \
+	  elif [ -e "$$old" ] || [ -L "$$old" ]; then \
+	    if [ ! -e "$$stage" ] && [ ! -L "$$stage" ] && { [ -e "$$dest" ] || [ -L "$$dest" ]; }; then \
+	      mv -h "$$dest" "$$stage" || install_rc=1; \
+	    fi; \
+	    if [ -e "$$dest" ] || [ -L "$$dest" ] || ! mv -h "$$old" "$$dest"; then \
+	      echo "恢复 Hatch.app 失败，原应用保留在 $$old。" >&2; install_rc=1; \
+	    fi; \
+	  fi; \
+	  rm -rf "$$stage" || install_rc=1; \
+	  rmdir "$$lock" || install_rc=1; \
+	  exit "$$install_rc"; \
+	}; \
+	trap cleanup EXIT; trap 'exit 1' HUP INT TERM; \
+	cp -R "$$src" "$$stage"; \
+	xattr -cr "$$stage"; \
+	codesign --verify --deep --strict "$$stage"; \
+	if [ -e "$$dest" ] || [ -L "$$dest" ]; then mv -h "$$dest" "$$old"; fi; \
+	mv -h "$$stage" "$$dest"; \
+	committed=1; \
+	echo "✓ 已安装到 $$dest"
 
 ## open     — 直接运行当前构建的 Hatch.app（绕过 Gatekeeper）
 open: $(APP)

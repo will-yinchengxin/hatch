@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"maps"
 	"strings"
+	"sync/atomic"
+	"time"
 
 	"hatch/core/macos"
 	"hatch/workbench/executor"
@@ -12,8 +14,14 @@ import (
 
 // ─── 工作台 · 运行脚本与服务 ─────────────────────────────────────────────────
 
+var runSequence atomic.Uint64
+
+func nextRunID(kind, path string) string {
+	return fmt.Sprintf("%s:%d-%d:%s", kind, time.Now().UnixNano(), runSequence.Add(1), path)
+}
+
 // RunScript launches a oneshot script in a goroutine. Progress and result
-// arrive via executor:log / executor:done / executor:status events. When the
+// arrive via executor:logs / executor:done / executor:status events. When the
 // script has PreScripts configured, they run sequentially first.
 func (a *App) RunScript(id, path string, args []string) {
 	a.RunWithPreScripts(id, path, args, a.scriptPreScripts(path))
@@ -22,7 +30,13 @@ func (a *App) RunScript(id, path string, args []string) {
 // RunWithPreScripts executes pre-scripts in order, then the target. Each
 // pre-script must exit 0; a "[hatch] pre: " log line marks every step.
 func (a *App) RunWithPreScripts(id, path string, args []string, preScripts []string) {
-	go a.runWithPreScripts(id, path, args, preScripts, executor.NewEmitter(a.emit))
+	if err := a.waitReady(); err != nil {
+		return
+	}
+	if id == "" || id == path {
+		id = nextRunID("manual", path)
+	}
+	go a.runWithPreScripts(id, path, args, preScripts, executor.NewBatchedEmitter(path, a.emit))
 }
 
 func (a *App) runWithPreScripts(id, path string, args []string, preScripts []string, em *executor.Emitter) {
@@ -30,6 +44,8 @@ func (a *App) runWithPreScripts(id, path string, args []string, preScripts []str
 	a.mu.Lock()
 	if a.shuttingDown || a.recoveryRequired {
 		a.mu.Unlock()
+		em.Done(id, -1)
+		em.Status(id, "error")
 		return
 	}
 	if a.runCtx == nil {
@@ -84,6 +100,9 @@ func (a *App) runWithPreScripts(id, path string, args []string, preScripts []str
 
 // ServiceAction executes start / stop / restart on a service script.
 func (a *App) ServiceAction(path, action string, args []string) error {
+	if err := a.waitReady(); err != nil {
+		return err
+	}
 	override, hasOv, scanned, _ := a.scriptMetas(path)
 	meta := scanned
 	if hasOv && len(override.Commands) > 0 {
@@ -142,6 +161,7 @@ func (a *App) serviceSnapshot() map[string]*executor.ServiceManager {
 
 // GetAllServiceStatuses returns path → "running"|"stopped" for all tracked services.
 func (a *App) GetAllServiceStatuses() map[string]string {
+	a.waitReady()
 	services := a.serviceSnapshot()
 	out := make(map[string]string, len(services))
 	for path, sm := range services {

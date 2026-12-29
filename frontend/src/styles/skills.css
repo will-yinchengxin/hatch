@@ -152,7 +152,6 @@
   margin: 0 !important;
 }
 .skill-search-input:focus {
-  outline: none !important;
   border-color: var(--primary) !important;
   box-shadow: none !important;
 }
@@ -275,14 +274,15 @@
   gap: 6px;
   flex-shrink: 0;
 }
-.btn-primary {
+button.btn-primary {
   background: var(--primary);
   border-color: var(--primary);
-  color: #fffaf4;
+  color: var(--primary-text);
 }
-.btn-primary:hover {
-  background: var(--primary-hover, #a94f32);
-  border-color: var(--primary-hover, #a94f32);
+button.btn-primary:hover:not(:disabled) {
+  background: var(--primary-hover);
+  border-color: var(--primary-hover);
+  color: var(--primary-text);
 }
 .btn-danger {
   background: transparent;

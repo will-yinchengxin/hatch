@@ -50,12 +50,10 @@ func (a *App) ReviewVocabEntry(id, result string) (memo.VocabEntry, error) {
 	if err != nil {
 		return memo.VocabEntry{}, err
 	}
-	for _, entry := range st.AllVocab() {
-		if entry.ID == id {
-			return st.SaveVocab(memo.ApplyReview(entry, result, time.Now()))
-		}
-	}
-	return memo.VocabEntry{}, fmt.Errorf("word not found: %s", id)
+	return st.UpdateVocab(id, func(entry *memo.VocabEntry) error {
+		*entry = memo.ApplyReview(*entry, result, time.Now())
+		return nil
+	})
 }
 
 // LookupVocabWord queries dictionaryapi.dev for phonetic, audio and definitions.

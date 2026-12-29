@@ -1,7 +1,6 @@
 package vpn
 
 import (
-	"context"
 	"encoding/json"
 	"fmt"
 	"net/url"
@@ -10,8 +9,6 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
-	"sync"
-	"time"
 
 	"gopkg.in/yaml.v3"
 )
@@ -89,7 +86,7 @@ func (m Manager) ReadStatus() Status {
 
 func (m Manager) readStatusSnapshot(dir string, profiles []byte) (Status, bool) {
 	status := readStatusMetadata(dir, profiles)
-	live := m.collectLiveStatus()
+	live := m.collectLiveStatus(false)
 	applyLiveStatus(&status, live, profiles)
 	applyCoreConfig(&status, dir, live.configs)
 	// Detect TUN virtual interface (Clash uses 198.18.0.0/15 subnet)
@@ -143,39 +140,6 @@ func readStatusMetadata(dir string, data []byte) Status {
 	}
 
 	return status
-}
-
-type liveStatusResponses struct {
-	proxies, configs, version, connections []byte
-	versionOK                              bool
-}
-
-func (m Manager) collectLiveStatus() liveStatusResponses {
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-	defer cancel()
-	var responses liveStatusResponses
-	requests := []struct {
-		path string
-		body *[]byte
-	}{
-		{"/proxies", &responses.proxies}, {"/configs", &responses.configs},
-		{"/version", &responses.version}, {"/connections", &responses.connections},
-	}
-	var wg sync.WaitGroup
-	for _, req := range requests {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			if data, err := m.requestContext(ctx, "GET", req.path, nil); err == nil {
-				*req.body = data
-				if req.path == "/version" {
-					responses.versionOK = true
-				}
-			}
-		}()
-	}
-	wg.Wait()
-	return responses
 }
 
 func applyLiveStatus(status *Status, live liveStatusResponses, profiles []byte) {
@@ -301,7 +265,7 @@ func applyCoreConfig(status *Status, dir string, data []byte) {
 }
 
 // readCoreLive fills core version, connection count and session traffic.
-func readCoreLive(status *Status, version, connections []byte) {
+func readCoreLive(status *Status, version []byte, connections connectionTotals) {
 	if data := version; data != nil {
 		var v struct {
 			Version string `json:"version"`
@@ -311,23 +275,15 @@ func readCoreLive(status *Status, version, connections []byte) {
 			status.CoreVersion = v.Version
 		}
 	}
-	if data := connections; data != nil {
-		var c struct {
-			UploadTotal   int64             `json:"uploadTotal"`
-			DownloadTotal int64             `json:"downloadTotal"`
-			Connections   []json.RawMessage `json:"connections"`
-		}
-		if json.Unmarshal(data, &c) == nil {
-			status.Connections = len(c.Connections)
-			status.SessionUpload = c.UploadTotal
-			status.SessionDownload = c.DownloadTotal
-		}
-	}
+	status.Connections = connections.count
+	status.SessionUpload = connections.upload
+	status.SessionDownload = connections.download
 }
 
 // TestNodeDelay asks the core to probe a proxy or group now and returns the
 // delay in ms (-1 when the probe failed).
 func (m Manager) TestNodeDelay(name string) (int, error) {
+	defer m.beginStatusChange()()
 	q := url.Values{"url": {"https://www.gstatic.com/generate_204"}, "timeout": {"2500"}}
 	data, err := m.queryAPI("/proxies/" + url.PathEscape(name) + "/delay?" + q.Encode())
 	if err != nil {

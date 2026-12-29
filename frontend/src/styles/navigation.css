@@ -148,7 +148,7 @@ button.btn-edit:hover:not(:disabled) { color: var(--text); border-color: var(--b
   pointer-events: none;
 }
 :is(.autolaunch-toggle, .codex-goals-toggle):has(input:focus-visible) {
-  outline: 2px solid var(--primary);
+  outline: 2px solid var(--focus-ring);
   outline-offset: 3px;
 }
 button.header-palette {

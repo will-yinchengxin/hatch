@@ -10,6 +10,7 @@ import (
 
 // GetDocLinks returns the configured quick-access doc links.
 func (a *App) GetDocLinks() []config.DocLink {
+	a.waitReady()
 	a.mu.RLock()
 	defer a.mu.RUnlock()
 	out := make([]config.DocLink, len(a.cfg.DocLinks))

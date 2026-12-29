@@ -222,7 +222,7 @@
 .preset-empty {
   padding: 12px;
   font-size: 12px;
-  color: var(--text-dim);
+  color: var(--text-muted);
   background: var(--surface-2);
 }
 
@@ -303,7 +303,7 @@
   background: transparent;
   border: 1px dashed var(--border);
   border-radius: 999px;
-  color: var(--text-dim);
+  color: var(--text-muted);
   flex-shrink: 0;
   margin-left: auto;
   max-width: min(220px, 100%);
@@ -345,7 +345,7 @@
   padding: 2px 9px;
   margin-top: 6px;
   border-radius: 999px;
-  color: var(--text-dim);
+  color: var(--text-muted);
   background: transparent;
   border-color: var(--border);
 }

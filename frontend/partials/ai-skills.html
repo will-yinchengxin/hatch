@@ -79,10 +79,15 @@
             </div>
 
             <div x-show="skillsLoading" class="skills-list-feedback muted text-sm">加载中…</div>
-            <div x-show="!skillsLoading && skills.length === 0" class="skills-list-feedback muted text-sm">
+            <div class="skills-list-feedback" role="alert" x-show="skillsLoadError">
+              <span x-text="skillsLoadError"></span>
+              <span x-show="skills.length">下方为上次快照</span>
+              <button class="btn-sm" @click="loadSkills()">重试</button>
+            </div>
+            <div x-show="skillsLoaded && !skillsLoadError && !skillsLoading && skills.length === 0" class="skills-list-feedback muted text-sm">
               暂无 Skills。可从上方选择客户端导入，或手动新建。
             </div>
-            <div x-show="!skillsLoading && skills.length > 0 && filteredSkills.length === 0" class="skills-list-feedback muted text-sm">
+            <div x-show="!skillsLoading && !skillsLoadError && skills.length > 0 && filteredSkills.length === 0" class="skills-list-feedback muted text-sm">
               无匹配的 Skill。
             </div>
 

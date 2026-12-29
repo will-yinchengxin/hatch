@@ -15,8 +15,10 @@ import { settingsState } from './modules/settings.js';
 import { docsState } from './modules/docs.js';
 import { searchState } from './modules/search.js';
 import { eggFxState } from './modules/egg-fx.js';
+import { manageModalFocus } from './lib/modal-focus.js';
 
 import {
+  EventsEmit,
   EventsOff,
   EventsOn,
   GetStartupStatus,
@@ -24,8 +26,10 @@ import {
 
 window.hatchApp = function () {
   let cleanup;
+  let modalFocus;
   let lifecycle = 0;
   let watchingState = false;
+  let lastCloseRequest = 0;
   const app = {
     // ── State ──────────────────────────────────────────────────────────
     tab: 'scripts',
@@ -37,7 +41,6 @@ window.hatchApp = function () {
 
     confirmDialog: { open: false, title: '', message: '', confirmText: '', danger: true },
     confirmResolve: null,
-    confirmReturnFocus: null,
 
     rootDestroyed: false,
 
@@ -117,6 +120,8 @@ window.hatchApp = function () {
       for (const [, key] of listeners) delete window[key];
       document.removeEventListener('visibilitychange', window.__hatchVisibility);
       delete window.__hatchVisibility;
+      modalFocus?.destroy();
+      modalFocus = undefined;
       if (window.__hatchRootCleanup === cleanup) delete window.__hatchRootCleanup;
       cleanup = undefined;
       this.destroyWorkbench();
@@ -132,7 +137,6 @@ window.hatchApp = function () {
       this.toasts = [];
       this.confirmResolve?.(false);
       this.confirmResolve = null;
-      this.confirmReturnFocus = null;
       this.confirmDialog.open = false;
     },
 
@@ -293,8 +297,28 @@ window.hatchApp = function () {
 
     // ── Events ─────────────────────────────────────────────────────────
     setupEvents(enable = true) {
-      EventsOff('executor:log', 'executor:done', 'executor:status', 'workbench:scan-warning',
-        'ai:trace', 'memo:reminder', 'host:storage:progress', 'host:caffeinate:changed', 'host:alert');
+      EventsOff('executor:log', 'executor:logs', 'executor:done', 'executor:status', 'workbench:scan-warning',
+        'ai:trace', 'memo:reminder', 'host:storage:progress', 'host:caffeinate:changed', 'host:alert',
+        'app:before-close-quit', 'app:close-guard-expired');
+      if (enable) EventsOn('app:close-guard-expired', requestID => {
+        if (!Number.isSafeInteger(requestID) || requestID < lastCloseRequest) return;
+        lastCloseRequest = requestID;
+        this.expireQuitRequest(requestID);
+      });
+      if (enable) EventsOn('app:before-close-quit', async requestID => {
+        if (!Number.isSafeInteger(requestID) || requestID <= lastCloseRequest) return;
+        lastCloseRequest = requestID;
+        const reply = state => EventsEmit('app:close-guard-reply', requestID, state);
+        reply('ack');
+        const approved = await this.quitHatch({ native: true, requestID });
+        if (requestID !== lastCloseRequest || approved === undefined) return;
+        reply(approved && !this.rootDestroyed ? 'approve' : 'cancel');
+      });
+      if (globalThis.window?.runtime?.EventsEmit) {
+        const revision = Math.max(Date.now(), (window.__hatchCloseRevision || 0) + 1);
+        window.__hatchCloseRevision = revision;
+        EventsEmit('app:close-guard-ready', enable, revision);
+      }
       if (!enable) return;
       EventsOn('host:storage:progress', progress => {
         if (this.hostStorageBusy) this.hostStorageProgress = progress;
@@ -311,6 +335,9 @@ window.hatchApp = function () {
       });
 
       EventsOn('executor:log', ev => this.queueScriptLog(ev));
+      EventsOn('executor:logs', rows => {
+        for (const row of rows) this.queueScriptLog(row);
+      });
 
       EventsOn('executor:done', ev => this.onScriptDone(ev));
 
@@ -319,10 +346,7 @@ window.hatchApp = function () {
     },
 
     get topModal() {
-      // Equal-z-index backdrops paint in DOM order.
-      const modals = Array.from(document.querySelectorAll('[data-escape-modal]'))
-        .filter(el => el.getClientRects().length > 0);
-      return modals[modals.length - 1];
+      return modalFocus?.topModal();
     },
 
     setupOverlayKeys() {
@@ -331,6 +355,8 @@ window.hatchApp = function () {
         window.removeEventListener('keydown', previous, true);
         window.removeEventListener('keyup', previous, true);
       }
+      modalFocus?.destroy();
+      modalFocus = manageModalFocus(document);
       let escapeConsumed = false;
       window.__hatchOverlayKeys = (e) => {
         if (e.type === 'keyup') {
@@ -343,9 +369,8 @@ window.hatchApp = function () {
           return;
         }
         if (e.isComposing || e.keyCode === 229) return;
-        if (e.key === 'Tab' && (this.confirmDialog.open || this.onboarding.open)) {
-          const panel = this.confirmDialog.open ? this.$refs.confirmPanel : this.$refs.onboardingPanel;
-          this.trapDialogFocus(e, panel);
+        if (e.key === 'Tab') {
+          if (!(e.altKey && e.target?.matches?.('.wb-new-code'))) modalFocus.trapTab(e);
           return;
         }
         if (e.key !== 'Escape') {
@@ -361,9 +386,8 @@ window.hatchApp = function () {
         const modal = this.topModal;
         let close;
         const search = e.target?.closest?.('.clearable-search')?.querySelector('[data-clear-search]');
-        const scopedSearch = search && !this.confirmDialog.open && (!modal || modal.contains(search));
-        if (this.confirmDialog.open) close = () => this.settleConfirm(false);
-        else if (scopedSearch && search.value) close = () => this.clearSearchInput(search, e.target !== search);
+        const scopedSearch = search && (!modal || modal.contains(search));
+        if (scopedSearch && search.value) close = () => this.clearSearchInput(search, e.target !== search);
         else if (scopedSearch && search.dataset.clearSearch !== 'overlay') close = () => {};
         else if (modal) close = () => this[modal.dataset.escapeModal]();
         else if (this.searchOpen) close = () => this.closeSearchBar();
@@ -407,7 +431,7 @@ window.hatchApp = function () {
       if (this.tab === 'scripts') {
         if (this.wbSubTab === 'env' && this.envDirty) return () => this.envSave();
         if (this.wbSubTab !== 'scripts') return;
-        if (this.wbPane === 'code' && this.wbCodeDirty) return () => this.wbSaveCode();
+        if (this.wbPane === 'code' && this.wbCode.status === 'loaded' && this.wbCodeDirty) return () => this.wbSaveCode();
         if (this.wbPane === 'config' && this.wbFormDirty) return () => this.wbSaveConfig();
       }
       if (this.tab === 'ai') {
@@ -427,34 +451,18 @@ window.hatchApp = function () {
 
     askConfirm(message, { title = '确认删除', confirmText = '删除', danger = true } = {}) {
       if (this.confirmResolve) this.confirmResolve(false);
-      else this.confirmReturnFocus = document.activeElement;
       this.confirmDialog = { open: true, title, message, confirmText, danger };
-      this.$nextTick(() => this.$refs.confirmCancel?.focus({ preventScroll: true }));
       return new Promise(resolve => { this.confirmResolve = resolve; });
-    },
-
-    trapDialogFocus(e, panel) {
-      if (!panel) return;
-      const focusable = Array.from(panel.querySelectorAll('button:not(:disabled), input:not(:disabled), [tabindex="0"]'));
-      const index = focusable.indexOf(document.activeElement);
-      const next = index === -1 ? (e.shiftKey ? focusable.length - 1 : 0)
-        : (index + (e.shiftKey ? -1 : 1) + focusable.length) % focusable.length;
-      e.preventDefault();
-      e.stopImmediatePropagation();
-      focusable[next]?.focus();
     },
 
     settleConfirm(ok) {
       const resolve = this.confirmResolve;
-      const opener = this.confirmReturnFocus;
       this.confirmResolve = null;
-      this.confirmReturnFocus = null;
       this.confirmDialog.open = false;
-      this.$nextTick(() => {
-        if (!this.confirmDialog.open && opener?.isConnected) opener.focus({ preventScroll: true });
-      });
       resolve?.(ok);
     },
+
+    cancelConfirm() { this.settleConfirm(false); },
 
     showError(msg) { this.pushToast('error', msg, 6000); },
     showSuccess(msg) { this.pushToast('success', msg, 3000); },
@@ -463,8 +471,14 @@ window.hatchApp = function () {
     pushToast(type, message, duration) {
       if (!message || this.rootDestroyed) return;
       const id = ++this.nextToastID;
-      this.toasts.push({ id, type, message, remaining: duration, timer: null, deadline: 0 });
+      this.toasts.push({ id, type, message, remaining: duration, timer: null, deadline: 0, hovered: false, focused: false });
       this.resumeToast(this.toasts[this.toasts.length - 1]);
+    },
+
+    setToastInteraction(toast, interaction, active) {
+      toast[interaction] = active;
+      if (toast.hovered || toast.focused) this.pauseToast(toast);
+      else this.resumeToast(toast);
     },
 
     pauseToast(toast) {

@@ -170,7 +170,7 @@ func TestApplyLiveStatus(t *testing.T) {
 	profiles := []byte("current: sub\nitems:\n- uid: sub\n  selected: [{name: Proxy, now: Cached}]\n")
 	proxies := []byte(`{"proxies":{"Live":{"type":"Selector","now":"Current","all":["Current"]},"Current":{"type":"Shadowsocks","history":[{"delay":42}]}}}`)
 	version := []byte(`{"version":"fixture"}`)
-	connections := []byte(`{"connections":[{},{}],"uploadTotal":100,"downloadTotal":200}`)
+	connections := decodeConnectionTotals([]byte(`{"connections":[{},{}],"uploadTotal":100,"downloadTotal":200}`))
 	cached := ProxyGroup{Name: "Proxy", Node: "Cached"}
 	for _, tc := range []struct {
 		name        string

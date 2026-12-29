@@ -147,12 +147,12 @@
           <!-- Add / edit / copy -->
           <template x-if="mcpAdd">
             <div class="modal-backdrop" data-escape-modal="closeMCPAdd" @click.self="closeMCPAdd()">
-              <div class="modal-panel mcp-add-panel" role="dialog" aria-modal="true" aria-labelledby="mcpAddTitle">
+              <div class="modal-panel mcp-add-panel" role="dialog" aria-modal="true" aria-labelledby="mcpAddTitle" tabindex="-1">
                 <div class="modal-head">
                   <h3 id="mcpAddTitle" x-text="mcpAdd.mode === 'edit' ? ('编辑「' + mcpAdd.form.name + '」· ' + mcpAdd.editLabel) : (mcpAdd.copyFrom ? ('复制「' + mcpAdd.form.name + '」（来自 ' + mcpAdd.copyFrom + '）') : '添加 MCP')"></h3>
                   <button class="icon-btn" @click="closeMCPAdd()" :disabled="mcpAdd.applying || mcpAdd.previewing" title="关闭" aria-label="关闭">✕</button>
                 </div>
-                <div class="mcp-add-body">
+                <div class="mcp-add-body" :inert="mcpAdd.applying">
                   <div class="skill-filter-tabs mcp-add-tabs" x-show="mcpAdd.mode === 'add' && !mcpAdd.copyFrom">
                     <button class="skill-filter-tab" :class="mcpAdd.tab==='paste' ? 'active' : ''" @click="mcpAdd.tab='paste'">粘贴</button>
                     <button class="skill-filter-tab" :class="mcpAdd.tab==='catalog' ? 'active' : ''" @click="mcpAdd.tab='catalog'">精选目录</button>
@@ -163,7 +163,7 @@
                   <template x-if="mcpAdd.tab === 'paste'">
                     <div class="mcp-add-step">
                       <p class="muted text-sm">支持客户端 JSON、Codex TOML、<code>claude</code> / <code>codex</code> / <code>agy mcp add</code> 命令，以及远程 URL、npm 包名、Registry 名称和 npx / uvx / docker 命令。</p>
-                      <textarea class="field-textarea mcp-paste" x-model="mcpAdd.pasteText" rows="9" placeholder='{"mcpServers": {"context7": {"command": "npx", "args": ["-y", "@upstash/context7-mcp"]}}}'></textarea>
+                      <textarea class="field-textarea mcp-paste" data-modal-focus aria-label="粘贴 MCP 配置" x-model="mcpAdd.pasteText" @input="invalidateMCPPreview()" rows="9" placeholder='{"mcpServers": {"context7": {"command": "npx", "args": ["-y", "@upstash/context7-mcp"]}}}'></textarea>
                       <div class="mcp-add-actions">
                         <button class="btn-primary" @click="parseMCPPaste()" :aria-busy="mcpAdd.parsing" :disabled="mcpAdd.parsing">识别</button>
                         <button class="secondary" @click="mcpAdd.tab='form'">手动填写</button>
@@ -228,7 +228,7 @@
                       <div class="mcp-form-grid">
                         <label class="field-stack">
                           <span>名称（客户端中的 key）</span>
-                          <input class="field-input" x-model="mcpAdd.form.name" :disabled="mcpAdd.mode === 'edit'" @input="mcpAdd.plan=null" placeholder="context7" />
+                          <input class="field-input" data-modal-focus x-model="mcpAdd.form.name" :disabled="mcpAdd.mode === 'edit'" @input="invalidateMCPPreview()" placeholder="context7" />
                         </label>
                         <label class="field-stack">
                           <span>传输</span>
@@ -240,25 +240,25 @@
                         </label>
                         <label class="field-stack">
                           <span>启动超时（秒）</span>
-                          <input class="field-input" type="number" min="0" x-model.number="mcpAdd.form.startupTimeoutSec" @input="mcpAdd.plan=null" />
+                          <input class="field-input" type="number" min="0" x-model.number="mcpAdd.form.startupTimeoutSec" @input="invalidateMCPPreview()" />
                         </label>
                         <label class="field-stack">
                           <span>工具超时（秒，Codex / Antigravity）</span>
-                          <input class="field-input" type="number" min="0" x-model.number="mcpAdd.form.toolTimeoutSec" @input="mcpAdd.plan=null" />
+                          <input class="field-input" type="number" min="0" x-model.number="mcpAdd.form.toolTimeoutSec" @input="invalidateMCPPreview()" />
                         </label>
                       </div>
 
                       <template x-if="mcpAdd.form.transport === 'stdio'">
                         <div class="mcp-stdio-fields">
-                          <label class="field-stack"><span>命令</span><input class="field-input" x-model="mcpAdd.form.command" @input="mcpAdd.plan=null" placeholder="npx / uvx / docker / /path/to/bin" /></label>
-                          <label class="field-stack"><span>参数（每行一个）</span><textarea class="field-textarea" rows="3" x-model="mcpAdd.form.argsRaw" @input="mcpAdd.plan=null"></textarea></label>
-                          <label class="field-stack"><span>工作目录（可选）</span><input class="field-input" x-model="mcpAdd.form.cwd" @input="mcpAdd.plan=null" /></label>
+                          <label class="field-stack"><span>命令</span><input class="field-input" x-model="mcpAdd.form.command" @input="invalidateMCPPreview()" placeholder="npx / uvx / docker / /path/to/bin" /></label>
+                          <label class="field-stack"><span>参数（每行一个）</span><textarea class="field-textarea" rows="3" x-model="mcpAdd.form.argsRaw" @input="invalidateMCPPreview()"></textarea></label>
+                          <label class="field-stack"><span>工作目录（可选）</span><input class="field-input" x-model="mcpAdd.form.cwd" @input="invalidateMCPPreview()" /></label>
                         </div>
                       </template>
                       <template x-if="mcpAdd.form.transport !== 'stdio'">
                         <div class="mcp-stdio-fields">
-                          <label class="field-stack"><span>URL</span><input class="field-input" x-model="mcpAdd.form.url" @input="mcpAdd.plan=null" placeholder="https://example.com/mcp" /></label>
-                          <label class="field-stack"><span>Bearer Token 环境变量（可选）</span><input class="field-input" x-model="mcpAdd.form.bearerTokenEnvVar" @input="mcpAdd.plan=null" placeholder="GITHUB_TOKEN" /></label>
+                          <label class="field-stack"><span>URL</span><input class="field-input" x-model="mcpAdd.form.url" @input="invalidateMCPPreview()" placeholder="https://example.com/mcp" /></label>
+                          <label class="field-stack"><span>Bearer Token 环境变量（可选）</span><input class="field-input" x-model="mcpAdd.form.bearerTokenEnvVar" @input="invalidateMCPPreview()" placeholder="GITHUB_TOKEN" /></label>
                         </div>
                       </template>
 
@@ -266,15 +266,15 @@
                         <div class="mcp-env-box">
                           <div class="mcp-env-head">
                             <span x-text="kind === 'envRows' ? '环境变量' : 'HTTP Headers'"></span>
-                            <button class="btn-sm" @click="addMCPFormRow(kind); mcpAdd.plan=null">+ 添加</button>
+                            <button class="btn-sm" @click="addMCPFormRow(kind)">+ 添加</button>
                           </div>
                           <template x-for="(r, idx) in mcpAdd.form[kind]" :key="kind + idx">
                             <div class="mcp-env-row">
-                              <input class="field-input" x-model="r.key" @input="mcpAdd.plan=null" placeholder="KEY" />
-                              <input class="field-input" :class="r.required && !String(r.value || '').replace(/^Bearer\s*/, '').trim() ? 'mcp-input-missing' : ''" :type="r.secret && !mcpAdd.reveal[kind + idx] ? 'password' : 'text'" x-model="r.value" @input="mcpAdd.plan=null" :placeholder="r.desc || (r.required ? '必填' : 'VALUE')" autocomplete="off" />
+                              <input class="field-input" x-model="r.key" @input="invalidateMCPPreview()" placeholder="KEY" />
+                              <input class="field-input" :class="r.required && !String(r.value || '').replace(/^Bearer\s*/, '').trim() ? 'mcp-input-missing' : ''" :type="r.secret && !mcpAdd.reveal[kind + idx] ? 'password' : 'text'" x-model="r.value" @input="invalidateMCPPreview()" :placeholder="r.desc || (r.required ? '必填' : 'VALUE')" autocomplete="off" />
                               <span class="mcp-row-tools">
                                 <button class="icon-btn" x-show="r.secret" @click="mcpAdd.reveal = { ...mcpAdd.reveal, [kind + idx]: !mcpAdd.reveal[kind + idx] }" title="显示 / 隐藏">👁</button>
-                                <button class="icon-btn danger" @click="removeMCPFormRow(kind, idx); mcpAdd.plan=null" title="删除此行" aria-label="删除此行">✕</button>
+                                <button class="icon-btn danger" @click="removeMCPFormRow(kind, idx)" title="删除此行" aria-label="删除此行">✕</button>
                               </span>
                             </div>
                           </template>
@@ -284,11 +284,11 @@
 
                       <div class="mcp-targets" x-show="mcpAdd.mode !== 'edit'">
                         <strong>写入位置</strong>
-                        <label><input type="checkbox" x-model="mcpAdd.targets['claude:user']" @change="mcpAdd.plan=null" /> Claude Code · 全局（user）</label>
-                        <label :class="mcpLegacyTransport ? 'muted' : ''"><input type="checkbox" x-model="mcpAdd.targets['codex:user']" :disabled="mcpLegacyTransport" @change="mcpAdd.plan=null" /> Codex · 全局</label>
-                        <label :class="mcpLegacyTransport ? 'muted' : ''" title="~/.gemini/config/mcp_config.json"><input type="checkbox" x-model="mcpAdd.targets['antigravity:user']" :disabled="mcpLegacyTransport" @change="mcpAdd.plan=null" /> Antigravity · 全局</label>
+                        <label><input type="checkbox" x-model="mcpAdd.targets['claude:user']" @change="invalidateMCPPreview()" /> Claude Code · 全局（user）</label>
+                        <label :class="mcpLegacyTransport ? 'muted' : ''"><input type="checkbox" x-model="mcpAdd.targets['codex:user']" :disabled="mcpLegacyTransport" @change="invalidateMCPPreview()" /> Codex · 全局</label>
+                        <label :class="mcpLegacyTransport ? 'muted' : ''" title="~/.gemini/config/mcp_config.json"><input type="checkbox" x-model="mcpAdd.targets['antigravity:user']" :disabled="mcpLegacyTransport" @change="invalidateMCPPreview()" /> Antigravity · 全局</label>
                         <div class="mcp-target-project">
-                          <select class="field-input" x-model="mcpAdd.project" @change="mcpAdd.plan=null">
+                          <select class="field-input" x-model="mcpAdd.project" @change="invalidateMCPPreview()">
                             <option value="">（可选）写入某个项目…</option>
                             <template x-for="p in (mcpInventory?.projects || [])" :key="p.path">
                               <option :value="p.path" :selected="p.path === mcpAdd.project" x-text="p.name + ' — ' + p.path"></option>
@@ -296,10 +296,10 @@
                           </select>
                           <template x-if="mcpAdd.project">
                             <div class="mcp-target-scopes">
-                              <label><input type="checkbox" x-model="mcpAdd.projectLocal" @change="mcpAdd.plan=null" /> Claude 本地（仅自己）</label>
-                              <label><input type="checkbox" x-model="mcpAdd.projectShared" @change="mcpAdd.plan=null" /> Claude .mcp.json（随仓库共享）</label>
-                              <label :class="mcpSelectedProject?.codexTrusted && !mcpLegacyTransport ? '' : 'muted'" :title="mcpSelectedProject?.codexTrusted ? '' : 'Codex 只对 trusted 项目读取 .codex/config.toml'"><input type="checkbox" x-model="mcpAdd.projectCodex" :disabled="!mcpSelectedProject?.codexTrusted || mcpLegacyTransport" @change="mcpAdd.plan=null" /> Codex 项目配置</label>
-                              <label :class="mcpLegacyTransport ? 'muted' : ''" title=".agents/mcp_config.json"><input type="checkbox" x-model="mcpAdd.projectAntigravity" :disabled="mcpLegacyTransport" @change="mcpAdd.plan=null" /> Antigravity · 工作区</label>
+                              <label><input type="checkbox" x-model="mcpAdd.projectLocal" @change="invalidateMCPPreview()" /> Claude 本地（仅自己）</label>
+                              <label><input type="checkbox" x-model="mcpAdd.projectShared" @change="invalidateMCPPreview()" /> Claude .mcp.json（随仓库共享）</label>
+                              <label :class="mcpSelectedProject?.codexTrusted && !mcpLegacyTransport ? '' : 'muted'" :title="mcpSelectedProject?.codexTrusted ? '' : 'Codex 只对 trusted 项目读取 .codex/config.toml'"><input type="checkbox" x-model="mcpAdd.projectCodex" :disabled="!mcpSelectedProject?.codexTrusted || mcpLegacyTransport" @change="invalidateMCPPreview()" /> Codex 项目配置</label>
+                              <label :class="mcpLegacyTransport ? 'muted' : ''" title=".agents/mcp_config.json"><input type="checkbox" x-model="mcpAdd.projectAntigravity" :disabled="mcpLegacyTransport" @change="invalidateMCPPreview()" /> Antigravity · 工作区</label>
                             </div>
                           </template>
                         </div>
@@ -327,7 +327,7 @@
                       </template>
 
                       <div class="mcp-add-actions">
-                        <button class="secondary" @click="previewMCPApply()" :aria-busy="mcpAdd.previewing" :disabled="mcpAdd.previewing">预览变更</button>
+                        <button class="secondary" @click="previewMCPApply()" :aria-busy="mcpAdd.previewing" :disabled="mcpAdd.previewing || mcpAdd.applying">预览变更</button>
                         <button class="btn-primary" @click="applyMCPForm()" :disabled="!mcpAdd.plan?.canApply || mcpAdd.applying" :aria-busy="mcpAdd.applying" x-text="mcpAdd.plan ? '确认写入' : '先预览再写入'"></button>
                       </div>
                     </div>

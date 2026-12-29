@@ -40,12 +40,12 @@ func (a *App) GetAntigravityStatus() agent.AssistantCLIStatus { return agent.Ant
 
 // GetAntigravityUsage reports live quota windows for each Antigravity model group.
 func (a *App) GetAntigravityUsage() ([]agent.AntigravityUsageGroup, error) {
-	return agent.FetchAntigravityUsage(a.ctx)
+	return agent.FetchAntigravityUsage(a.runtimeContext())
 }
 
 // InstallAssistantCLI installs a missing assistant CLI and verifies its version.
 func (a *App) InstallAssistantCLI(name string) (string, error) {
-	return agent.InstallAssistantCLI(a.ctx, name)
+	return agent.InstallAssistantCLI(a.runtimeContext(), name)
 }
 
 func (a *App) GetAntigravityConfig() (agent.AntigravityConfig, error) {
@@ -69,16 +69,16 @@ func (a *App) RemoveAntigravityTrustedWorkspace(path, revision string) (agent.An
 }
 
 func (a *App) AntigravityRemoteControl(action string) (agent.AntigravityRemoteStatus, error) {
-	return agent.AntigravityRemoteControl(a.ctx, action)
+	return agent.AntigravityRemoteControl(a.runtimeContext(), action)
 }
 
 func (a *App) UpdateAntigravityCLI() (string, error) {
 	defer macos.InvalidateCLICache()
-	return agent.UpdateAntigravityCLI(a.ctx)
+	return agent.UpdateAntigravityCLI(a.runtimeContext())
 }
 
 func (a *App) ListAntigravityModels() ([]string, error) {
-	return agent.ListAntigravityModels(a.ctx)
+	return agent.ListAntigravityModels(a.runtimeContext())
 }
 
 // GetClaudeSettings returns the raw JSON content of ~/.claude/settings.json.
@@ -153,6 +153,9 @@ func (a *App) DeleteCodexPreset(id string) error {
 
 // GetAntigravityPresets seeds defaults once, including across restarts.
 func (a *App) GetAntigravityPresets() ([]config.AntigravityPreset, error) {
+	if err := a.waitConfigReady(); err != nil {
+		return nil, err
+	}
 	a.configMu.Lock()
 	defer a.configMu.Unlock()
 	next := a.GetConfig()
@@ -209,6 +212,9 @@ func codexPresets(cfg *config.Config) (*[]config.AgentPreset, *bool) {
 func (a *App) getAgentPresets(fields func(*config.Config) (*[]config.AgentPreset, *bool),
 	defaults func() []config.AgentPreset, migrate func([]config.AgentPreset) ([]config.AgentPreset, bool),
 ) []config.AgentPreset {
+	if err := a.waitConfigReady(); err != nil {
+		return defaults()
+	}
 	a.configMu.Lock()
 	defer a.configMu.Unlock()
 	next := a.GetConfig()

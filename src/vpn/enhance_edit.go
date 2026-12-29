@@ -165,6 +165,7 @@ func (m Manager) PreviewEnhanceEdit(file, content string) (EnhanceEditPreview, e
 
 // ApplyEnhanceEdit re-validates, hot-reloads when exact, then writes the file.
 func (m Manager) ApplyEnhanceEdit(file, content string) (RulesSaveResult, error) {
+	defer m.beginStatusChange()()
 	res := RulesSaveResult{Issues: []RuleIssue{}, Warnings: []string{}}
 	p, after, t, err := m.prepareEnhanceEdit(file, content)
 	if err != nil {

@@ -165,10 +165,11 @@
               </div>
 
               <!-- 最近报错 -->
-              <div class="ai-dash-card ai-dash-card-wide" role="button" tabindex="0" @click="openAITraceLog()" @keydown.enter.prevent="openAITraceLog()" @keydown.space.prevent="openAITraceLog()">
+              <div class="ai-dash-card ai-dash-card-wide">
                 <div class="ai-dash-head">
                   <span class="ai-dash-icon">📡</span>
                   <span class="ai-dash-title">最近 AI 报错</span>
+                  <button type="button" class="btn-sm ai-dash-log-button" @click="openAITraceLog()">查看调用日志</button>
                 </div>
                 <div class="ai-dash-body">
                   <template x-if="recentTraceErrors.length === 0">
@@ -178,7 +179,8 @@
                     <div class="ai-dash-err-line">
                       <span class="ai-dash-err-op" :title="t.op" x-text="aiOpLabel(t.op)"></span>
                       <span class="muted text-xs" x-text="t.at"></span>
-                      <button class="btn-sm" @click="openRecentTraceError(t)">查看详情</button>
+                      <button type="button" class="btn-sm ai-dash-detail-button" @click="openRecentTraceError(t)"
+                        :aria-label="'查看详情：' + aiOpLabel(t.op) + ' · ' + t.at">查看详情</button>
                     </div>
                   </template>
                 </div>

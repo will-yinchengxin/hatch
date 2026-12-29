@@ -115,6 +115,7 @@ var rulesWriteMu sync.Mutex
 // writes the enhancement files (with backups). When the core is not running the
 // files are still written and take effect on Clash Verge's next start.
 func (m Manager) SaveRules(d RulesDraft) (RulesSaveResult, error) {
+	defer m.beginStatusChange()()
 	rulesWriteMu.Lock()
 	defer rulesWriteMu.Unlock()
 	res := RulesSaveResult{Issues: []RuleIssue{}, Warnings: []string{}}

@@ -166,7 +166,7 @@
   transition: border-color 0.15s;
 }
 .se-ai-input:focus { border-color: var(--primary); }
-.se-ai-input::placeholder { color: var(--text-dim); }
+.se-ai-input::placeholder { color: var(--text-muted); }
 
 .se-ai-btn {
   height: 30px;
@@ -249,7 +249,7 @@
 .se-footer-hint {
   margin-left: auto;
   font-size: 11px;
-  color: var(--text-dim);
+  color: var(--text-muted);
 }
 
 /* AI textarea (multiline instruction) inside se-ai-bar */

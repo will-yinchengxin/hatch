@@ -206,10 +206,13 @@ func ImportAttachment(sourcePath, label, kind, filesDir string) (Attachment, err
 	if err != nil {
 		return Attachment{}, err
 	}
-	if info.IsDir() {
+	if !info.Mode().IsRegular() {
 		return Attachment{}, fmt.Errorf("附件必须是文件或 URL")
 	}
 	monthDir := filepath.Join(filesDir, time.Now().Format("2006-01"))
+	if err := fsutil.CheckDirPath(monthDir); err != nil {
+		return Attachment{}, err
+	}
 	if err := os.MkdirAll(monthDir, 0o755); err != nil {
 		return Attachment{}, err
 	}
@@ -239,6 +242,45 @@ func ImportAttachment(sourcePath, label, kind, filesDir string) (Attachment, err
 		Size:        info.Size(),
 		CreatedAt:   time.Now().Unix(),
 	}, nil
+}
+
+// Copy outside the store lock. Recheck the ID at commit so a concurrent
+// delete wins and unrelated edits made during the copy are preserved.
+func (s *Store) ImportAndAttachMemoFile(id, src, title, kind, root string) (Item, error) {
+	s.mu.RLock()
+	_, ok := s.memoIndex[id]
+	blocked := s.readOnly
+	s.mu.RUnlock()
+	if blocked != nil {
+		return Item{}, blocked
+	}
+	if !ok {
+		return Item{}, fmt.Errorf("memo not found: %s", id)
+	}
+	att, err := ImportAttachment(src, title, kind, root)
+	if err != nil {
+		return Item{}, err
+	}
+	return s.attachImported(id, att, root)
+}
+
+func (s *Store) attachImported(id string, att Attachment, root string) (Item, error) {
+	item, err := s.UpdateMemo(id, func(item *Item) error {
+		item.Attachments = append(item.Attachments, att)
+		item.UpdatedAt = time.Now().Unix()
+		return nil
+	})
+	if err != nil && managedCopy(att, root) {
+		root = filepath.Clean(root)
+		cleanup := checkManaged(att.ManagedPath, root)
+		if cleanup == nil {
+			cleanup = os.Remove(att.ManagedPath)
+		}
+		if !os.IsNotExist(cleanup) {
+			err = errors.Join(err, cleanup)
+		}
+	}
+	return item, err
 }
 
 // OpenTarget returns where an attachment should be opened from.
@@ -321,11 +363,8 @@ func (s *Store) CleanupAttachmentsChecked(filesDir string, retainDays int) (int,
 func (s *Store) DeleteAttachment(id, attachmentID, root string) (Item, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	for i, v := range s.data.Memos {
-		if v.ID != id {
-			continue
-		}
-		item := cloneItem(v)
+	if i, ok := s.memoIndex[id]; ok {
+		item := cloneItem(s.data.Memos[i])
 		var removed []Attachment
 		item.Attachments = slices.DeleteFunc(item.Attachments, func(att Attachment) bool {
 			if att.ID != attachmentID {

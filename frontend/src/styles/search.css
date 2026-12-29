@@ -3,6 +3,7 @@
   position: fixed;
   top: 54px;
   right: 16px;
+  width: min(340px, calc(100% - 32px));
   z-index: var(--z-search);
 }
 
@@ -12,25 +13,25 @@
   border-radius: var(--radius);
   box-shadow: var(--shadow-md);
   padding: 10px 12px;
-  min-width: 340px;
-  max-width: 480px;
 }
 
 .search-bar-row {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 6px;
 }
 
 .search-bar-replace-row {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 6px;
   margin-top: 8px;
 }
 
 .search-bar-input {
-  flex: 1;
+  flex: 1 1 110px;
   height: 30px;
   padding: 0 10px;
   border: 1px solid var(--border);
@@ -41,6 +42,7 @@
   font-family: var(--font-mono);
   outline: none;
   min-width: 0;
+  margin: 0;
 }
 
 .search-bar-input:focus {
@@ -60,9 +62,10 @@
   color: var(--red);
 }
 
-.search-bar-btn {
+button.search-bar-btn {
   height: 28px;
   min-width: 28px;
+  min-height: 28px;
   padding: 0 8px;
   border: 1px solid var(--border);
   border-radius: var(--radius-xs);
@@ -73,7 +76,7 @@
   white-space: nowrap;
 }
 
-.search-bar-btn:hover:not(:disabled) {
+button.search-bar-btn:hover:not(:disabled) {
   background: var(--surface-3);
   border-color: var(--border-light);
 }
@@ -83,15 +86,18 @@
   cursor: default;
 }
 
-.search-bar-btn.active {
+button.search-bar-btn.active,
+button.search-bar-btn.active:hover:not(:disabled) {
   background: var(--primary-dim);
   border-color: var(--primary);
   color: var(--primary);
 }
 
-.search-bar-close {
+button.search-bar-close {
   height: 28px;
   width: 28px;
+  min-height: 28px;
+  padding: 0;
   border: none;
   background: transparent;
   color: var(--text-muted);
@@ -103,7 +109,7 @@
   justify-content: center;
 }
 
-.search-bar-close:hover {
+button.search-bar-close:hover:not(:disabled) {
   background: var(--surface-3);
   color: var(--text);
 }
@@ -151,4 +157,4 @@
 .clearable-search:has(.lb-search) { flex: 0 1 220px; }
 .clearable-search:has(.lb-search) .lb-search,
 .vpn-live-tools .clearable-search > input { width: 100%; }
-.search-bar-row .clearable-search { flex: 1 1 0; }
+.search-bar-row .clearable-search { flex: 1 1 110px; }

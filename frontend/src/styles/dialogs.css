@@ -7,6 +7,8 @@
 .ai-mcp-section .section-header-row {
   flex-wrap: wrap;
 }
+.modal-scroll-locked { overflow-y: hidden; }
+
 .modal-backdrop {
   position: fixed;
   inset: 0;
@@ -117,7 +119,7 @@
 /* ── Delete confirmation modal ── */
 
 /* ── Filled danger button (primary destructive) ── */
-.btn-danger-fill {
+button.btn-danger-fill {
   display: inline-flex;
   align-items: center;
   gap: 6px;
@@ -131,15 +133,11 @@
   cursor: pointer;
   transition: background 0.15s, border-color 0.15s;
 }
-.btn-danger-fill:hover {
+button.btn-danger-fill:hover:not(:disabled) {
   background: #a03830;
   border-color: #a03830;
+  color: var(--primary-text);
 }
-.btn-danger-fill:focus-visible {
-  outline: 2px solid rgba(185,76,63,0.45);
-  outline-offset: 2px;
-}
-
 @media (max-width: 980px) {
   .mcp-form-grid,
   .mcp-stdio-fields {

@@ -6,6 +6,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"fmt"
+	"hash/fnv"
 	"os"
 	"path/filepath"
 	"strings"
@@ -160,11 +161,12 @@ func CleanRunHistory(runsDir string) string {
 }
 
 // PIDLock coordinates managers sharing a PID file with stale-file cleanup.
-var pidLocks sync.Map
+var pidLocks [64]sync.Mutex
 
 func PIDLock(path string) *sync.Mutex {
-	v, _ := pidLocks.LoadOrStore(filepath.Clean(path), new(sync.Mutex))
-	return v.(*sync.Mutex)
+	h := fnv.New32a()
+	_, _ = h.Write([]byte(filepath.Clean(path)))
+	return &pidLocks[h.Sum32()%uint32(len(pidLocks))]
 }
 
 // CheckPIDDir prevents following a planted symlink in the shared /tmp directory.

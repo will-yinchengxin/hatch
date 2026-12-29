@@ -431,6 +431,10 @@ type TraceSummary struct {
 	DurationMs int64  `json:"durationMs"`
 }
 
+func (t Trace) LiveSummary() TraceSummary {
+	return TraceSummary{"live:" + strconv.FormatInt(t.ID, 10), t.At, t.Op, t.Model, t.Error != "", t.DurationMs}
+}
+
 type TracePage struct {
 	Items      []TraceSummary `json:"items"`
 	HasMore    bool           `json:"hasMore"`
@@ -583,6 +587,32 @@ func ReadTraceSummaries(dir string, retain, limit int, beforeID string) (TracePa
 func ReadTraceByID(dir string, retain int, id string) (*TraceEntry, error) {
 	disk.Lock()
 	defer disk.Unlock()
+	// Live events precede offset assignment by the async writer. Resolve
+	// an evicted live ID using only the retained daily metadata indexes.
+	if sequence, live := strings.CutPrefix(id, "live:"); live {
+		if _, err := strconv.ParseInt(sequence, 10, 64); err != nil {
+			return nil, os.ErrInvalid
+		}
+		now := time.Now()
+		for i := 0; i < retain && strings.HasPrefix(id, "live:"); i++ {
+			day, err := loadDay(dir, now.AddDate(0, 0, -i).Format("2006-01-02"))
+			if os.IsNotExist(err) {
+				continue
+			}
+			if err != nil {
+				return nil, err
+			}
+			for j := len(day.rows) - 1; j >= 0; j-- {
+				if strings.HasSuffix(day.rows[j].summary.ID, ":"+sequence) {
+					id = day.rows[j].summary.ID
+					break
+				}
+			}
+		}
+		if strings.HasPrefix(id, "live:") {
+			return nil, os.ErrNotExist
+		}
+	}
 	date, rest, _ := strings.Cut(id, ":")
 	rawOffset, _, _ := strings.Cut(rest, ":")
 	offset, err := strconv.ParseInt(rawOffset, 10, 64)

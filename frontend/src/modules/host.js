@@ -44,6 +44,7 @@ const hostAlertRanges = [
 export function hostState() {
   const processReads = createKeyedLoader();
   let processLoads = 0;
+  let processView, portView;
   let processesSettling = false;
   return {
     hostSubTab: 'overview',
@@ -81,6 +82,7 @@ export function hostState() {
     hostCleanupResults: [],
     hostPorts: null,
     hostPortsBusy: false,
+    hostPortsError: '',
     hostIncludeUDP: false,
     hostPortSearch: '',
     hostProcesses: null,
@@ -756,8 +758,9 @@ export function hostState() {
     async hostLoadPorts() {
       if (this.hostPortsBusy) return;
       this.hostPortsBusy = true;
+      this.hostPortsError = '';
       try { this.hostPorts = (await GetHostPortsByProtocol(this.hostIncludeUDP)) || []; }
-      catch (error) { this.showError('端口读取失败：' + error); }
+      catch (error) { this.hostPortsError = '端口读取失败：' + error; }
       finally { this.hostPortsBusy = false; }
     },
     async hostNetworkTest() {
@@ -772,9 +775,14 @@ export function hostState() {
     },
     get hostFilteredPorts() {
       const query = this.hostPortSearch.toLowerCase().trim();
-      return (this.hostPorts || []).filter(port =>
-        (this.hostIncludeUDP || port.protocol === 'TCP') && [port.address, port.process, port.pid, port.service, port.protocol]
-          .some(value => String(value || '').toLowerCase().includes(query)));
+      const { hostPorts: rows, hostIncludeUDP: udp } = this;
+      if (!portView || portView.rows !== rows || portView.query !== query || portView.udp !== udp) {
+        const filtered = (rows || []).filter(port =>
+          (udp || port.protocol === 'TCP') && [port.address, port.process, port.pid, port.service, port.protocol]
+            .some(value => String(value || '').toLowerCase().includes(query)));
+        portView = { rows, query, udp, filtered };
+      }
+      return portView.filtered;
     },
 
     hostOpenPort(port) {
@@ -813,9 +821,13 @@ export function hostState() {
       const query = this.hostProcessSearch.toLowerCase().trim();
       const key = this.hostProcessSort;
       const rows = this.hostUsesFullProcesses ? this.hostAllProcesses : this.hostProcesses;
-      return (rows || []).filter(row =>
-        [row.name, row.command, row.pid].some(value => String(value || '').toLowerCase().includes(query)))
-        .sort((a, b) => b[key] - a[key] || a.pid - b.pid).slice(0, 30);
+      if (!processView || processView.rows !== rows || processView.query !== query || processView.sort !== key) {
+        const filtered = (rows || []).filter(row =>
+          [row.name, row.command, row.pid].some(value => String(value || '').toLowerCase().includes(query)))
+          .sort((a, b) => b[key] - a[key] || a.pid - b.pid).slice(0, 30);
+        processView = { rows, query, sort: key, filtered };
+      }
+      return processView.filtered;
     },
 
     async hostTerminate(row, port = false) {

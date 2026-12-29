@@ -29,6 +29,9 @@ func (a *App) MakeScriptsExecutable(candidates []scanner.ExecCandidate) (int, er
 }
 
 func (a *App) CreateSampleScript(dirPath string) (string, error) {
+	if err := a.waitConfigReady(); err != nil {
+		return "", err
+	}
 	a.configMu.Lock()
 	defer a.configMu.Unlock()
 	var path string
@@ -106,6 +109,9 @@ func (a *App) TrashScriptFile(path string) (string, error) {
 }
 
 func (a *App) trashScriptFile(path string, move func(string) (string, error)) (string, error) {
+	if err := a.waitReady(); err != nil {
+		return "", err
+	}
 	a.mu.RLock()
 	inside := false
 	for _, d := range a.cfg.Directories {

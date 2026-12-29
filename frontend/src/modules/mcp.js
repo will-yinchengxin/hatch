@@ -262,7 +262,7 @@ export function mcpState() {
         form: this.blankMCPForm(),
         targets: { 'claude:user': this.mcpFilter !== 'antigravity', 'codex:user': false, 'antigravity:user': this.mcpFilter === 'antigravity' },
         project: '', projectLocal: false, projectShared: false, projectCodex: false, projectAntigravity: false,
-        plan: null, previewing: false, applying: false, reveal: {},
+        plan: null, previewSeq: 0, previewSnapshot: '', previewing: false, applying: false, reveal: {},
       };
       this.mcpAddSnapshot = this.mcpDraftSnapshot();
     },
@@ -353,9 +353,17 @@ export function mcpState() {
       return ['sse', 'ws'].includes(this.mcpAdd?.form.transport);
     },
 
+    invalidateMCPPreview() {
+      const a = this.mcpAdd;
+      a.previewSeq++;
+      a.previewing = false;
+      a.plan = null;
+      a.previewSnapshot = '';
+    },
+
     onMCPTransportChange() {
       const a = this.mcpAdd;
-      a.plan = null;
+      this.invalidateMCPPreview();
       if (!this.mcpLegacyTransport) return;
       a.targets['codex:user'] = false;
       a.targets['antigravity:user'] = false;
@@ -366,9 +374,11 @@ export function mcpState() {
     async parseMCPPaste() {
       const a = this.mcpAdd;
       if (!a || !a.pasteText.trim()) { this.showError('请先粘贴内容'); return; }
+      const seq = a.previewSeq;
       a.parsing = true;
       try {
         const res = await ParseMCPInput(a.pasteText);
+        if (this.mcpAdd !== a || seq !== a.previewSeq || a.applying) return;
         a.parseNotes = res.notes || [];
         this.loadMCPDrafts(res.drafts || []);
         a.tab = 'form';
@@ -403,9 +413,11 @@ export function mcpState() {
 
     async lookupMCPRegistry(name) {
       const a = this.mcpAdd;
+      const seq = a.previewSeq;
       a.registryBusy = true;
       try {
         const drafts = await LookupMCPRegistry(name);
+        if (this.mcpAdd !== a || seq !== a.previewSeq || a.applying) return;
         this.loadMCPDrafts(drafts || []);
         a.tab = 'form';
       } catch (err) {
@@ -416,12 +428,14 @@ export function mcpState() {
     addMCPFormRow(kind) {
       const f = this.mcpAdd?.form;
       if (!f) return;
+      this.invalidateMCPPreview();
       f[kind] = [...(f[kind] || []), { key: '', value: '', secret: false, required: false, desc: '' }];
     },
 
     removeMCPFormRow(kind, idx) {
       const f = this.mcpAdd?.form;
       if (!f) return;
+      this.invalidateMCPPreview();
       f[kind] = f[kind].filter((_, i) => i !== idx);
     },
 
@@ -490,25 +504,39 @@ export function mcpState() {
 
     async previewMCPApply() {
       const a = this.mcpAdd;
-      if (!a || a.applying || a.previewing) return;
+      if (!a || a.applying) return;
+      this.invalidateMCPPreview();
+      const seq = a.previewSeq;
       const req = this.mcpApplyRequest();
+      const snapshot = JSON.stringify(req);
       if (!req.targets.length) { this.showError('请至少选择一个写入位置'); return; }
       a.previewing = true;
       try {
-        a.plan = await PreviewMCPApply(req);
+        const plan = await PreviewMCPApply(JSON.parse(snapshot));
+        if (a !== this.mcpAdd || seq !== a.previewSeq || snapshot !== JSON.stringify(this.mcpApplyRequest())) return;
+        a.previewSnapshot = snapshot;
+        a.plan = plan;
       } catch (err) {
-        this.showError(`预览失败: ${err}`);
-      } finally { a.previewing = false; }
+        if (a === this.mcpAdd && seq === a.previewSeq) this.showError(`预览失败: ${err}`);
+      } finally {
+        if (seq === a.previewSeq) a.previewing = false;
+      }
     },
 
     async applyMCPForm() {
       const a = this.mcpAdd;
-      if (!a?.plan?.canApply || a.applying || a.previewing) return;
-      const req = this.mcpApplyRequest();
+      if (!a || a.applying || a.previewing) return;
+      if (!a.plan?.canApply || a.previewSnapshot !== JSON.stringify(this.mcpApplyRequest())) {
+        this.invalidateMCPPreview();
+        this.showError('配置或写入目标已变化，请重新预览');
+        return;
+      }
+      const req = JSON.parse(a.previewSnapshot);
+      const plan = a.plan;
       a.applying = true;
       try {
         await ApplyMCP(req);
-        this.showSuccess(`「${req.name}」已写入 ${a.plan.items.map(i => i.label).join('、')}`);
+        this.showSuccess(`「${req.name}」已写入 ${plan.items.map(i => i.label).join('、')}`);
         this.mcpAdd = null;
         if (!(await this.loadMCP(false, { afterWrite: true }))) return;
         // Probe right away so the user sees whether it actually starts.
@@ -524,7 +552,7 @@ export function mcpState() {
         }
       } catch (err) {
         this.showError(`写入失败: ${err}`);
-      } finally { if (this.mcpAdd) this.mcpAdd.applying = false; }
+      } finally { a.applying = false; }
     },
 
     mcpLocKey(loc) {

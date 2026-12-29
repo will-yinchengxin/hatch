@@ -13,6 +13,9 @@ import (
 
 // skillStore opens the configured (or default) SKILL.md master store.
 func (a *App) skillStore() (skills.Store, error) {
+	if err := a.waitReady(); err != nil {
+		return skills.Store{}, err
+	}
 	a.mu.RLock()
 	dir := a.cfg.SkillsDir
 	a.mu.RUnlock()

@@ -17,6 +17,7 @@ import (
 // Every method delegates to vpn.Manager built from the two configured dirs.
 
 func (a *App) vpn() vpn.Manager {
+	a.waitReady()
 	a.mu.RLock()
 	defer a.mu.RUnlock()
 	return vpn.Manager{AppDir: a.cfg.VPNAppDir, BackupDir: a.cfg.VPNBackupDir}
@@ -101,7 +102,7 @@ func (a *App) SuggestVPNRuleChange(instruction string, draft vpn.RulesDraft) (vp
 	if err != nil {
 		return vpn.RuleAIPreview{}, err
 	}
-	return a.vpn().SuggestRuleChange(a.ctx, instruction, draft, prompts.VPNRuleChange,
+	return a.vpn().SuggestRuleChange(a.runtimeContext(), instruction, draft, prompts.VPNRuleChange,
 		func(ctx context.Context, sysPrompt, userPrompt string) (string, error) {
 			return a.callAIOpContext(ctx, prompts.OpSuggestVPNRuleChange, ai, sysPrompt, userPrompt)
 		})
@@ -119,7 +120,7 @@ func (a *App) SuggestVPNEnhanceEdit(file, instruction string) (vpn.EnhanceEditPr
 	if err != nil {
 		return vpn.EnhanceEditPreview{}, err
 	}
-	return a.vpn().SuggestEnhanceEdit(a.ctx, file, instruction, prompts.VPNEnhanceEdit,
+	return a.vpn().SuggestEnhanceEdit(a.runtimeContext(), file, instruction, prompts.VPNEnhanceEdit,
 		func(ctx context.Context, sysPrompt, userPrompt string) (string, error) {
 			return a.callAIOpContext(ctx, prompts.OpSuggestVPNEnhanceEdit, ai, sysPrompt, userPrompt)
 		})
@@ -174,11 +175,11 @@ func (a *App) OpenVPNBackupDir() error {
 }
 
 func (a *App) PickVPNDirectory() (string, error) {
-	return runtime.OpenDirectoryDialog(a.ctx, runtime.OpenDialogOptions{Title: "选择 VPN 目录"})
+	return runtime.OpenDirectoryDialog(a.runtimeContext(), runtime.OpenDialogOptions{Title: "选择 VPN 目录"})
 }
 
 func (a *App) PickVPNBackupZip() (string, error) {
-	return runtime.OpenFileDialog(a.ctx, runtime.OpenDialogOptions{
+	return runtime.OpenFileDialog(a.runtimeContext(), runtime.OpenDialogOptions{
 		Title:   "选择 VPN 备份",
 		Filters: []runtime.FileFilter{{DisplayName: "ZIP 备份", Pattern: "*.zip"}},
 	})

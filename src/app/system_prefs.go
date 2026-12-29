@@ -4,6 +4,8 @@ import (
 	"context"
 	"fmt"
 	"maps"
+	"sync"
+	"time"
 
 	"hatch/core/config"
 	"hatch/core/fsutil"
@@ -18,12 +20,16 @@ type StartupStatus struct {
 }
 
 func (a *App) GetStartupStatus() StartupStatus {
+	if err := a.waitReady(); err != nil {
+		return StartupStatus{ConfigReadOnly: true}
+	}
 	a.mu.RLock()
 	defer a.mu.RUnlock()
 	return StartupStatus{ConfigReadOnly: a.configReadOnly, RecoveryRequired: a.recoveryRequired}
 }
 
 func (a *App) GetPreferences() config.Preferences {
+	a.waitReady()
 	a.mu.RLock()
 	defer a.mu.RUnlock()
 	if a.cfg == nil {
@@ -57,17 +63,19 @@ func pickerOptions(title, defaultDir, filterLabel, patterns string) wailsRuntime
 }
 
 func (a *App) PickDirectory(title, defaultDir string) (string, error) {
-	if a.ctx == nil {
+	ctx := a.runtimeContext()
+	if ctx == nil {
 		return "", fmt.Errorf("窗口尚未就绪")
 	}
-	return wailsRuntime.OpenDirectoryDialog(a.ctx, pickerOptions(title, defaultDir, "", ""))
+	return wailsRuntime.OpenDirectoryDialog(ctx, pickerOptions(title, defaultDir, "", ""))
 }
 
 func (a *App) PickFile(title, defaultDir, filterLabel, patterns string) (string, error) {
-	if a.ctx == nil {
+	ctx := a.runtimeContext()
+	if ctx == nil {
 		return "", fmt.Errorf("窗口尚未就绪")
 	}
-	return wailsRuntime.OpenFileDialog(a.ctx, pickerOptions(title, defaultDir, filterLabel, patterns))
+	return wailsRuntime.OpenFileDialog(ctx, pickerOptions(title, defaultDir, filterLabel, patterns))
 }
 
 type BackgroundActivity struct {
@@ -79,6 +87,7 @@ type BackgroundActivity struct {
 }
 
 func (a *App) GetBackgroundActivity() BackgroundActivity {
+	a.waitReady()
 	a.mu.RLock()
 	sch := a.sched
 	services := maps.Clone(a.services)
@@ -107,8 +116,114 @@ func (a *App) GetBackgroundActivity() BackgroundActivity {
 
 func (a *App) QuitApp() {
 	if a.forceQuit.CompareAndSwap(false, true) {
-		a.quitRuntime(a.ctx)
+		a.quitRuntime(a.runtimeContext())
 	}
+}
+
+// Each window opts into draft checks only after installing its JS listener.
+// Wails dispatches event callbacks in separate goroutines, including HMR teardown.
+type closeGuard struct {
+	mu       sync.Mutex
+	revision float64
+	ready    bool
+	native   bool
+	sequence uint64
+	pending  uint64
+	deadline time.Time
+	emit     func(context.Context, string, ...any)
+}
+
+func (g *closeGuard) setReady(data ...any) {
+	if len(data) != 2 {
+		return
+	}
+	ready, ok := data[0].(bool)
+	revision, valid := data[1].(float64)
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if ok && valid && revision > g.revision {
+		g.ready, g.revision = ready, revision
+	}
+}
+
+// Wails decodes numeric event arguments as float64. A late response must
+// never approve a different request, including after native recovery.
+func (g *closeGuard) reply(a *App, data ...any) bool {
+	if len(data) != 2 {
+		return false
+	}
+	id, ok := data[0].(float64)
+	state, valid := data[1].(string)
+	g.mu.Lock()
+	now := time.Now()
+	if !ok || !valid || g.pending == 0 || id != float64(g.pending) || !now.Before(g.deadline) {
+		g.mu.Unlock()
+		return false
+	}
+	switch state {
+	case "ack":
+		// Bound even an acknowledged request if the webview freezes.
+		g.deadline = now.Add(time.Minute)
+	case "cancel":
+		g.pending = 0
+	case "approve":
+		// Mark completion before calling Wails, which can reenter beforeClose.
+		g.pending, g.native = 0, true
+	default:
+		g.mu.Unlock()
+		return false
+	}
+	g.mu.Unlock()
+	if state == "approve" {
+		a.QuitApp()
+	}
+	return true
+}
+
+func (g *closeGuard) beforeClose(ctx context.Context, a *App) bool {
+	if a.forceQuit.Load() {
+		return false
+	}
+	g.mu.Lock()
+	if g.native || (g.pending != 0 && time.Now().Before(g.deadline)) {
+		g.mu.Unlock()
+		return true
+	}
+	expired := g.pending
+	g.native, g.pending = true, 0
+	g.mu.Unlock()
+	defer func() {
+		g.mu.Lock()
+		g.native = false
+		g.mu.Unlock()
+	}()
+
+	if expired != 0 {
+		if g.emit != nil {
+			g.emit(ctx, "app:close-guard-expired", expired)
+		}
+		const quit, cancel = "直接退出", "取消"
+		answer, err := a.confirmClose(ctx, wailsRuntime.MessageDialogOptions{
+			Type: wailsRuntime.QuestionDialog, Title: "草稿检查未完成",
+			Message: "Hatch 未收到草稿检查结果。直接退出可能丢失未保存的修改，仍要退出吗？",
+			Buttons: []string{quit, cancel}, DefaultButton: cancel, CancelButton: cancel,
+		})
+		return err != nil || answer != quit
+	}
+	if a.beforeClose(ctx) {
+		return true
+	}
+	g.mu.Lock()
+	if !g.ready || a.forceQuit.Load() {
+		g.mu.Unlock()
+		return false
+	}
+	g.sequence++
+	id := g.sequence
+	g.pending, g.deadline = id, time.Now().Add(3*time.Second)
+	g.mu.Unlock()
+	g.emit(ctx, "app:before-close-quit", id)
+	return true
 }
 
 func (a *App) beforeClose(ctx context.Context) bool {

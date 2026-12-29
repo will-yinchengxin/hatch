@@ -163,7 +163,14 @@ func cliVersion(path string) (string, error) {
 
 // LoginShellPATH returns $PATH as seen by a login zsh.
 func LoginShellPATH() (string, error) {
-	out, err := exec.Command("/bin/zsh", "-l", "-c", "echo $PATH").Output()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "/bin/zsh", "-l", "-c", "echo $PATH")
+	cmd.WaitDelay = time.Second
+	out, err := cmd.Output()
+	if ctx.Err() != nil {
+		return "", ctx.Err()
+	}
 	if err != nil {
 		return "", err
 	}

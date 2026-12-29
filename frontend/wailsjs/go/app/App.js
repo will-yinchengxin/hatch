@@ -462,6 +462,10 @@ export function GetVPNSubscriptions() {
   return window['go']['app']['App']['GetVPNSubscriptions']();
 }
 
+export function ImportAndAttachMemoFile(arg1, arg2, arg3, arg4) {
+  return window['go']['app']['App']['ImportAndAttachMemoFile'](arg1, arg2, arg3, arg4);
+}
+
 export function ImportBackup(arg1) {
   return window['go']['app']['App']['ImportBackup'](arg1);
 }

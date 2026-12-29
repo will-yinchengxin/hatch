@@ -99,7 +99,7 @@
                       <span class="wb-group-count" x-text="g.items.length"></span>
                     </div>
                     <template x-for="s in g.items" :key="g.key + s.path">
-                      <button class="wb-item" :class="{ active: wbSelected===s.path }" @click="if (await wbSelect(s)) scrollStackedDetail('.wb-detail')" :title="s.path">
+                      <button class="wb-item" :class="{ active: wbSelected===s.path && wbActiveGroup===g.key }" @click="if (await wbSelect(s, undefined, g.key)) scrollStackedDetail('.wb-detail')" :title="s.path">
                         <span class="wb-item-dot" :class="wbStatusClass(s)"></span>
                         <span class="wb-item-main">
                           <span class="wb-item-name" x-text="s.name"></span>
@@ -244,13 +244,13 @@
                           <template x-if="!runningSet[wbCurrent.path] && scriptExitCodes[wbCurrent.path] !== undefined">
                             <span :class="scriptExitCodes[wbCurrent.path]===0 ? 'log-status-ok' : 'log-status-err'" x-text="scriptExitCodes[wbCurrent.path]===0 ? '✓ 成功 · exit 0' : '✗ 失败 · exit ' + scriptExitCodes[wbCurrent.path]"></span>
                           </template>
-                          <span class="log-status-default" x-show="!runningSet[wbCurrent.path] && scriptExitCodes[wbCurrent.path] === undefined" x-text="logLines(wbCurrent.path).length ? logLines(wbCurrent.path).length + ' 行输出' : '输出'"></span>
+                          <span class="log-status-default" x-show="!runningSet[wbCurrent.path] && scriptExitCodes[wbCurrent.path] === undefined" x-text="wbLogRows.length ? wbLogRows.length + ' 行输出' : '输出'"></span>
                           <span class="wb-console-actions">
-                            <button class="icon-btn" @click="copyToClipboard(logLines(wbCurrent.path).map(l => l.line).join('\n'), '输出')" :disabled="!logLines(wbCurrent.path).length" title="复制输出" aria-label="复制输出">⧉</button>
-                            <button class="icon-btn" @click="clearLog(wbCurrent.path)" :disabled="!logLines(wbCurrent.path).length" title="清空" aria-label="清空">✕</button>
+                            <button class="icon-btn" @click="copyToClipboard(wbLogRows.map(l => l.line).join('\n'), '输出')" :disabled="!wbLogRows.length" title="复制输出" aria-label="复制输出">⧉</button>
+                            <button class="icon-btn" @click="clearLog(wbCurrent.path)" :disabled="!wbLogRows.length" title="清空" aria-label="清空">✕</button>
                           </span>
                         </div>
-                        <pre class="log-pre wb-console-pre" :id="'log-' + safeId(wbCurrent.path)"><template x-if="!logLines(wbCurrent.path).length"><span class="log-empty" x-text="runningSet[wbCurrent.path] ? '等待输出…' : '运行后输出显示在这里'"></span></template><template x-for="l in logLines(wbCurrent.path)" :key="l.key"><span :class="l.stream==='stderr' ? 'log-stderr' : 'log-stdout'" x-text="l.line + '\n'"></span></template></pre>
+                        <pre class="log-pre wb-console-pre" :id="'log-' + safeId(wbCurrent.path)"><template x-if="!wbLogRows.length"><span class="log-empty" x-text="runningSet[wbCurrent.path] ? '等待输出…' : '运行后输出显示在这里'"></span></template><template x-for="l in wbLogRows" :key="l.key"><span :class="l.stream==='stderr' ? 'log-stderr' : 'log-stdout'" x-text="l.line + '\n'"></span></template></pre>
                       </div>
                     </template>
                   </div>
@@ -259,8 +259,8 @@
                   <div class="wb-pane" x-show="wbPane==='code'">
                     <div class="wb-ai-bar">
                       <span class="wb-ai-label">✦ AI</span>
-                      <input type="text" class="field-input" x-model="wbAI.instruction" placeholder="让 AI 修改：如「加参数校验」「失败时发通知」「改写成 python3」" @keydown.enter.prevent="wbAIGenerate()" :disabled="wbAI.busy || !!wbCode.blocked" />
-                      <button class="btn-sm active" @click="wbAIGenerate()" :aria-busy="wbAI.busy" :disabled="wbAI.busy || !!wbCode.blocked || !wbAI.instruction.trim()">生成修改</button>
+                      <input type="text" class="field-input" x-model="wbAI.instruction" placeholder="让 AI 修改：如「加参数校验」「失败时发通知」「改写成 python3」" @keydown.enter.prevent="wbAIGenerate()" :disabled="wbAI.busy || wbCode.status !== 'loaded'" />
+                      <button class="btn-sm active" @click="wbAIGenerate()" :aria-busy="wbAI.busy" :disabled="wbAI.busy || wbCode.status !== 'loaded' || !wbAI.instruction.trim()">生成修改</button>
                     </div>
                     <p class="field-hint" x-show="!aiReady">AI 未启用：请先在 ✦ AI → 连接 中配置。</p>
 
@@ -268,23 +268,29 @@
                       <div class="wb-diff">
                         <div class="wb-diff-head">
                           <strong>AI 建议的修改</strong>
-                          <span class="muted" x-text="'+' + wbAI.stats.add + ' / -' + wbAI.stats.del + ' 行'"></span>
+                          <span class="muted" x-text="wbAI.diff.truncated ? '改动过多' : '+' + wbAI.diff.stats.add + ' / -' + wbAI.diff.stats.del + ' 行'"></span>
                           <span class="wb-diff-actions">
                             <button class="btn-sm" @click="wbAIDiscard()">放弃</button>
-                            <button class="btn-sm active" @click="wbAIAccept()">采用到编辑器</button>
+                            <button class="btn-sm active" @click="wbAIAccept()" :disabled="wbCode.status !== 'loaded'">采用到编辑器</button>
                           </span>
                         </div>
-                        <pre class="wb-diff-body"><template x-for="(d, i) in wbAI.diff" :key="i"><span :class="'wb-diff-' + d.type" x-text="(d.type==='add' ? '+ ' : d.type==='del' ? '- ' : d.type==='gap' ? '  ' : '  ') + d.text + '\n'"></span></template></pre>
+                        <p class="muted" x-show="wbAI.diff.message || !wbAI.diff.changed" x-text="wbAI.diff.message || '没有改动'"></p>
+                        <pre class="wb-diff-body" x-show="wbDiffWindow.visible.length"><template x-for="(d, i) in wbDiffWindow.visible" :key="i"><span :class="'wb-diff-' + d.type" x-text="(d.type==='add' ? '+ ' : d.type==='del' ? '- ' : d.type==='gap' ? '  ' : '  ') + d.text + '\n'"></span></template></pre>
+                        <button type="button" class="btn-sm" x-show="wbDiffWindow.remaining" @click="wbAI.limit += diffPageSize" x-text="'显示更多（还有 ' + wbDiffWindow.remaining + ' 行）'"></button>
                       </div>
                     </template>
 
                     <div class="wb-editor">
                       <div class="wb-editor-bar">
-                        <span class="muted" x-text="wbCode.loading ? '读取中…' : wbCode.blocked ? '只读 · ' + formatBytes(wbCode.size) : (wbCodeDirty ? '● 未保存' : '已保存')"></span>
+                        <span class="muted" x-text="wbCode.loading ? '读取中…' : wbCode.status === 'error' ? '读取失败' : wbCode.blocked ? '只读 · ' + formatBytes(wbCode.size) : (wbCodeDirty ? '● 未保存' : '已保存')"></span>
                         <span class="wb-editor-actions" x-show="!wbCode.blocked">
-                          <button class="btn-sm" @click="wbRevertCode()" :disabled="!wbCodeDirty">还原</button>
-                          <button class="btn-sm active" @click="wbSaveCode()" :aria-busy="wbCode.saving" :disabled="!wbCodeDirty || wbCode.saving">保存 <kbd>⌘S</kbd></button>
+                          <button class="btn-sm" @click="wbRevertCode()" :disabled="wbCode.status !== 'loaded' || !wbCodeDirty">还原</button>
+                          <button class="btn-sm active" @click="wbSaveCode()" :aria-busy="wbCode.saving" :disabled="wbCode.status !== 'loaded' || !wbCodeDirty || wbCode.saving">保存 <kbd>⌘S</kbd></button>
                         </span>
+                      </div>
+                      <div class="wb-code-blocked" x-show="wbCode.status === 'error'" role="alert">
+                        <strong x-text="wbCode.error"></strong>
+                        <button class="btn-sm" @click="wbLoadCode(wbCurrent)">重新读取</button>
                       </div>
                       <div class="wb-code-blocked" x-show="wbCode.blocked">
                         <strong x-text="wbCode.blocked === 'binary' ? '这是二进制文件，无法作为文本显示' : '文件超过 1 MB，编辑器不加载以免卡顿'"></strong>
@@ -294,7 +300,7 @@
                           <button class="btn-sm active" @click="wbOpenPane('config')">去配置</button>
                         </div>
                       </div>
-                      <textarea class="wb-code" x-show="!wbCode.blocked" x-model="wbCode.content" spellcheck="false" @keydown.tab.prevent="wbInsertTab($event)"></textarea>
+                      <textarea class="wb-code" x-show="!wbCode.blocked && wbCode.status !== 'error'" :disabled="wbCode.status !== 'loaded'" x-model="wbCode.content" spellcheck="false" @keydown.tab.prevent="wbInsertTab($event)"></textarea>
                     </div>
                   </div>
 

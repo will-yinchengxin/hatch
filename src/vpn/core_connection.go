@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -122,7 +123,7 @@ func (m Manager) coreEndpoint(ctx context.Context, failed *coreEndpoint) (*coreE
 	var configPath, slot string
 	var fi os.FileInfo
 	if len(m.sockets) > 0 {
-		slot = "test:" + m.sockets[0]
+		slot = "test:" + m.AppDir + "\x00" + strings.Join(m.sockets, "\x00")
 		if m.AppDir != "" {
 			configPath = filepath.Join(m.AppDir, "clash-verge.yaml")
 		}
@@ -236,6 +237,9 @@ func (m Manager) requestAPI(method, path string, payload map[string]string, time
 }
 
 func (m Manager) requestContext(ctx context.Context, method, path string, payload map[string]string) ([]byte, error) {
+	if method != http.MethodGet {
+		defer m.beginStatusChange()()
+	}
 	var data []byte
 	if payload != nil {
 		var err error
@@ -252,17 +256,11 @@ func (m Manager) requestContext(ctx context.Context, method, path string, payloa
 		if err != nil {
 			return nil, err
 		}
-		req, err := http.NewRequestWithContext(ctx, method, "http://localhost"+path, bytes.NewReader(data))
-		if err != nil {
-			return nil, err
+		if method != http.MethodGet {
+			invalidateStatusSnapshots("", endpoint.key.socket)
+			defer invalidateStatusSnapshots("", endpoint.key.socket)
 		}
-		if payload != nil {
-			req.Header.Set("Content-Type", "application/json")
-		}
-		if endpoint.key.secret != "" {
-			req.Header.Set("Authorization", "Bearer "+endpoint.key.secret)
-		}
-		resp, err = endpoint.client.Do(req)
+		resp, err = endpoint.doRequest(ctx, method, path, data)
 		if err == nil {
 			break
 		}
@@ -274,6 +272,24 @@ func (m Manager) requestContext(ctx context.Context, method, path string, payloa
 			return nil, err
 		}
 	}
+	return endpoint.readResponse(resp)
+}
+
+func (ep *coreEndpoint) doRequest(ctx context.Context, method, path string, data []byte) (*http.Response, error) {
+	req, err := http.NewRequestWithContext(ctx, method, "http://localhost"+path, bytes.NewReader(data))
+	if err != nil {
+		return nil, err
+	}
+	if data != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	if ep.key.secret != "" {
+		req.Header.Set("Authorization", "Bearer "+ep.key.secret)
+	}
+	return ep.client.Do(req)
+}
+
+func (ep *coreEndpoint) readResponse(resp *http.Response) ([]byte, error) {
 	defer resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		var result struct {
@@ -284,7 +300,7 @@ func (m Manager) requestContext(ctx context.Context, method, path string, payloa
 	}
 	result, err := fsutil.ReadLimited(resp.Body, 32<<20)
 	if err != nil {
-		endpoint.invalidate()
+		ep.invalidate()
 	}
 	return result, err
 }
@@ -349,12 +365,9 @@ func (m Manager) CurrentIP() CurrentIP {
 	proxyURL, _ := url.Parse(fmt.Sprintf("http://127.0.0.1:%d", port))
 
 	// Primary: route through Clash HTTP proxy (reflects true exit IP)
-	proxyClient := &http.Client{
-		Timeout: 7 * time.Second,
-		Transport: &http.Transport{
-			Proxy: http.ProxyURL(proxyURL),
-		},
-	}
+	tr := &http.Transport{Proxy: http.ProxyURL(proxyURL)}
+	defer tr.CloseIdleConnections()
+	proxyClient := &http.Client{Timeout: 7 * time.Second, Transport: tr}
 	result, err := fetchIPInfo(proxyClient)
 	if err == nil {
 		result.Source = "clash"

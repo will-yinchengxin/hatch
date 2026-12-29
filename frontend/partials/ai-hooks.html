@@ -24,7 +24,7 @@
 
             <!-- 编辑表单 -->
             <template x-if="hookEditOpen && hookForm">
-              <div class="hook-editor-panel">
+              <div class="hook-editor-panel" :inert="hookSaving">
                 <div class="se-ai-bar hook-ai-bar">
                   <span class="se-ai-label">✦ AI</span>
                   <input type="text" class="se-ai-input" x-model="hookAIInstruction"
@@ -81,9 +81,9 @@
             <!-- 模板库 -->
             <template x-if="hookTemplateGalleryOpen">
               <div class="hook-modal-backdrop" data-escape-modal="closeHookTemplateGallery" @click.self="closeHookTemplateGallery()">
-                <div class="hook-modal" role="dialog" aria-modal="true" aria-labelledby="hookTemplateGalleryTitle">
+                <div class="hook-modal" role="dialog" aria-modal="true" aria-labelledby="hookTemplateGalleryTitle" tabindex="-1">
                   <div class="section-header-row">
-                    <h4 id="hookTemplateGalleryTitle">Hook 模板库</h4>
+                    <h4 id="hookTemplateGalleryTitle" data-modal-focus tabindex="-1">Hook 模板库</h4>
                     <button class="btn-sm" @click="closeHookTemplateGallery()" title="关闭 Hook 模板库" aria-label="关闭 Hook 模板库">✕</button>
                   </div>
                   <div class="hook-template-grid">
@@ -118,10 +118,23 @@
             </div>
 
             <div x-show="hooksLoading" class="muted text-sm hook-state-row">加载中…</div>
-            <div x-show="!hooksLoading && hooks.length === 0" class="muted text-sm hook-state-row">
+            <div class="hook-state-row" role="alert" x-show="hooksLoadError || hooksAuxError">
+              <span x-text="hooksLoadError"></span>
+              <span x-show="hooksLoadError && hooks.length">下方为上次快照</span>
+              <span x-text="hooksAuxError"></span>
+              <button class="btn-sm" @click="loadHooks()">重试</button>
+            </div>
+            <template x-for="failure in hookSyncFailures" :key="failure.id + ':' + failure.target">
+              <div class="hook-state-row" role="alert">
+                <span x-text="`钩子「${failure.id}」已保存，但 ${hookTargetLabel(failure.target)} 同步失败：${failure.error}`"></span>
+                <button class="btn-sm" x-show="!failure.unsupported" @click="toggleHookSync(failure.id, failure.target, true)"
+                  :disabled="hookSaving || !!hookSyncBusy[failure.id + ':' + failure.target]">重试同步</button>
+              </div>
+            </template>
+            <div x-show="hooksLoaded && !hooksLoadError && !hooksLoading && hooks.length === 0" class="muted text-sm hook-state-row">
               暂无 Hook。点击「+ 新建」、「📦 模板库」或用「✦ AI 起草」创建。
             </div>
-            <div x-show="!hooksLoading && hooks.length > 0 && filteredHooks.length === 0" class="muted text-sm hook-state-row">
+            <div x-show="!hooksLoading && !hooksLoadError && hooks.length > 0 && filteredHooks.length === 0" class="muted text-sm hook-state-row">
               无匹配的 Hook。
             </div>
 
@@ -143,7 +156,7 @@
                         :class="(hookSyncBusy[h.id+':claude'] ? 'sync-busy ' : '') + (hookEventSupports(h.event,'claude') ? '' : 'sync-disabled')">
                         <input type="checkbox"
                           :checked="h.enabledInClaude"
-                          :disabled="!!hookSyncBusy[h.id+':claude'] || !hookEventSupports(h.event,'claude')"
+                          :disabled="hookSaving || !!hookSyncBusy[h.id+':claude'] || !hookEventSupports(h.event,'claude')"
                           @change="toggleHookSync(h.id, 'claude', $event.target.checked)"
                         />
                         <span class="sync-label" :class="h.enabledInClaude ? 'sync-on' : 'sync-off'">Claude</span>
@@ -152,7 +165,7 @@
                         :class="(hookSyncBusy[h.id+':codex'] ? 'sync-busy ' : '') + (hookEventSupports(h.event,'codex') ? '' : 'sync-disabled')">
                         <input type="checkbox"
                           :checked="h.enabledInCodex"
-                          :disabled="!!hookSyncBusy[h.id+':codex'] || !hookEventSupports(h.event,'codex')"
+                          :disabled="hookSaving || !!hookSyncBusy[h.id+':codex'] || !hookEventSupports(h.event,'codex')"
                           @change="toggleHookSync(h.id, 'codex', $event.target.checked)"
                         />
                         <span class="sync-label" :class="h.enabledInCodex ? 'sync-on' : 'sync-off'">Codex</span>
@@ -160,7 +173,7 @@
                     </div>
                     <div class="skill-actions">
                       <button class="btn-sm" @click="openHookEditor(h)">编辑</button>
-                      <button class="btn-sm btn-danger" @click="deleteHook(h.id)">删除</button>
+                      <button class="btn-sm btn-danger" :disabled="hookSaving" @click="deleteHook(h.id)">删除</button>
                     </div>
                   </div>
                 </div>

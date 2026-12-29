@@ -3,6 +3,7 @@ package app
 import (
 	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -18,6 +19,9 @@ import (
 // emit "memo:reminder" plus a best-effort macOS banner/sound.
 
 func (a *App) ensureMemoStore() (*memo.Store, error) {
+	if err := a.waitReady(); err != nil {
+		return nil, err
+	}
 	a.memoMu.Lock()
 	defer a.memoMu.Unlock()
 	if a.memoStore != nil {
@@ -33,6 +37,7 @@ func (a *App) ensureMemoStore() (*memo.Store, error) {
 
 // memoFilesDir is the managed attachment directory (config or default).
 func (a *App) memoFilesDir() string {
+	a.waitReady()
 	a.mu.RLock()
 	dir := ""
 	if a.cfg != nil {
@@ -44,7 +49,7 @@ func (a *App) memoFilesDir() string {
 
 func resolvedMemoFilesDir(dir string) string {
 	if dir := strings.TrimSpace(dir); dir != "" {
-		return fsutil.ExpandHome(dir)
+		return filepath.Clean(fsutil.ExpandHome(dir))
 	}
 	return memo.DefaultFilesDir()
 }
@@ -155,6 +160,7 @@ func (a *App) fireMemoReminder(st *memo.Store, alarm memo.Item) {
 // GetMemoSettings returns the effective attachment storage policy. Auto
 // cleanup defaults to on until the user saves settings explicitly.
 func (a *App) GetMemoSettings() memo.Settings {
+	a.waitReady()
 	a.mu.RLock()
 	retain := memo.DefaultFileRetainDays
 	auto := true
@@ -171,6 +177,9 @@ func (a *App) GetMemoSettings() memo.Settings {
 }
 
 func (a *App) SaveMemoSettings(filesDir string, retainDays int, autoCleanup bool) error {
+	if err := a.waitReady(); err != nil {
+		return err
+	}
 	if retainDays <= 0 {
 		retainDays = memo.DefaultFileRetainDays
 	}
@@ -178,7 +187,7 @@ func (a *App) SaveMemoSettings(filesDir string, retainDays int, autoCleanup bool
 	if filesDir == "" {
 		filesDir = a.memoFilesDir()
 	}
-	filesDir = fsutil.ExpandHome(filesDir)
+	filesDir = resolvedMemoFilesDir(filesDir)
 	if err := os.MkdirAll(filesDir, 0o755); err != nil {
 		return err
 	}
@@ -199,9 +208,22 @@ func (a *App) SaveMemoSettings(filesDir string, retainDays int, autoCleanup bool
 // ImportMemoAttachment copies a local file into the managed directory (or
 // wraps a URL as a link) and returns the attachment for the memo form.
 func (a *App) ImportMemoAttachment(sourcePath, label, kind string) (memo.Attachment, error) {
+	if err := a.waitReady(); err != nil {
+		return memo.Attachment{}, err
+	}
 	a.backupMu.Lock()
 	defer a.backupMu.Unlock()
 	return memo.ImportAttachment(sourcePath, label, kind, a.memoFilesDir())
+}
+
+func (a *App) ImportAndAttachMemoFile(memoID, srcPath, title, kind string) (memo.Item, error) {
+	st, err := a.ensureMemoStore()
+	if err != nil {
+		return memo.Item{}, err
+	}
+	a.backupMu.Lock()
+	defer a.backupMu.Unlock()
+	return st.ImportAndAttachMemoFile(memoID, srcPath, title, kind, a.memoFilesDir())
 }
 
 func (a *App) DeleteMemoAttachment(memoID, attachmentID string) (memo.Item, error) {

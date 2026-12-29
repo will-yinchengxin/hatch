@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 
 	"hatch/core/config"
 )
@@ -18,13 +19,24 @@ const (
 // readMetadata shares the first 50 lines between annotations, description
 // and service detection. Schedule-only lookups never need the latter two.
 func readMetadata(path string, annotationsOnly bool) (config.ScriptMeta, bool) {
-	f, err := os.Open(path)
+	meta, found, _ := readScript(path, annotationsOnly, false)
+	return meta, found
+}
+
+func readScript(path string, annotationsOnly, requireShebang bool) (config.ScriptMeta, bool, bool) {
+	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK|syscall.O_NOFOLLOW, 0)
 	if err != nil {
-		return config.ScriptMeta{}, false
+		return config.ScriptMeta{Language: languageFromHeader(path, "")}, false, !requireShebang
 	}
 	defer f.Close()
-
-	sc := bufio.NewScanner(f)
+	reader := bufio.NewReader(f)
+	if requireShebang {
+		prefix, _ := reader.Peek(2)
+		if string(prefix) != "#!" {
+			return config.ScriptMeta{}, false, false
+		}
+	}
+	sc := bufio.NewScanner(reader)
 	var header [annotationLines]string
 	n := 0
 	for n < len(header) && sc.Scan() {
@@ -33,7 +45,7 @@ func readMetadata(path string, annotationsOnly bool) (config.ScriptMeta, bool) {
 	}
 	meta, found := parseAnnotations(header[:n])
 	if annotationsOnly {
-		return meta, found
+		return meta, found, true
 	}
 	if meta.Desc == "" {
 		meta.Desc = headerComment(header[:min(n, commentLines)])
@@ -43,7 +55,8 @@ func readMetadata(path string, annotationsOnly bool) (config.ScriptMeta, bool) {
 			meta.Type, meta.Commands = config.TypeService, cmds
 		}
 	}
-	return meta, found
+	meta.Language = languageFromHeader(path, header[0])
+	return meta, found, true
 }
 
 func parseHatchAnnotations(path string) (config.ScriptMeta, bool) {
@@ -256,6 +269,11 @@ func headerComment(lines []string) string {
 
 // detectLanguage infers the scripting language from shebang or file extension.
 func detectLanguage(path string) string {
+	meta, _ := readMetadata(path, false)
+	return meta.Language
+}
+
+func languageFromHeader(path, first string) string {
 	ext := strings.ToLower(path)
 	switch {
 	case strings.HasSuffix(ext, ".py"):
@@ -268,16 +286,6 @@ func detectLanguage(path string) string {
 		return "node"
 	}
 
-	// Read shebang
-	f, err := os.Open(path)
-	if err != nil {
-		return "binary"
-	}
-	defer f.Close()
-
-	buf := make([]byte, 128)
-	n, _ := f.Read(buf)
-	first := string(buf[:n])
 	if !strings.HasPrefix(first, "#!") {
 		return "binary"
 	}

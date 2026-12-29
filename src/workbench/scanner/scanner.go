@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 
 	"hatch/core/config"
 	"hatch/core/datadir"
@@ -42,15 +43,15 @@ func ScanDir(dir string, overrides map[string]config.ScriptMeta) ([]config.Scrip
 
 		fullPath := filepath.Join(dir, name)
 		info, err := entry.Info()
-		if err != nil {
+		if err != nil || !info.Mode().IsRegular() {
+			continue
+		}
+		meta, _, ok := readScript(fullPath, false, !isExecutable(info) && !scriptExtension(name))
+		if !ok {
 			continue
 		}
 
-		if !isExecutable(info) && !isScript(name, fullPath) {
-			continue
-		}
-
-		meta := buildMeta(fullPath, name, info)
+		meta = finishMeta(meta, fullPath, name, info)
 
 		if ov, ok := overrides[fullPath]; ok {
 			meta = mergeOverride(meta, ov)
@@ -93,9 +94,12 @@ func HeaderSchedule(path string) string {
 //  3. sensible defaults
 func buildMeta(path, name string, info os.FileInfo) config.ScriptMeta {
 	meta, _ := readMetadata(path, false)
+	return finishMeta(meta, path, name, info)
+}
+
+func finishMeta(meta config.ScriptMeta, path, name string, info os.FileInfo) config.ScriptMeta {
 	meta.Path = path
 	meta.UpdatedAt = info.ModTime().Unix()
-	meta.Language = detectLanguage(path)
 
 	if meta.Name == "" {
 		meta.Name = strings.TrimSuffix(name, filepath.Ext(name))
@@ -131,7 +135,7 @@ func isScript(name, path string) bool {
 		return true
 	}
 	// Check shebang
-	f, err := os.Open(path)
+	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK|syscall.O_NOFOLLOW, 0)
 	if err != nil {
 		return false
 	}

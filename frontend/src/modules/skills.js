@@ -14,7 +14,7 @@ import { createKeyedLoader } from '../lib/ipc-guard.js';
 
 export function skillsState() {
   const reads = createKeyedLoader();
-  let loading = 0;
+  let loadSeq = 0;
   return {
     // Skills management
     skills: [],
@@ -27,6 +27,8 @@ export function skillsState() {
     skillBatchBusy: false,
     skillBatchProgress: { done: 0, total: 0 },
     skillsLoading: false,
+    skillsLoaded: false,
+    skillsLoadError: '',
     skillSearch: '',
     skillFilter: 'all',   // 'all' | 'claude' | 'codex'
     skillEditTarget: null,   // skill name being edited, or null
@@ -44,11 +46,14 @@ export function skillsState() {
     // ── Skills management ─────────────────────────────────────────────
     async loadSkills({ afterWrite = false } = {}) {
       if (afterWrite) reads.clear();
-      this.skillsLoading = ++loading > 0;
+      this.skillsLoadError = '';
+      const seq = ++loadSeq;
+      this.skillsLoading = true;
       try {
         const list = await reads.load('skills', GetSkills, { ttl: 250 });
-        if (list === undefined) return;
+        if (seq !== loadSeq || list === undefined) return;
         this.skills = list || [];
+        this.skillsLoaded = true;
         const stats = { total: this.skills.length, claude: 0, codex: 0, antigravity: 0, both: 0 };
         for (const skill of this.skills) {
           if (skill.inClaude) stats.claude++;
@@ -57,11 +62,20 @@ export function skillsState() {
           if (skill.inClaude && skill.inCodex) stats.both++;
         }
         this.skillsStats = stats;
-      } catch (e) { this.showError(`加载 Skills 失败: ${e}`); }
-      finally { this.skillsLoading = --loading > 0; }
+      } catch (e) {
+        if (seq !== loadSeq) return;
+        this.skillsLoadError = `加载 Skills 失败: ${e}`;
+        this.showError(this.skillsLoadError);
+      } finally {
+        if (seq === loadSeq) this.skillsLoading = false;
+      }
     },
 
-    clearSkillReads() { reads.clear(); },
+    clearSkillReads() {
+      loadSeq++;
+      this.skillsLoading = false;
+      reads.clear();
+    },
 
     get skillEditDirty() {
       return !!this.skillEditTarget && this.skillEditContent !== this.skillEditOriginal;

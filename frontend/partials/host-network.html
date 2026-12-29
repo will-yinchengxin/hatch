@@ -82,7 +82,14 @@
               </div>
               <label><input type="checkbox" x-model="hostIncludeUDP" :disabled="hostPortsBusy" @change="hostIncludeUDP = $event.target.checked; hostLoadPorts()"> 包含 UDP</label>
             </div>
-            <p class="host-muted" x-show="!hostFilteredPorts.length" x-text="hostPortsBusy ? '正在读取端口…' : '没有符合条件的端口'"></p>
+            <p class="host-muted" role="status" x-show="hostPortsBusy">正在读取端口…</p>
+            <div class="host-muted" role="alert" x-show="hostPortsError">
+              <span x-text="hostPortsError"></span>
+              <span x-show="hostPorts?.length">下方为上次快照</span>
+              <button class="btn-sm" @click="hostLoadPorts()">重试</button>
+            </div>
+            <p class="host-muted" x-show="hostPorts && !hostPortsBusy && !hostPortsError && !hostFilteredPorts.length"
+              x-text="hostPorts?.length ? '没有符合条件的端口' : '没有监听端口'"></p>
             <div class="host-table-scroll" x-show="hostFilteredPorts.length">
               <table class="host-data-table host-port-table">
                 <thead><tr><th scope="col">进程</th><th scope="col">协议</th><th scope="col">监听地址</th><th scope="col">操作</th></tr></thead>

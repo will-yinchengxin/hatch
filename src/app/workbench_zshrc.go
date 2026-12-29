@@ -47,6 +47,9 @@ func (a *App) CheckZshrc() (ZshrcInfo, error) {
 
 // ParseZshrc reads ~/.zshrc and returns a structured list of entries for display.
 func (a *App) ParseZshrc() ([]zshrc.Entry, error) {
+	if err := a.waitReady(); err != nil {
+		return nil, err
+	}
 	content, err := readZshrc()
 	if err != nil {
 		return nil, err

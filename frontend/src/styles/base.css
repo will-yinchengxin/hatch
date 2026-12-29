@@ -14,7 +14,7 @@ article {
 button[aria-busy="true"] {
   background: var(--primary);
   border-color: var(--primary);
-  color: #fffaf4;
+  color: var(--primary-text);
 }
 button.secondary[aria-busy="true"],
 button.btn-refresh[aria-busy="true"],
@@ -37,8 +37,11 @@ button.btn-back[aria-busy="true"] {
    buttons otherwise leave the browser's blue outline behind. */
 button:focus:not(:focus-visible),
 [role="button"]:focus:not(:focus-visible) { outline: none; box-shadow: none; }
-button:focus-visible,
-[role="button"]:focus-visible { outline: 2px solid var(--primary-glow); outline-offset: 1px; }
+:is(button, a[href], input:not([type="hidden"]), select, textarea,
+    summary, [tabindex], [role="button"], [contenteditable="true"]):focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+}
 
 html {
   width: 100%;

@@ -23,6 +23,7 @@ import {
   SaveRetentionPolicy,
   SetAutoLaunchEnabled,
 } from '../api.js';
+import { invalidateRetentionReads, syncTraceRetention } from './ai.js';
 import { createKeyedLoader, createPoller } from '../lib/ipc-guard.js';
 
 const defaultPrefs = { defaultTab: 'scripts', closeBehavior: 'smart', showWatermark: false, onboardingDone: false };
@@ -32,7 +33,11 @@ export function settingsState() {
   let autoLaunchRevision = 0;
   let prefsRevision = 0;
   let dataGeneration = 0;
+  let inventoryRequest = 0;
   let backgroundPoll;
+  let activeQuitRequestID;
+  let explicitQuitID = 0;
+  let quitConfirmResolve;
   const reads = createKeyedLoader();
   return {
     cfg: { directories: [], exports: [] },
@@ -157,17 +162,29 @@ export function settingsState() {
       ]);
     },
 
+    get settingsWriting() {
+      return this.retentionSaving || this.dataPathsSaving || this.backupBusy;
+    },
+
+    settingsDraftLabels() {
+      return [this.retentionDirty && '保留策略', this.dataPathsDirty && '存储位置'].filter(Boolean);
+    },
+
     async settingsCanLeave() {
-      if (this.retentionSaving || this.dataPathsSaving || this.backupBusy) {
+      if (this.settingsWriting) {
         this.showError('正在保存中，请稍候');
         return false;
       }
-      const dirty = [this.retentionDirty && '保留策略', this.dataPathsDirty && '存储位置'].filter(Boolean);
+      const dirty = this.settingsDraftLabels();
       if (!dirty.length) return true;
       if (!(await this.confirmDiscard(dirty.join('、')))) return false;
+      this.discardSettingsDrafts();
+      return true;
+    },
+
+    discardSettingsDrafts() {
       if (this.retentionDirty) this.retention = JSON.parse(this.retentionSnapshot);
       if (this.dataPathsDirty) this.dataPathsForm = JSON.parse(this.dataPathsSnapshot);
-      return true;
     },
 
     canPollBackgroundActivity() {
@@ -189,23 +206,103 @@ export function settingsState() {
     },
 
     destroySettings() {
+      this.expireQuitRequest(activeQuitRequestID);
       backgroundPoll?.stop();
       reads.clear();
     },
 
-    async quitHatch() {
-      if (this.quitBusy || this.confirmDialog.open) return;
+    expireQuitRequest(requestID) {
+      if (!this.quitBusy || requestID !== activeQuitRequestID) return;
+      activeQuitRequestID = undefined;
+      this.quitBusy = false;
+      // Only dismiss the prompt opened by this quit attempt.
+      if (quitConfirmResolve && quitConfirmResolve === this.confirmResolve) this.cancelConfirm();
+      quitConfirmResolve = undefined;
+    },
+
+    quitWritesPending() {
+      const busyMaps = [this.skillSyncBusy, this.skillConflictBusy, this.hookSyncBusy, this.mcpBusy, this.wbChmodBusy];
+      return this.memoWritesPending || this.hostAlertSaving || this.hostCleanupApplying || this.hostCaffeinateBusy ||
+        this.wbWriting || this.newScript.busy || this.sampleCreating ||
+        this.settingsWriting || this.prefsSaving || this.modulesSaving || this.autoLaunchSaving || this.onboarding.busy ||
+        this.vpnWriting || this.vpnDraftBusy || this.vpnBackupBusy || this.vpnRestoreBusy || this.vpnModeChanging ||
+        this.aiWriting || this.aiDraftBusy || this.aiSaving || this.claudeCodePresetSaving || this.codexPresetSaving ||
+        this.antigravityPresetBusy || this.assistantCLIInstalling || this.skillBatchBusy || this.skillImporting ||
+        this.mcpProbingAll || busyMaps.some(map => Object.values(map).some(Boolean));
+    },
+
+    // Collect every module before asking. Navigation guards may immediately
+    // reset a draft, which would lose it if a later module vetoed the quit.
+    quitDrafts() {
+      const vpn = this.vpnDraftLabels().join('、');
+      const settings = this.settingsDraftLabels().join('、');
+      const memo = [this.memoTodoDirty && '待办、快速添加或附件', this.vocabDraftDirty && '单词草稿',
+        this.memoSettingsDirty && '备忘录存储设置'].filter(Boolean).join('、');
+      return [
+        [this.wbDraftDirty, '工作台草稿', () => { this.newScript.open = false; this.wbResetDrafts(); }],
+        [this.envImportText.trim(), '环境变量导入', () => { this.envImportText = ''; }],
+        [this.newDir.path.trim(), '新增脚本目录', () => { this.newDir.path = ''; }],
+        ...this.aiDrafts(),
+        [vpn, vpn, () => this.discardVPNDrafts()],
+        [this.vpnBulk.text.trim(), '批量规则', () => { this.vpnBulk.text = ''; }],
+        [memo, memo, () => this.discardMemoDrafts()],
+        [this.hostAlertsDirty, '异常通知设置', () => this.hostRestoreAlerts()],
+        [settings, settings, () => this.discardSettingsDrafts()],
+      ].filter(([dirty]) => dirty);
+    },
+
+    async canLeaveForQuit(current = () => !this.rootDestroyed) {
+      await this.flushMemoWrites();
+      if (!current() || this.confirmDialog.open) return false;
+      if (this.quitWritesPending()) {
+        this.showError('正在保存中，请稍候');
+        return false;
+      }
+      const labels = drafts => drafts.map(([, label]) => label).join('、');
+      const drafts = this.quitDrafts();
+      if (!drafts.length) return true;
+      const confirmation = this.confirmDiscard(labels(drafts));
+      quitConfirmResolve = this.confirmResolve;
+      if (!(await confirmation) || !current() || this.quitWritesPending()) return false;
+      // A new draft may have appeared while the confirmation was open.
+      if (labels(this.quitDrafts()) !== labels(drafts)) return false;
+      drafts.forEach(([, , discard]) => discard());
+      return true;
+    },
+
+    async quitHatch({ native = false, requestID = --explicitQuitID } = {}) {
+      if (this.quitBusy) {
+        if (!native) return false;
+        this.expireQuitRequest(activeQuitRequestID);
+      }
+      if (this.confirmDialog.open) return false;
+      activeQuitRequestID = requestID;
       this.quitBusy = true;
+      const current = () => activeQuitRequestID === requestID && !this.rootDestroyed;
       try {
-        const activity = await GetBackgroundActivity();
-        if (activity.hasActive && !(await this.askConfirm(
-          `定时任务 ${activity.schedules} 个、待提醒 ${activity.pendingReminders} 条、运行中脚本 ${activity.runningScripts} 个，防休眠${activity.caffeinateActive ? '已开启' : '未开启'}。退出后 Hatch 将停止调度和提醒。`,
-          { title: 'Hatch 仍有后台活动', confirmText: '退出 Hatch' },
-        ))) return;
-        if (!(await this.canLeaveCurrentView({ targetTab: null, targetSub: null }))) return;
+        // Native close already applied the background activity policy.
+        const activity = native ? null : await GetBackgroundActivity();
+        if (!current()) return;
+        if (activity?.hasActive) {
+          const confirmation = this.askConfirm(
+            `定时任务 ${activity.schedules} 个、待提醒 ${activity.pendingReminders} 条、运行中脚本 ${activity.runningScripts} 个，防休眠${activity.caffeinateActive ? '已开启' : '未开启'}。退出后 Hatch 将停止调度和提醒。`,
+            { title: 'Hatch 仍有后台活动', confirmText: '退出 Hatch' },
+          );
+          quitConfirmResolve = this.confirmResolve;
+          if (!(await confirmation) || !current()) return false;
+        }
+        const approved = await this.canLeaveForQuit(current);
+        if (!current()) return;
+        if (!approved || this.quitWritesPending()) return false;
+        if (native) return true;
         await QuitApp();
-      } catch (e) { this.showError(`退出 Hatch 失败：${e}`); }
-      finally { this.quitBusy = false; }
+      } catch (e) {
+        if (!current()) return;
+        this.showError(`退出 Hatch 失败：${e}`);
+        return false;
+      } finally {
+        this.expireQuitRequest(requestID);
+      }
     },
 
     maybeOpenOnboarding() {
@@ -312,12 +409,16 @@ export function settingsState() {
       let loaded = false;
       const generation = dataGeneration;
       const aiRevision = this.aiProviderRevision;
+      const retentionRevision = this.retentionRevision;
       const readingDuringWrite = this.aiSaving || this.providerSaving;
       try {
         const config = await GetConfig();
         if (this.rootDestroyed || generation !== dataGeneration) return false;
         this.cfg = config || { directories: [], exports: [] };
         if (startup) this.autoLaunchEnabled = !!this.cfg.autoLaunch;
+        if (retentionRevision === this.retentionRevision && !this.aiRetainDaysSaving && !this.retentionSaving) {
+          syncTraceRetention(this, this.cfg.ai?.traceRetainDays);
+        }
         // A general config read may also carry a pre-switch AI snapshot.
         if (!readingDuringWrite && aiRevision === this.aiProviderRevision) {
           if (startup) {
@@ -329,7 +430,7 @@ export function settingsState() {
             baseUrl: this.cfg.ai?.baseUrl || '',
             apiKey: this.cfg.ai?.apiKey || '',
             model: this.cfg.ai?.model || '',
-            traceRetainDays: this.cfg.ai?.traceRetainDays || 3,
+            traceRetainDays: this.traceRetainBaseline,
           };
         }
         loaded = !!config;
@@ -362,39 +463,74 @@ export function settingsState() {
       return !!this.retentionSnapshot && JSON.stringify(this.retention) !== this.retentionSnapshot;
     },
 
-    async loadDataInventory() {
+    invalidateDataInventory() {
+      inventoryRequest++;
+      this.dataInventoryLoading = false;
+    },
+
+    async loadDataInventory({ afterWrite = false } = {}) {
       if (this.dataInventoryLoading) return;
-      const generation = dataGeneration;
+      const request = ++inventoryRequest;
+      const revision = this.retentionRevision;
+      const duringWrite = !afterWrite && (this.retentionSaving || this.aiRetainDaysSaving);
       this.dataInventoryLoading = true;
       this.dataInventoryError = '';
       try {
         const [inventory, policy] = await Promise.allSettled([GetAppDataInventory(), GetRetentionPolicy()]);
-        if (generation !== dataGeneration || this.rootDestroyed) return;
+        if (request !== inventoryRequest || revision !== this.retentionRevision || this.rootDestroyed) return;
         if (inventory.status === 'fulfilled') this.dataInventory = inventory.value || [];
         else this.dataInventoryError = `加载存储清单失败：${inventory.reason}`;
 
+        if (duringWrite || this.aiRetainDaysSaving || (this.retentionSaving && !afterWrite)) return;
         if (policy.status === 'rejected') this.showError(`加载保留策略失败: ${policy.reason}`);
-        else if (policy.value && !this.retentionDirty) {
+        else if (policy.value) {
           const r = policy.value;
+          if (!Number.isSafeInteger(r.traceRetainDays) || r.traceRetainDays < 1) {
+            this.dataInventoryError ||= '未读取到有效的日志保留时间';
+            return;
+          }
+          syncTraceRetention(this, r.traceRetainDays);
+          if (this.retentionDirty) return;
           this.retention = {
-            traceRetainDays: r.traceRetainDays || 3,
+            traceRetainDays: r.traceRetainDays,
             runsRetainDays: r.runsRetainDays || 14,
             runsKeepPerName: r.runsKeepPerName || 50,
           };
           this.retentionSnapshot = JSON.stringify(this.retention);
         }
-      } finally { if (generation === dataGeneration) this.dataInventoryLoading = false; }
+      } finally { if (request === inventoryRequest) this.dataInventoryLoading = false; }
     },
     async saveRetention() {
-      if (this.backupBusy || !this.retentionSnapshot || this.retentionSaving || this.dataInventoryLoading) return;
+      if (this.backupBusy || !this.retentionSnapshot || this.retentionSaving || this.aiRetainDaysSaving || this.dataInventoryLoading) return;
       const policy = { ...this.retention };
       this.retentionSaving = true;
       try {
-        await SaveRetentionPolicy(policy.traceRetainDays|0, policy.runsRetainDays|0, policy.runsKeepPerName|0);
-        this.aiForm.traceRetainDays = policy.traceRetainDays|0;
+        const previous = JSON.parse(this.retentionSnapshot);
+        const changes = [];
+        for (const [key, label, unit, fallback] of [
+          ['traceRetainDays', 'AI 调用日志', '天', 3],
+          ['runsRetainDays', '脚本运行历史', '天', 14],
+          ['runsKeepPerName', '脚本运行历史（每脚本）', '条', 50],
+        ]) {
+          // GetRetentionPolicy treats non-positive values as defaults.
+          const before = previous[key] > 0 ? previous[key] : fallback;
+          const next = policy[key];
+          if (!Number.isSafeInteger(next) || next < 1) {
+            this.showError(`${label}的保留值必须是正整数`);
+            return;
+          }
+          if (next < before) changes.push(`${label} ${before} ${unit} → ${next} ${unit}`);
+        }
+        if (changes.length && !(await this.askConfirm(
+          changes.join('\n') + '\n保存后将立即永久清理超期或超限数据。已开启自动清理的备忘录附件也会按现有策略清理。',
+          { title: '缩短保留策略？', confirmText: '保存并清理' },
+        ))) return;
+        await SaveRetentionPolicy(policy.traceRetainDays, policy.runsRetainDays, policy.runsKeepPerName);
+        invalidateRetentionReads(this);
         this.retentionSnapshot = JSON.stringify(policy);
+        syncTraceRetention(this, policy.traceRetainDays);
         this.showSuccess('保留策略已保存并立即应用。');
-        await this.loadDataInventory();
+        await this.loadDataInventory({ afterWrite: true });
       } catch (e) { this.showError(`保存失败: ${e}`); }
       finally { this.retentionSaving = false; }
     },
@@ -516,6 +652,8 @@ export function settingsState() {
         dataGeneration++;
         this.dataInventoryLoading = this.dataPathsLoading = false;
         this.retentionSnapshot = this.dataPathsSnapshot = '';
+        this.traceRetainBaseline = null;
+        invalidateRetentionReads(this);
         this.dataInventory = [];
         this.dataPaths = {};
         this.dataPathsForm = { ...emptyPaths };

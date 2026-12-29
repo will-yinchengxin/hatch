@@ -49,6 +49,7 @@ func (a *App) SaveAITraceRetainDays(days int) error {
 }
 
 func (a *App) GetAIProviders() AIProvidersResult {
+	a.waitReady()
 	a.mu.RLock()
 	defer a.mu.RUnlock()
 	providers := make([]config.AIProvider, len(a.cfg.AIProviders))
@@ -113,6 +114,7 @@ func (a *App) GeneratePrompt(description string) (string, error) {
 
 // GetPromptTemplates returns the user's prompt overrides (op → system prompt).
 func (a *App) GetPromptTemplates() map[string]string {
+	a.waitReady()
 	a.mu.RLock()
 	defer a.mu.RUnlock()
 	out := make(map[string]string, len(a.cfg.PromptTemplates))

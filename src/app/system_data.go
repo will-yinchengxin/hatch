@@ -20,8 +20,14 @@ import (
 
 // GetConfig returns the current application configuration.
 func (a *App) GetConfig() *config.Config {
+	if err := a.waitReady(); err != nil {
+		return config.Default()
+	}
 	a.mu.RLock()
 	defer a.mu.RUnlock()
+	if a.cfg == nil {
+		return config.Default()
+	}
 	return a.cfg.Clone()
 }
 
@@ -31,7 +37,7 @@ func (a *App) GetConfig() *config.Config {
 // can show exactly what's on disk and offer cleanup.
 func (a *App) GetAppDataInventory() []datadir.Entry {
 	paths := a.GetAppDataPaths()
-	ctx := a.ctx
+	ctx := a.runtimeContext()
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -83,6 +89,9 @@ type RetentionView struct {
 }
 
 func (a *App) GetRetentionPolicy() RetentionView {
+	if err := a.waitReady(); err != nil {
+		return RetentionView{}
+	}
 	a.mu.RLock()
 	defer a.mu.RUnlock()
 	v := RetentionView{
@@ -120,6 +129,9 @@ func (a *App) SaveRetentionPolicy(traceDays, runsDays, runsKeepPerName int) erro
 // ApplyRetention prunes AI traces, run history and (when enabled) memo
 // attachments. Called on startup, hourly and after SaveRetentionPolicy.
 func (a *App) ApplyRetention() {
+	if err := a.waitReady(); err != nil {
+		return
+	}
 	a.retentionMu.Lock()
 	defer a.retentionMu.Unlock()
 	a.mu.RLock()
@@ -136,8 +148,7 @@ func (a *App) ApplyRetention() {
 	if err != nil {
 		slog.Warn("trace retention", "error", err)
 	}
-	executor.PruneHistoryOlderThan(v.RunsRetainDays)
-	executor.PruneAllHistory(v.RunsKeepPerName)
+	executor.PruneHistory(v.RunsRetainDays, v.RunsKeepPerName)
 	a.applyMemoRetention()
 }
 
@@ -155,6 +166,9 @@ type AppDataPaths struct {
 
 // GetAppDataPaths returns current path configuration with effective values.
 func (a *App) GetAppDataPaths() AppDataPaths {
+	if err := a.waitReady(); err != nil {
+		return AppDataPaths{}
+	}
 	a.mu.RLock()
 	traceCfg := a.cfg.TraceLogDir
 	skillsCfg := a.cfg.SkillsDir

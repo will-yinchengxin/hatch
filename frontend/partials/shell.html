@@ -42,18 +42,23 @@
       <!-- v1.3+: quick AI panel (model switch + trace log) -->
       <div class="quick-ai-wrap" x-show="moduleOn('ai')">
         <button
+          type="button"
           class="btn-refresh"
           @click="toggleQuickAI()"
           :class="{active: quickAIOpen}"
+          :aria-expanded="quickAIOpen"
+          aria-controls="quick-ai-popover"
           :title="(activeProvider ? (activeProvider.name || '') + (activeProvider.baseUrl ? ' · ' + activeProvider.baseUrl : '') : '未配置模型服务') + ' — 切换模型 / 查看 AI 调用日志'"
         >
           <span class="quick-ai-label" x-text="quickAIActiveLabel || '✦ AI'"></span>
           <span class="quick-ai-toggle-arrow" x-text="quickAIOpen ? '▲' : '▼'"></span>
         </button>
         <div
+          id="quick-ai-popover"
           class="quick-ai-popover"
           x-show="quickAIOpen"
-          x-transition
+          x-transition:enter="popover-transition" x-transition:enter-start="popover-transparent"
+          x-transition:leave="popover-transition" x-transition:leave-end="popover-transparent"
           @click.outside="closeQuickAI()"
         >
           <div class="quick-ai-header">
@@ -68,7 +73,8 @@
               <template x-for="p in (aiProviders||[])" :key="p.id">
                 <option :value="p.id" :selected="p.id === quickAIActiveID" x-text="(p.name || '未命名') + (p.model ? ' · ' + p.model : '')"></option>
               </template>
-              <option x-show="!aiProviders.length" disabled selected>请在「模型连接」中添加模型服务</option>
+              <option x-show="!aiProviders.length" disabled selected
+                x-text="providersStatus === 'loaded' ? '请在「模型连接」中添加模型服务' : providersStatus === 'error' ? '读取失败，请在模型连接中重试' : '正在读取…'"></option>
             </select>
             <div class="quick-ai-manage-row">
               <button class="btn-edit" @click="if (await openTab('ai', 'connect')) closeQuickAI()">⚙ 管理模型服务</button>
@@ -91,18 +97,18 @@
               <div
                 class="quick-ai-trace"
                 :class="{'is-open': quickAITraceID === t.id}"
-                @click="toggleAITrace(t.id, true)"
               >
-                <div class="quick-ai-trace-row">
+                <button type="button" class="quick-ai-trace-row" :aria-expanded="quickAITraceID === t.id"
+                  @click="toggleAITrace(t.id, true)">
                   <span>
                     <span :class="t.failed ? 'err-mark' : 'ok-mark'" x-text="t.failed ? '✗' : '✓'"></span>
                     <strong :title="t.op" x-text="aiOpLabel(t.op)"></strong>
                     <span class="muted" x-text="' ' + (t.model || '')"></span>
                   </span>
                   <span class="muted" x-text="t.at + ' · ' + t.durationMs + 'ms'"></span>
-                </div>
+                </button>
                 <template x-if="quickAIOpen && quickAITraceID === t.id">
-                  <div>
+                  <div class="quick-ai-trace-detail">
                     <p class="muted" role="status" x-show="aiTraceDetailBusy">加载调用详情中…</p>
                     <p class="quick-ai-trace-err" role="status" x-show="aiTraceDetailError" x-text="aiTraceDetailError"></p>
                     <template x-if="aiTraceDetail">
@@ -161,26 +167,29 @@
   <div class="toast-stack" x-show="toasts.length">
     <template x-for="toast in toasts" :key="toast.id">
       <div class="app-toast" :class="'app-toast-' + toast.type"
-        @mouseenter="pauseToast(toast)" @mouseleave="resumeToast(toast)">
+        @mouseenter="setToastInteraction(toast, 'hovered', true)"
+        @mouseleave="setToastInteraction(toast, 'hovered', false)"
+        @focusin="setToastInteraction(toast, 'focused', true)"
+        @focusout="if (!$el.contains($event.relatedTarget)) setToastInteraction(toast, 'focused', false)">
         <span class="app-toast-icon" aria-hidden="true" x-text="toast.type === 'success' ? '✓' : '!'"></span>
         <span class="app-toast-message" :role="toast.type === 'error' ? 'alert' : 'status'" x-text="toast.message"></span>
-        <button class="icon-btn" @click="dismissToast(toast.id)" aria-label="关闭通知" title="关闭通知">✕</button>
+        <button type="button" class="icon-btn" @click="dismissToast(toast.id)" aria-label="关闭通知" title="关闭通知">✕</button>
       </div>
     </template>
   </div>
 
   <template x-if="confirmDialog.open">
-    <div class="modal-backdrop confirm-backdrop" @click.self="settleConfirm(false)">
-      <div class="modal-panel confirm-modal" x-ref="confirmPanel" role="alertdialog" aria-modal="true" aria-labelledby="confirmDialogTitle" aria-describedby="confirmDialogMessage">
+    <div class="modal-backdrop confirm-backdrop" data-escape-modal="cancelConfirm" @click.self="cancelConfirm()">
+      <div class="modal-panel confirm-modal" role="alertdialog" aria-modal="true" aria-labelledby="confirmDialogTitle" aria-describedby="confirmDialogMessage" tabindex="-1">
         <div class="modal-head">
           <h3 id="confirmDialogTitle" x-text="confirmDialog.title"></h3>
-          <button class="icon-btn" @click="settleConfirm(false)" title="关闭" aria-label="关闭">✕</button>
+          <button type="button" class="icon-btn" @click="cancelConfirm()" title="关闭" aria-label="关闭">✕</button>
         </div>
         <div class="confirm-modal-body">
           <p id="confirmDialogMessage" class="confirm-modal-message" tabindex="0" x-text="confirmDialog.message"></p>
           <div class="confirm-modal-actions">
-            <button class="btn-sm" x-ref="confirmCancel" @click="settleConfirm(false)">取消</button>
-            <button :class="confirmDialog.danger ? 'btn-danger-fill' : 'btn-sm active'" @click="settleConfirm(true)" x-text="confirmDialog.confirmText"></button>
+            <button type="button" class="btn-sm" data-modal-focus @click="cancelConfirm()">取消</button>
+            <button type="button" :class="confirmDialog.danger ? 'btn-danger-fill' : 'btn-sm active'" @click="settleConfirm(true)" x-text="confirmDialog.confirmText"></button>
           </div>
         </div>
       </div>

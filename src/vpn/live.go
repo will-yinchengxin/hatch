@@ -123,6 +123,7 @@ func (m Manager) SelectNode(group, node string) error {
 }
 
 func (m Manager) TestGroupDelay(group string) (map[string]int, error) {
+	defer m.beginStatusChange()()
 	if group == "" || group == "." || group == ".." {
 		return nil, fmt.Errorf("请选择有效的策略组")
 	}
@@ -180,7 +181,11 @@ func (m Manager) FlushFakeIP() error {
 }
 
 func (m Manager) LiveProxyPorts() (ProxyPorts, error) {
-	data, err := m.queryAPI("/configs")
+	live := m.collectLiveStatus(true)
+	return decodeProxyPorts(live.configs, live.configsErr)
+}
+
+func decodeProxyPorts(data []byte, err error) (ProxyPorts, error) {
 	if err != nil {
 		return ProxyPorts{}, err
 	}
@@ -190,7 +195,7 @@ func (m Manager) LiveProxyPorts() (ProxyPorts, error) {
 }
 
 func (m Manager) CheckEndpoints() ([]EndpointCheck, error) {
-	ports, err := m.LiveProxyPorts()
+	ports, err := decodeProxyPorts(m.queryAPI("/configs"))
 	if err != nil {
 		return nil, err
 	}

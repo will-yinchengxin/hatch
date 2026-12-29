@@ -15,6 +15,8 @@ export function docsState() {
     docLinkDropIdx: -1,
     docLinkDropAfter: false,
     docLinkForm: { path: '', label: '' },
+    docLinkSnapshot: JSON.stringify({ path: '', label: '' }),
+    editingDocLinkSnapshot: '',
     docLinksSaving: false,
     editingDocLinkIdx: -1,
     editingDocLinkForm: { path: '', label: '' },
@@ -25,6 +27,22 @@ export function docsState() {
       return this.docLinks.map((link, idx) => ({ link, idx }))
         .filter(({ link, idx }) => idx === this.editingDocLinkIdx ||
           !query || `${link.label || ''} ${link.path}`.toLowerCase().includes(query));
+    },
+
+    get docLinkDirty() {
+      return JSON.stringify(this.docLinkForm) !== this.docLinkSnapshot;
+    },
+
+    get editingDocLinkDirty() {
+      return this.editingDocLinkIdx !== -1 && JSON.stringify(this.editingDocLinkForm) !== this.editingDocLinkSnapshot;
+    },
+
+    async cancelDocLinkDraft(editing) {
+      if (this.docLinksSaving) return;
+      const dirty = editing ? this.editingDocLinkDirty : this.docLinkDirty;
+      if (dirty && !(await this.confirmDiscard('文档快链草稿'))) return;
+      if (editing) this.cancelEditDocLink();
+      else this.docLinkForm = JSON.parse(this.docLinkSnapshot);
     },
 
     async loadDocLinks() {
@@ -85,12 +103,14 @@ export function docsState() {
       const link = this.docLinks[idx];
       this.endDocLinkDrag();
       this.editingDocLinkIdx = idx;
-      this.editingDocLinkForm = { path: link.path, label: link.label };
+      this.editingDocLinkForm = { path: link.path, label: link.label || '' };
+      this.editingDocLinkSnapshot = JSON.stringify(this.editingDocLinkForm);
     },
 
     cancelEditDocLink() {
       if (this.docLinksSaving) return;
       this.editingDocLinkIdx = -1;
+      this.editingDocLinkSnapshot = '';
       this.editingDocLinkForm = { path: '', label: '' };
     },
 

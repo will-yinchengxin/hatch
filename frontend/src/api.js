@@ -5,6 +5,6 @@ export {
   GetBackgroundActivity, QuitApp, DiagnoseScriptDir, MakeScriptsExecutable,
   CreateSampleScript, PreviewSchedule,
   SetAIEnabled, SaveAITraceRetainDays, GetAITraceDetail, GetAITraceSummaries, GetHostProcessesTop,
-  GetMemoAttachmentThumbnail, GetRunLogChunk, ProbeMCPBatch,
+  ImportAndAttachMemoFile, GetMemoAttachmentThumbnail, GetRunLogChunk, ProbeMCPBatch,
 } from '../wailsjs/go/app/App.js';
-export { BrowserOpenURL, EventsOn, EventsOff } from '../wailsjs/runtime/runtime.js';
+export { BrowserOpenURL, EventsEmit, EventsOn, EventsOff } from '../wailsjs/runtime/runtime.js';

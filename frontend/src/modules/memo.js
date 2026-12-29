@@ -5,7 +5,7 @@ import {
   DeleteVocabEntry,
   GetMemoAttachmentThumbnail,
   GetMemoSettings,
-  ImportMemoAttachment,
+  ImportAndAttachMemoFile,
   ListMemos,
   ListVocabEntries,
   LookupVocabWord,
@@ -28,6 +28,79 @@ export function memoState() {
   const reads = createKeyedLoader();
   const thumbnails = createByteLRU(16 * 1024 * 1024);
   let vocabLoaded = false;
+  let vocabIndex, vocabReview, vocabFiltered, vocabWindow;
+  let vocabSearchTimer, vocabClockTimer;
+  const attachmentDrafts = new Map();
+  let submittedFields;
+  const writes = new Map();
+  const failedDrafts = new Map();
+  const failedImports = new Set();
+  let quickWrite;
+
+  // Only user-editable fields participate. Status and attachments have
+  // their own serialized operations and metadata may change on the server.
+  function draftFields(d) {
+    return JSON.stringify([d.title, d.body, d.date, d.tagsRaw, d.reminderLocal, d.reminderMode, d.priority]);
+  }
+
+  // Only one pending draft per memo. Status, attachment and delete
+  // operations are never dropped, and are applied in submission order.
+  function enqueue(vm, id, op) {
+    let queue = writes.get(id);
+    if (!queue) {
+      queue = { pending: [], revision: 0 };
+      writes.set(id, queue);
+    }
+    if (queue.deleting) return queue.done;
+    if (op.snapshot) {
+      op.revision = ++queue.revision;
+      queue.latest = op.snapshot;
+      const previous = queue.pending.findIndex(write => write.snapshot);
+      if (previous >= 0) queue.pending.splice(previous, 1);
+    }
+    if (op.deleting) queue.deleting = true;
+    queue.pending.push(op);
+    if (vm.memoDraft?.id === id) vm.memoDraftSaving = true;
+    return queue.done ??= drain(vm, id, queue);
+  }
+
+  async function drain(vm, id, queue) {
+    try {
+      while (queue.pending.length) {
+        const op = queue.pending.shift();
+        try {
+          if (!op.snapshot) {
+            await op.run();
+            continue;
+          }
+          // Rebase fields owned by earlier operations at dispatch time.
+          const row = vm.memos.find(m => m.id === id) || op.snapshot;
+          const saved = await SaveMemo({ ...op.snapshot, status: row.status, attachments: row.attachments || [] });
+          if (saved.id !== id) throw new Error('返回的待办与保存请求不匹配');
+          vm.replaceMemo(saved);
+          failedDrafts.delete(id);
+          if (op.revision !== queue.revision) continue;
+          if (vm.memoDraft?.id === id) vm.memoDraftError = '';
+          if (vm.memoDraft === op.draft) {
+            vm.memoDraftBaseline = op.fields;
+            const { reminderAt, reminderSentAt, updatedAt } = saved;
+            Object.assign(op.draft, { reminderAt, reminderSentAt, updatedAt });
+          }
+        } catch (error) {
+          if (op.snapshot && op.revision !== queue.revision) continue;
+          const message = '保存失败: ' + error;
+          if (op.snapshot) {
+            failedDrafts.set(id, { snapshot: op.snapshot, message });
+            if (vm.memoDraft?.id === id) vm.memoDraftError = message;
+          }
+          vm.showError(message);
+        }
+      }
+    } finally {
+      writes.delete(id);
+      if (vm.memoDraft?.id === id) vm.memoDraftSaving = false;
+    }
+  }
 
   return {
     // Memo module: todos (today / upcoming / done) + word book + flashcard review
@@ -36,22 +109,34 @@ export function memoState() {
     memoTodosReady: false,
     memoLoadCount: 0,
     memoSearch: '',
+    memoQuickSubmitting: false,
     memoQuick: '',            // quick-add text, parsed by parseQuickTodo
     memoDraft: null,          // editable copy of the selected todo; fields auto-save
     memoDraftSaving: false,
     memoDraftError: '',
+    memoDraftBaseline: '',
+    get memoDraftDirty() {
+      return !!this.memoDraft && (draftFields(this.memoDraft) !== this.memoDraftBaseline ||
+        (!!this.memoDraftError && failedDrafts.has(this.memoDraft.id)));
+    },
     memoAttachmentForm: { path: '' },
     memoSettings: { filesDir: '', retainDays: 90, autoCleanup: true },
     memoSettingsSaving: false,
     memoSettingsSnapshot: '',
     memoThumbnailRevision: 0,
     vocabEntries: [],
-    vocabSearch: '',
+    vocabSearchInput: '',
+    vocabEffectiveQuery: '',
+    vocabDateBucket: Math.floor(Date.now() / 1000),
+    get vocabSearch() { return this.vocabSearchInput; },
+    set vocabSearch(value) { this.setVocabSearch(value, false); },
     vocabFilter: 'all',       // all | due | new | mastered
     vocabLimit: 40,
     vocabQuick: '',
     vocabDraft: null,         // selected or new word (explicit save)
     vocabDraftSnapshot: '',
+    vocabRequestSeq: 0,
+    vocabRevisions: {},
     vocabLookupBusy: false,
     vocabAIBusy: false,
     vocabSaving: false,
@@ -113,37 +198,102 @@ export function memoState() {
     },
 
     // ── Memo: words ────────────────────────────────────────────────────
-    get vocabFilterOptions() {
-      const all = this.vocabEntries;
-      return [
-        { id: 'all', label: '全部', count: all.length },
-        { id: 'due', label: '待复习', count: this.reviewDueEntries.length },
-        { id: 'new', label: '新词', count: all.filter(v => !v.lastReviewedAt).length },
-        { id: 'mastered', label: '已掌握', count: all.filter(v => (v.reviewLevel || 0) >= 6).length },
-      ];
+    setVocabSearch(text, debounce = true) {
+      clearTimeout(vocabSearchTimer);
+      this.vocabSearchInput = text;
+      const query = text.trim().toLowerCase();
+      if (debounce) this.vocabLimit = 40;
+      if (debounce && query) {
+        vocabSearchTimer = setTimeout(() => { this.vocabEffectiveQuery = query; }, 120);
+      } else {
+        this.vocabEffectiveQuery = query;
+      }
     },
 
-    get filteredVocabEntries() {
-      const q = this.vocabSearch.trim().toLowerCase();
-      const now = Math.floor(Date.now() / 1000);
-      return this.vocabEntries.filter(v => {
-        if (this.vocabFilter === 'due' && v.nextReviewAt && v.nextReviewAt > now) return false;
-        if (this.vocabFilter === 'new' && v.lastReviewedAt) return false;
-        if (this.vocabFilter === 'mastered' && (v.reviewLevel || 0) < 6) return false;
-        if (!q) return true;
-        return [v.word, v.chinese, v.example, ...(v.tags || [])].some(x => (x || '').toLowerCase().includes(q));
-      }).sort((a, b) => {
-        if (q) {
-          const aw = (a.word || '').toLowerCase().startsWith(q), bw = (b.word || '').toLowerCase().startsWith(q);
-          if (aw !== bw) return aw ? -1 : 1;
+    replaceVocabEntries(rows) {
+      this.vocabEntries = rows;
+      this.refreshVocabClock();
+    },
+
+    refreshVocabClock(now = Date.now()) {
+      clearTimeout(vocabClockTimer);
+      this.vocabDateBucket = Math.floor(now / 1000);
+      const midnight = new Date(now);
+      midnight.setHours(24, 0, 0, 0);
+      let next = midnight.getTime();
+      for (const entry of this.vocabEntries) {
+        const due = entry.nextReviewAt * 1000;
+        if (due > now && due < next) next = due;
+      }
+      vocabClockTimer = setTimeout(() => this.refreshVocabClock(), next - now);
+      vocabClockTimer?.unref?.();
+    },
+
+    get vocabIndex() {
+      // Replacing the list publishes a new revision for all derived views.
+      const entries = this.vocabEntries;
+      if (vocabIndex?.entries !== entries) {
+        const lower = text => (text || '').toLowerCase();
+        const rows = entries.map(entry => ({
+          entry, word: lower(entry.word),
+          terms: [entry.chinese, entry.example, ...(entry.tags || [])].map(lower),
+        }));
+        vocabIndex = { entries, rows, byID: new Map(entries.map(entry => [entry.id, entry])) };
+      }
+      return vocabIndex;
+    },
+
+    get vocabReview() {
+      const index = this.vocabIndex, dateBucket = this.vocabDateBucket;
+      if (vocabReview?.index !== index || vocabReview.dateBucket !== dateBucket) {
+        const due = [];
+        let fresh = 0, mastered = 0;
+        for (const { entry } of index.rows) {
+          if (!entry.nextReviewAt || entry.nextReviewAt <= dateBucket) due.push(entry);
+          if (!entry.lastReviewedAt) fresh++;
+          if ((entry.reviewLevel || 0) >= 6) mastered++;
         }
-        return (b.createdAt || 0) - (a.createdAt || 0);
-      });
+        vocabReview = { index, dateBucket, due, options: [
+          { id: 'all', label: '全部', count: index.rows.length },
+          { id: 'due', label: '待复习', count: due.length },
+          { id: 'new', label: '新词', count: fresh },
+          { id: 'mastered', label: '已掌握', count: mastered },
+        ] };
+      }
+      return vocabReview;
     },
 
-    get visibleVocab() {
-      return this.filteredVocabEntries.slice(0, this.vocabLimit);
+    get vocabFilterOptions() { return this.vocabReview.options; },
+
+    filterVocabRows(rows, query, filter, dateBucket) {
+      return rows.filter(({ entry, word, terms }) => {
+        if (filter === 'due' && entry.nextReviewAt && entry.nextReviewAt > dateBucket) return false;
+        if (filter === 'new' && entry.lastReviewedAt) return false;
+        if (filter === 'mastered' && (entry.reviewLevel || 0) < 6) return false;
+        return !query || word.includes(query) || terms.some(text => text.includes(query));
+      }).sort((a, b) =>
+        (query ? Number(b.word.startsWith(query)) - Number(a.word.startsWith(query)) : 0) ||
+        (b.entry.createdAt || 0) - (a.entry.createdAt || 0)
+      ).map(row => row.entry);
     },
+
+    get vocabView() {
+      const index = this.vocabIndex;
+      const { vocabEffectiveQuery: query, vocabFilter: filter, vocabDateBucket: dateBucket, vocabLimit: limit } = this;
+      if (vocabFiltered?.index !== index || vocabFiltered.query !== query ||
+          vocabFiltered.filter !== filter || vocabFiltered.dateBucket !== dateBucket) {
+        vocabFiltered = { index, query, filter, dateBucket, rows: this.filterVocabRows(index.rows, query, filter, dateBucket) };
+      }
+      const filtered = vocabFiltered.rows;
+      if (vocabWindow?.filtered !== filtered || vocabWindow.limit !== limit) {
+        const visible = filtered.slice(0, limit);
+        vocabWindow = { filtered, limit, visible, total: filtered.length, remaining: filtered.length - visible.length };
+      }
+      return vocabWindow;
+    },
+
+    get filteredVocabEntries() { return this.vocabView.filtered; },
+    get visibleVocab() { return this.vocabView.visible; },
 
     get vocabDraftDirty() {
       return !!this.vocabDraft && JSON.stringify(this.vocabDraft) !== this.vocabDraftSnapshot;
@@ -159,13 +309,10 @@ export function memoState() {
     get reviewCard() {
       const r = this.review;
       if (!r.queue.length || r.index >= r.queue.length) return null;
-      return this.vocabEntries.find(v => v.id === r.queue[r.index]) || null;
+      return this.vocabIndex.byID.get(r.queue[r.index]) || null;
     },
 
-    get reviewDueEntries() {
-      const now = Math.floor(Date.now() / 1000);
-      return this.vocabEntries.filter(v => !v.nextReviewAt || v.nextReviewAt <= now);
-    },
+    get reviewDueEntries() { return this.vocabReview.due; },
 
     // ── Memo module ────────────────────────────────────────────────────────
     get memoSettingsDirty() {
@@ -200,7 +347,7 @@ export function memoState() {
 
     loadMemoVocab() {
       return this.loadMemoResource('vocab', ListVocabEntries, rows => {
-        this.vocabEntries = rows || [];
+        this.replaceVocabEntries(rows || []);
         vocabLoaded = true;
       });
     },
@@ -223,6 +370,9 @@ export function memoState() {
       reads.clear();
       this.invalidateMemoThumbnails();
       this.memoTodosReady = false;
+      clearTimeout(vocabSearchTimer);
+      clearTimeout(vocabClockTimer);
+      this.vocabEffectiveQuery = this.vocabSearch.trim().toLowerCase();
       vocabLoaded = false;
     },
 
@@ -255,15 +405,53 @@ export function memoState() {
     },
 
     // ── Memo: navigation + labels ─────────────────────────────────────
+    async flushMemoWrites() {
+      // A new item or another edit can arrive while a different queue drains.
+      while (writes.size || quickWrite) {
+        const pending = Array.from(writes.values(), queue => queue.done);
+        if (quickWrite) pending.push(quickWrite);
+        await Promise.allSettled(pending);
+      }
+    },
+
+    get memoWritesPending() {
+      return !!(this.vocabSaving || this.memoSettingsSaving || this.reviewBusy || this.memoDraftSaving ||
+        this.memoQuickSubmitting || writes.size || quickWrite);
+    },
+
+    get memoTodoDirty() {
+      return !!(this.memoDraftDirty || failedDrafts.size || failedImports.size || attachmentDrafts.size ||
+        this.memoQuick.trim() || this.memoAttachmentForm.path.trim());
+    },
+
     async memoCanLeave() {
       if (this.vocabSaving || this.memoSettingsSaving) return false;
+      await this.flushMemoWrites();
+      if (this.memoWritesPending) return false;
+      const todoDirty = this.memoTodoDirty;
+      if (todoDirty && !(await this.askConfirm('待办、快速添加或附件中还有未保存的修改。放弃这些修改？',
+        { title: '放弃未保存的备忘录？', confirmText: '放弃修改' }))) return false;
       const settingsDirty = this.memoSettingsDirty;
       const vocabDirty = this.vocabDraftDirty;
       if ((settingsDirty || vocabDirty) &&
           !(await this.confirmDiscard(settingsDirty ? '备忘录存储设置' : '单词草稿'))) return false;
-      if (vocabDirty) this.vocabDraft = null;
-      if (settingsDirty) this.memoSettings = JSON.parse(this.memoSettingsSnapshot);
+      if (this.memoWritesPending) return false;
+      this.discardMemoDrafts();
       return true;
+    },
+
+    discardMemoDrafts() {
+      if (this.memoTodoDirty) {
+        failedDrafts.clear();
+        failedImports.clear();
+        this.memoQuick = '';
+        attachmentDrafts.clear();
+        const saved = this.memos.find(row => row.id === this.memoDraft?.id);
+        this.resetMemoDetail();
+        if (saved) this.selectMemo(saved);
+      }
+      if (this.vocabDraftDirty) this.resetVocabDraft();
+      if (this.memoSettingsDirty) this.memoSettings = JSON.parse(this.memoSettingsSnapshot);
     },
 
     async memoGo(sub, { checked = false } = {}) {
@@ -271,8 +459,8 @@ export function memoState() {
       if (sub !== this.memoSubTab) this.scrollPageTop();
       this.memoSubTab = sub;
       this.memoSearch = '';
-      if (!todoPages.includes(sub)) this.memoDraft = null;
-      if (sub !== 'words') this.vocabDraft = null;
+      if (!todoPages.includes(sub)) this.closeMemoDetail();
+      if (sub !== 'words') this.resetVocabDraft();
       this.loadMemoModule();
       if (sub === 'today' || sub === 'upcoming') this.$nextTick(() => this.$refs.memoQuickInput?.focus({ preventScroll: true }));
       return true;
@@ -383,27 +571,57 @@ export function memoState() {
       return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}`;
     },
 
-    async addQuickMemo() {
+    async addQuickMemo(event) {
+      if (event?.repeat || event?.isComposing || event?.keyCode === 229 || this.memoQuickSubmitting) return;
+      event?.preventDefault?.();
+      const submittedText = this.memoQuick;
       const p = this.memoQuickParsed;
       if (!p.title) { this.showError('写一点待办内容'); return; }
       const reminderAt = p.time ? this.localInputToUnix(`${p.date}T${p.time}`) : 0;
+      this.memoQuickSubmitting = true;
       try {
-        const saved = await SaveMemo({
+        quickWrite = SaveMemo({
           id: '', title: p.title, body: '', date: p.date, status: 'todo', priority: p.priority,
           tags: p.tags, reminderAt, reminderMode: 'both', attachments: [],
         });
+        const saved = await quickWrite;
         this.replaceMemo(saved);
-        this.memoQuick = '';
+        if (this.memoQuick === submittedText) this.memoQuick = '';
         const where = p.date === this.todayDate() ? '今天' : this.memoDateLabel(p.date, true);
         this.showSuccess(`已添加到${where}${p.time ? ' · ' + p.time + ' 提醒' : ''}`);
       } catch (e) {
         this.showError(`添加失败: ${e}`);
+      } finally {
+        quickWrite = undefined;
+        this.memoQuickSubmitting = false;
       }
     },
 
     // ── Memo: detail panel (auto-save) ────────────────────────────────
+    // Escape and selection changes can remove the input before change fires.
+    // Compare against the last submission, including writes still in flight.
+    preserveMemoDetail() {
+      const draft = this.memoDraft;
+      if (!draft) return true;
+      if (draftFields(draft) !== submittedFields) {
+        if (!draft.title?.trim()) {
+          this.memoDraftError = '标题不能为空，请补充标题后再关闭。';
+          return false;
+        }
+        this.saveMemoDraft();
+      }
+      if (this.memoAttachmentForm.path.trim()) attachmentDrafts.set(draft.id, this.memoAttachmentForm);
+      return true;
+    },
+
     selectMemo(item) {
-      this.memoDraftError = '';
+      if (!this.preserveMemoDetail()) return;
+      const queue = writes.get(item.id);
+      this.memoDraftSaving = !!queue;
+      const failed = failedDrafts.get(item.id);
+      const latest = queue?.latest || failed?.snapshot;
+      if (latest) item = { ...latest, status: item.status, attachments: item.attachments };
+      this.memoDraftError = failed?.message || '';
       this.memoDraft = {
         ...item,
         tagsRaw: this.tagsRaw(item.tags),
@@ -412,12 +630,21 @@ export function memoState() {
         priority: item.priority || 'normal',
         attachments: [...(item.attachments || [])],
       };
-      this.memoAttachmentForm = { path: '' };
+      this.memoDraftBaseline = draftFields(this.memoDraft);
+      submittedFields = this.memoDraftBaseline;
+      this.memoAttachmentForm = attachmentDrafts.get(item.id) || { path: '' };
+      attachmentDrafts.delete(item.id);
       this.scrollStackedDetail?.('.memo-todo-detail');
     },
 
     closeMemoDetail() {
+      if (this.preserveMemoDetail()) this.resetMemoDetail();
+    },
+
+    resetMemoDetail() {
+      this.memoDraftSaving = false;
       this.memoDraft = null;
+      this.memoAttachmentForm = { path: '' };
     },
 
     replaceMemo(saved) {
@@ -436,59 +663,59 @@ export function memoState() {
         this.memoDraftError = '标题不能为空，已恢复保存的标题。';
         return;
       }
-      this.memoDraftSaving = true;
-      try {
-        const { tagsRaw, reminderLocal, ...rest } = d;
-        const reminderAt = this.localInputToUnix(reminderLocal);
-        const saved = await SaveMemo({
-          ...rest,
-          title: d.title.trim(),
-          date: d.date || this.todayDate(),
-          tags: this.parseTags(tagsRaw),
-          reminderAt,
-          // a new reminder time should fire again
-          reminderSentAt: reminderAt !== (rest.reminderAt || 0) ? 0 : rest.reminderSentAt,
-        });
-        this.replaceMemo(saved);
-        if (this.memoDraft?.id === saved.id) Object.assign(this.memoDraft, { reminderAt: saved.reminderAt, reminderSentAt: saved.reminderSentAt, updatedAt: saved.updatedAt });
-      } catch (e) {
-        this.showError(`保存失败: ${e}`);
-      } finally {
-        this.memoDraftSaving = false;
-      }
+      const { tagsRaw, reminderLocal, ...rest } = d;
+      const reminderAt = this.localInputToUnix(reminderLocal);
+      const snapshot = {
+        ...rest,
+        title: d.title.trim(),
+        date: d.date || this.todayDate(),
+        tags: this.parseTags(tagsRaw),
+        reminderAt,
+        reminderSentAt: reminderAt !== (rest.reminderAt || 0) ? 0 : rest.reminderSentAt,
+      };
+      submittedFields = draftFields(d);
+      return enqueue(this, d.id, { snapshot, draft: d, fields: submittedFields });
     },
 
     async toggleMemoDone(item) {
       const hadTodayTodos = this.memoTodayCount > 0;
       const fxGeneration = this.moduleEggFxGeneration;
-      try {
-        const saved = await MarkMemoDone(item.id, item.status !== 'done');
-        const completingToday = hadTodayTodos && saved.status === 'done' && this.memoTodayCount > 0;
-        this.replaceMemo(saved);
-        if (this.memoDraft?.id === saved.id) this.memoDraft.status = saved.status;
-        if (completingToday && this.memoTodayCount === 0 && fxGeneration === this.moduleEggFxGeneration) {
-          this.triggerModuleEggFx?.('memo', 240);
+      const done = item.status !== 'done';
+      return enqueue(this, item.id, { run: async () => {
+        try {
+          const saved = await MarkMemoDone(item.id, done);
+          const completingToday = hadTodayTodos && saved.status === 'done' && this.memoTodayCount > 0;
+          this.replaceMemo(saved);
+          if (this.memoDraft?.id === saved.id) this.memoDraft.status = saved.status;
+          if (completingToday && this.memoTodayCount === 0 && fxGeneration === this.moduleEggFxGeneration) {
+            this.triggerModuleEggFx?.('memo', 240);
+          }
+        } catch (e) {
+          this.showError(`更新状态失败: ${e}`);
         }
-      } catch (e) {
-        this.showError(`更新状态失败: ${e}`);
-      }
+      } });
     },
 
     async deleteMemoItem(item) {
       if (!(await this.askConfirm(`删除「${item.title}」及其托管附件？此操作不可撤销。`))) return;
-      try {
-        await DeleteMemo(item.id);
-        reads.invalidate('todos');
-        const current = this.memos.find(row => row.id === item.id);
-        for (const att of [...(item.attachments || []), ...(current?.attachments || [])]) {
-          this.invalidateMemoThumbnails(att.id);
+      return enqueue(this, item.id, { deleting: true, run: async () => {
+        try {
+          await DeleteMemo(item.id);
+          failedDrafts.delete(item.id);
+          failedImports.delete(item.id);
+          attachmentDrafts.delete(item.id);
+          reads.invalidate('todos');
+          const current = this.memos.find(row => row.id === item.id);
+          for (const att of [...(item.attachments || []), ...(current?.attachments || [])]) {
+            this.invalidateMemoThumbnails(att.id);
+          }
+          this.memos = this.memos.filter(m => m.id !== item.id);
+          if (this.memoDraft?.id === item.id) this.resetMemoDetail();
+          this.showSuccess('已删除');
+        } catch (e) {
+          this.showError(`删除失败: ${e}`);
         }
-        this.memos = this.memos.filter(m => m.id !== item.id);
-        if (this.memoDraft?.id === item.id) this.memoDraft = null;
-        this.showSuccess('已删除');
-      } catch (e) {
-        this.showError(`删除失败: ${e}`);
-      }
+      } });
     },
 
     async pickMemoAttachment() {
@@ -505,28 +732,42 @@ export function memoState() {
       const path = (this.memoAttachmentForm.path || '').trim();
       if (!path || !this.memoDraft) return;
       const kind = /^https?:\/\//.test(path) ? 'link' : /\.(png|jpe?g|gif|webp|heic|bmp|svg)$/i.test(path) ? 'image' : 'file';
-      try {
-        const att = await ImportMemoAttachment(path, '', kind);
-        this.memoDraft.attachments = [...this.memoDraft.attachments, att];
-        this.memoAttachmentForm = { path: '' };
-        await this.saveMemoDraft();
-      } catch (e) {
-        this.showError(`添加附件失败: ${e}`);
-      }
+      const id = this.memoDraft.id;
+      const form = this.memoAttachmentForm;
+      const version = (form.version || 0) + 1;
+      form.version = version;
+      return enqueue(this, id, { run: async () => {
+        try {
+          const saved = await ImportAndAttachMemoFile(id, path, '', kind);
+          if (saved.id !== id) throw new Error('返回的待办与附件请求不匹配');
+          failedImports.delete(id);
+          this.replaceMemo(saved);
+          if (this.memoDraft?.id === id) this.memoDraft.attachments = [...(saved.attachments || [])];
+          if (version === form.version && form.path.trim() === path) {
+            form.path = '';
+            if (attachmentDrafts.get(id) === form) attachmentDrafts.delete(id);
+          }
+        } catch (e) {
+          failedImports.add(id);
+          this.showError('添加附件失败: ' + e);
+        }
+      } });
     },
 
     async removeMemoAttachment(att) {
       const d = this.memoDraft;
       if (!d) return;
       if (!(await this.askConfirm(`移除附件「${att.label || att.url || '附件'}」？托管目录中的副本也会被删除。`, { title: '移除附件', confirmText: '移除' }))) return;
-      try {
-        const saved = await DeleteMemoAttachment(d.id, att.id);
-        this.invalidateMemoThumbnails(att.id);
-        this.replaceMemo(saved);
-        d.attachments = saved.attachments || [];
-      } catch (e) {
-        this.showError(`移除附件失败: ${e}`);
-      }
+      return enqueue(this, d.id, { run: async () => {
+        try {
+          const saved = await DeleteMemoAttachment(d.id, att.id);
+          this.invalidateMemoThumbnails(att.id);
+          this.replaceMemo(saved);
+          if (this.memoDraft?.id === d.id) this.memoDraft.attachments = [...(saved.attachments || [])];
+        } catch (e) {
+          this.showError(`移除附件失败: ${e}`);
+        }
+      } });
     },
 
     async openMemoAttachment(att) {
@@ -597,10 +838,16 @@ export function memoState() {
       return true;
     },
 
+    resetVocabDraft() {
+      this.invalidateVocabRequest();
+      this.vocabDraft = null;
+      this.vocabRevisions = {};
+    },
+
     async closeVocabDetail() {
       if (this.vocabSaving) return false;
       if (this.vocabDraftDirty && !(await this.confirmDiscard('单词草稿'))) return false;
-      this.vocabDraft = null;
+      this.resetVocabDraft();
       return true;
     },
 
@@ -623,48 +870,65 @@ export function memoState() {
       this.vocabDraftSnapshot = '';
       this.vocabQuick = '';
       this.scrollStackedDetail?.('.vocab-detail');
-      await this.lookupVocab(true);
-      if (this.aiReady && this.vocabDraft === draft && !draft.chinese) await this.suggestVocab(true);
+      const revisions = { ...this.vocabRevisions };
+      const lookup = this.lookupVocab(true);
+      const seq = this.vocabRequestSeq;
+      await lookup;
+      if (seq === this.vocabRequestSeq && this.aiReady && this.vocabDraft === draft &&
+          draft.word.trim() === word && !draft.chinese) await this.suggestVocab(true, revisions);
     },
 
-    async lookupVocab(quiet = false) {
-      const d = this.vocabDraft;
-      const word = (d?.word || '').trim();
-      if (!word || this.vocabLookupBusy || this.vocabAIBusy) return;
-      this.vocabLookupBusy = true;
-      try {
-        const r = await LookupVocabWord(word);
-        if (this.vocabDraft !== d) return;
-        d.word = r.word || word;
-        d.phonetic = d.phonetic || r.phonetic || '';
-        d.partOfSpeech = d.partOfSpeech || r.partOfSpeech || '';
-        d.audioUrl = d.audioUrl || r.audioUrl || '';
-        d.definitions = r.definitions || [];
-        if (!d.collocations.length && r.collocations?.length) d.collocations = r.collocations.map(c => ({ pattern: c.pattern || '', meaning: c.meaning || '', example: c.example || '' }));
-      } catch (e) {
-        if (!quiet) this.showError(`词典查询失败: ${e}`);
-      } finally {
-        this.vocabLookupBusy = false;
-      }
+    vocabEdited(field) {
+      this.vocabRevisions[field] = (this.vocabRevisions[field] || 0) + 1;
+      if (field === 'word') this.invalidateVocabRequest();
     },
 
-    async suggestVocab(quiet = false) {
-      const d = this.vocabDraft;
-      if (!d?.word.trim() || !this.aiReady || this.vocabLookupBusy || this.vocabAIBusy) return;
-      this.vocabAIBusy = true;
+    invalidateVocabRequest() {
+      this.vocabRequestSeq++;
+      this.vocabLookupBusy = this.vocabAIBusy = false;
+    },
+
+    lookupVocab(quiet = false) {
+      return this.fillVocabDraft(false, quiet);
+    },
+
+    suggestVocab(quiet = false, revisions) {
+      return this.fillVocabDraft(true, quiet, revisions);
+    },
+
+    async fillVocabDraft(ai, quiet, revisions = { ...this.vocabRevisions }) {
+      const draft = this.vocabDraft;
+      const queryWord = draft?.word.trim();
+      if (!queryWord || (ai && !this.aiReady) || this.vocabLookupBusy || this.vocabAIBusy) return;
+      const seq = ++this.vocabRequestSeq;
+      const current = () => seq === this.vocabRequestSeq && this.vocabDraft === draft &&
+        draft.word.trim() === queryWord && revisions.word === this.vocabRevisions.word;
+      const before = JSON.parse(JSON.stringify(draft));
+      const untouched = key => revisions[key] === this.vocabRevisions[key] &&
+        JSON.stringify(draft[key]) === JSON.stringify(before[key]);
+      const busy = ai ? 'vocabAIBusy' : 'vocabLookupBusy';
+      this[busy] = true;
       try {
-        const r = await SuggestVocabEntry(this.vocabDraftPayload(d));
-        if (this.vocabDraft !== d) return;
-        d.chinese = r.chinese || d.chinese;
-        d.phonetic = d.phonetic || r.phonetic || '';
-        d.partOfSpeech = d.partOfSpeech || r.partOfSpeech || '';
-        d.example = r.example || d.example;
-        if ((r.collocations || []).length) d.collocations = r.collocations.map(c => ({ pattern: c.pattern || '', meaning: c.meaning || '', example: c.example || '' }));
-        if (!quiet) this.showSuccess('AI 已补全，确认后保存');
+        const r = ai ? await SuggestVocabEntry(this.vocabDraftPayload(before)) : await LookupVocabWord(queryWord);
+        if (!current()) return;
+        for (const key of ['phonetic', 'partOfSpeech', 'audioUrl']) {
+          if (untouched(key) && !draft[key] && r[key]) draft[key] = r[key];
+        }
+        if (ai) {
+          for (const key of ['chinese', 'example']) {
+            if (untouched(key) && r[key]) draft[key] = r[key];
+          }
+          if (!quiet) this.showSuccess('AI 已补全，确认后保存');
+        } else if (untouched('definitions')) {
+          draft.definitions = r.definitions || [];
+        }
+        if (untouched('collocations') && (ai || !draft.collocations.length) && r.collocations?.length) {
+          draft.collocations = r.collocations.map(c => ({ pattern: c.pattern || '', meaning: c.meaning || '', example: c.example || '' }));
+        }
       } catch (e) {
-        this.showError(`AI 补全失败: ${e}`);
+        if (current() && (ai || !quiet)) this.showError((ai ? 'AI 补全失败: ' : '词典查询失败: ') + e);
       } finally {
-        this.vocabAIBusy = false;
+        if (seq === this.vocabRequestSeq) this[busy] = false;
       }
     },
 
@@ -687,8 +951,9 @@ export function memoState() {
         const saved = await SaveVocabEntry(this.vocabDraftPayload(d));
         reads.invalidate('vocab');
         const i = this.vocabEntries.findIndex(v => v.id === saved.id);
-        if (i >= 0) this.vocabEntries.splice(i, 1, saved); else this.vocabEntries = [saved, ...this.vocabEntries];
-        this.vocabEntries = [...this.vocabEntries];
+        const rows = [...this.vocabEntries];
+        if (i >= 0) rows[i] = saved; else rows.unshift(saved);
+        this.replaceVocabEntries(rows);
         this.vocabDraft = this.vocabToDraft(saved);
         this.vocabDraftSnapshot = JSON.stringify(this.vocabDraft);
         this.showSuccess(i >= 0 ? '已保存' : '已加入单词本，可在「复习」中练习');
@@ -704,8 +969,8 @@ export function memoState() {
       try {
         await DeleteVocabEntry(v.id);
         reads.invalidate('vocab');
-        this.vocabEntries = this.vocabEntries.filter(x => x.id !== v.id);
-        if (this.vocabDraft?.id === v.id) this.vocabDraft = null;
+        this.replaceVocabEntries(this.vocabEntries.filter(x => x.id !== v.id));
+        if (this.vocabDraft?.id === v.id) this.resetVocabDraft();
         this.showSuccess('已删除');
       } catch (e) {
         this.showError(`删除失败: ${e}`);
@@ -715,7 +980,7 @@ export function memoState() {
     vocabLevelTitle(v) {
       if (!v.lastReviewedAt) return '还没复习过';
       const next = v.nextReviewAt ? new Date(v.nextReviewAt * 1000) : null;
-      const due = !next || next <= new Date();
+      const due = !next || v.nextReviewAt <= this.vocabDateBucket;
       return `熟练度 ${v.reviewLevel || 0} · ` + (due ? '现在可复习' : `下次复习 ${this.memoDateLabel(this.ymd(next), true)}`);
     },
 
@@ -774,7 +1039,11 @@ export function memoState() {
         const saved = await ReviewVocabEntry(card.id, result);
         reads.invalidate('vocab');
         const i = this.vocabEntries.findIndex(v => v.id === saved.id);
-        if (i >= 0) this.vocabEntries.splice(i, 1, saved);
+        if (i >= 0) {
+          const rows = [...this.vocabEntries];
+          rows[i] = saved;
+          this.replaceVocabEntries(rows);
+        }
         if (this.review !== review) return;
         review.tally[result]++;
         review.index++;
@@ -816,7 +1085,19 @@ export function memoState() {
       this.memoSettingsSaving = true;
       try {
         const settings = { ...this.memoSettings };
-        await SaveMemoSettings(settings.filesDir, settings.retainDays | 0, !!settings.autoCleanup);
+        const previous = JSON.parse(this.memoSettingsSnapshot);
+        if (!Number.isSafeInteger(settings.retainDays) || settings.retainDays < 1) {
+          this.showError('附件保留天数必须是正整数');
+          return;
+        }
+        if (settings.autoCleanup && (!previous.autoCleanup || settings.retainDays < previous.retainDays)) {
+          const before = previous.autoCleanup ? `${previous.retainDays} 天` : '未启用自动清理';
+          if (!(await this.askConfirm(
+            `备忘录附件 ${before} → ${settings.retainDays} 天。保存后将立即永久清理超期附件，保留备忘录文字。`,
+            { title: '更改附件保留策略？', confirmText: '保存并清理' },
+          ))) return;
+        }
+        await SaveMemoSettings(settings.filesDir, settings.retainDays, !!settings.autoCleanup);
         this.memoSettingsSnapshot = JSON.stringify(settings);
         reads.invalidate('settings');
         this.invalidateMemoThumbnails();

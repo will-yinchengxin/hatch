@@ -104,3 +104,17 @@ func TestCLINegativeCacheAndInvalidation(t *testing.T) {
 		t.Fatal("stale version")
 	}
 }
+
+func TestLoginShellPATHTimeout(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("HOME", dir)
+	t.Setenv("ZDOTDIR", dir)
+	if err := os.WriteFile(filepath.Join(dir, ".zshenv"), []byte("exec /bin/sleep 30\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	start := time.Now()
+	_, err := LoginShellPATH()
+	if !errors.Is(err, context.DeadlineExceeded) || time.Since(start) > 8*time.Second {
+		t.Fatal("unbounded login shell", time.Since(start), err)
+	}
+}

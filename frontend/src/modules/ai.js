@@ -30,7 +30,27 @@ function liveTraceKey(trace) {
   const now = new Date();
   const pad = part => String(part).padStart(2, '0');
   const day = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
-  return traceEventKey(trace, day, trace.id);
+  return traceEventKey(trace, day, String(trace.id).replace(/^live:/, ''));
+}
+
+// Share the last confirmed duration without committing an edited settings form.
+export function syncTraceRetention(vm, days) {
+  if (!Number.isSafeInteger(days) || days < 1) return;
+  vm.traceRetainBaseline = days;
+  if (vm.aiForm) vm.aiForm.traceRetainDays = days;
+  if (vm.retentionSnapshot) {
+    const previous = JSON.parse(vm.retentionSnapshot);
+    if (vm.retention.traceRetainDays === previous.traceRetainDays) vm.retention.traceRetainDays = days;
+    previous.traceRetainDays = days;
+    vm.retentionSnapshot = JSON.stringify(previous);
+  }
+}
+
+// A policy commit separates both readers from all pre-commit promises.
+export function invalidateRetentionReads(vm) {
+  vm.retentionRevision = (vm.retentionRevision ?? 0) + 1;
+  vm.invalidateTraceStorage?.();
+  vm.invalidateDataInventory?.();
 }
 
 export function aiState() {
@@ -38,6 +58,7 @@ export function aiState() {
   const traceReads = createKeyedLoader();
   const traceCache = createByteLRU(8 * 1024 * 1024);
   let pageVersion = 0;
+  let storageRequest = 0;
   let detailVersion = 0;
   let firstPageLoad;
   let pageLoads = 0;
@@ -51,6 +72,8 @@ export function aiState() {
     // Multi-provider state
     aiProviders: [],
     aiProvidersLoading: false,
+    providersStatus: 'idle',
+    providersLoadError: '',
     activeProviderID: '',
 
     // v1.3+: header quick AI panel
@@ -103,6 +126,8 @@ export function aiState() {
     aiTraceFailedCursor: '',
     aiTraceStorage: null,
     aiRetainDaysSaving: false,
+    traceRetainBaseline: null,
+    retentionRevision: 0,
     aiTraceCollapsed: true,
 
     // AI sub-navigation
@@ -138,7 +163,7 @@ export function aiState() {
       this.closeAITraceDetail();
       this.quickAIActiveID = this.activeProviderID;
       await Promise.allSettled([
-        this.aiProviders.length || this.loadAIProviders(),
+        this.providersStatus === 'loaded' || this.loadAIProviders(),
         this.loadAITraces(),
       ]);
     },
@@ -186,21 +211,35 @@ export function aiState() {
       return !!this.providerForm && JSON.stringify(this.providerForm) !== this.providerSnapshot;
     },
 
-    async aiCanLeave() {
-      if (this.promptSaving || this.skillEditSaving || this.hookSaving || this.providerSaving ||
-          this.assistantSaving || this.mcpAdd?.applying) {
-        this.showError('正在保存中，请稍候');
-        return false;
-      }
-      if (this.skillEditLoading || this.skillAIBusy || this.hookAIBusy || this.hookSuggestBusy || this.mcpAdd?.previewing) return false;
-      const drafts = [
+    get aiWriting() {
+      return this.promptSaving || this.skillEditSaving || this.hookSaving || this.providerSaving ||
+        this.assistantSaving || this.aiRetainDaysSaving || this.docLinksSaving || this.mcpAdd?.applying;
+    },
+
+    get aiDraftBusy() {
+      return this.skillEditLoading || this.skillAIBusy || this.hookAIBusy || this.hookSuggestBusy || this.mcpAdd?.previewing;
+    },
+
+    aiDrafts() {
+      return [
         [this.promptsDirty, '提示词', () => { this.promptTemplates = JSON.parse(this.promptSnapshot); }],
         [this.skillEditDirty, 'Skill', () => this.resetSkillEditor()],
         [this.hookEditDirty, 'Hook', () => this.resetHookEditor()],
+        [this.docLinkDirty, '新增文档快链', () => { this.docLinkForm = JSON.parse(this.docLinkSnapshot); }],
+        [this.editingDocLinkDirty, '编辑文档快链', () => this.cancelEditDocLink()],
         [this.providerDirty, '模型服务', () => this.resetProviderEditor()],
         [this.mcpAddDirty, 'MCP', () => { this.mcpAdd = null; }],
         ...this.assistantDrafts.map(draft => [true, draft.label, draft.discard]),
       ].filter(([dirty]) => dirty);
+    },
+
+    async aiCanLeave() {
+      if (this.aiWriting) {
+        this.showError('正在保存中，请稍候');
+        return false;
+      }
+      if (this.aiDraftBusy) return false;
+      const drafts = this.aiDrafts();
       if (drafts.length && !(await this.confirmDiscard(drafts.map(([, label]) => label).join('、')))) return false;
       drafts.forEach(([, , discard]) => discard());
       this.mcpAdd = null;
@@ -212,6 +251,11 @@ export function aiState() {
       if (!(await this.aiGo('connect'))) return;
       this.aiTraceCollapsed = false;
       this.loadAITraces({ storage: true });
+      this.focusAITraceLog();
+    },
+
+    focusAITraceLog() {
+      this.$nextTick(() => this.$refs.aiTraceTitle?.focus());
     },
 
     // All AI navigation uses this entry point to load its subpage.
@@ -248,9 +292,10 @@ export function aiState() {
     },
 
     async saveAIConfig() {
-      if (this.providerWriteBlocked || this.aiRetainDaysSaving) return;
+      if (this.backupBusy || this.providerSaving || this.aiSaving || this.aiRetainDaysSaving) return;
       const enabled = !!this.aiForm.enabled;
       providerRevision++;
+      if (this.aiProvidersLoading) this.providersStatus = 'idle';
       this.aiProvidersLoading = false;
       this.aiSaving = true;
       this.aiTestResult = '';
@@ -359,13 +404,15 @@ export function aiState() {
     get aiProviderRevision() { return providerRevision; },
 
     get providerWriteBlocked() {
-      return !!(this.backupBusy || this.providerSaving || this.aiSaving);
+      return this.providersStatus !== 'loaded' || !!(this.backupBusy || this.providerSaving || this.aiSaving);
     },
 
     invalidateAIProviders() {
       providerRevision++;
       this.resetProviderEditor();
       this.aiProvidersLoading = false;
+      this.providersStatus = 'idle';
+      this.providersLoadError = '';
       this.aiProviders = [];
       this.activeProviderID = '';
       this.quickAIActiveID = '';
@@ -379,25 +426,33 @@ export function aiState() {
     },
 
     async loadAIProviders({ afterWrite = false } = {}) {
-      if (!afterWrite && (this.aiProvidersLoading || this.providerWriteBlocked)) return;
+      if (!afterWrite && (this.aiProvidersLoading || this.backupBusy || this.providerSaving || this.aiSaving)) return;
       const revision = ++providerRevision;
       this.aiProvidersLoading = true;
+      this.providersStatus = 'loading';
+      this.providersLoadError = '';
       try {
         const r = await GetAIProviders();
         if (revision !== providerRevision || this.rootDestroyed) return;
-        this.aiProviders = r.providers || [];
+        if (!Array.isArray(r?.providers)) throw Error('模型服务列表格式无效');
+        this.aiProviders = r.providers;
+        this.providersStatus = 'loaded';
         this.activeProviderID = r.activeProviderId || '';
         this.quickAIActiveID = this.activeProviderID;
         this.aiForm.enabled = r.aiEnabled;
         this.syncProviderFields();
       } catch (e) {
-        if (revision === providerRevision && afterWrite) this.showWarning(`刷新 AI 状态失败：${e}`);
+        if (revision !== providerRevision || this.rootDestroyed) return;
+        this.providersStatus = 'error';
+        this.providersLoadError = String(e);
+        if (afterWrite) this.showWarning(`刷新 AI 状态失败：${e}`);
       } finally {
         if (revision === providerRevision) this.aiProvidersLoading = false;
       }
     },
 
     async persistProviders(providers, id) {
+      if (this.providersStatus !== 'loaded') throw Error('请先重新读取模型服务');
       if (this.backupBusy) throw Error('备份或恢复期间无法更改模型服务');
       providerRevision++;
       this.aiProvidersLoading = false;
@@ -411,6 +466,7 @@ export function aiState() {
     },
 
     async openProviderEditor(provider) {
+      if (!provider && this.providerWriteBlocked) return false;
       if (!(await this.closeProviderEditor())) return false;
       if (provider) {
         this.providerForm = { ...provider, _isNew: false };
@@ -458,7 +514,9 @@ export function aiState() {
     },
 
     async saveProviderForm() {
-      if (!this.providerForm || this.providerWriteBlocked || this.providerTesting || this.aiProvidersLoading) return;
+      if (!this.providerForm || this.providerTesting) return;
+      if (this.providersStatus === 'idle') await this.loadAIProviders();
+      if (!this.providerForm || this.providerWriteBlocked || this.providerTesting) return;
       const f = this.providerForm;
       if (![f.name, f.baseUrl, f.apiKey, f.model].every(value => value?.trim())) {
         this.showError('请填写名称、URL、Key 和模型名');
@@ -607,19 +665,27 @@ export function aiState() {
       const eventKey = liveTraceKey(trace);
       const matched = this.aiTraces.find(row => row.eventKey === eventKey ||
         (!row.eventKey && persistedTraceKey(row) === eventKey));
-      const id = matched?.id || 'live:' + eventKey;
-      if (!matched || matched.eventKey) traceCache.set(id, JSON.stringify(trace));
+      const id = matched?.id || (String(trace.id).startsWith('live:') ? trace.id : 'live:' + trace.id);
       const { at, op, model, durationMs } = trace;
-      const summary = { id, at, op, model, durationMs, failed: !!trace.error };
+      const summary = { id, at, op, model, durationMs, failed: trace.failed ?? !!trace.error };
       if (!matched || matched.eventKey) summary.eventKey = eventKey;
       this.aiTraces = [summary, ...this.aiTraces.filter(row => row.id !== id)];
     },
 
-    async loadTraceStorage({ afterWrite = false } = {}) {
-      if (afterWrite) traceReads.invalidate('storage');
+    invalidateTraceStorage() {
+      storageRequest++;
+      traceReads.invalidate('storage');
+    },
+
+    async loadTraceStorage() {
+      const revision = this.retentionRevision;
+      const request = ++storageRequest;
       try {
         const info = await traceReads.load('storage', GetAITraceStorageInfo);
-        if (info !== undefined) this.aiTraceStorage = info;
+        if (info !== undefined && request === storageRequest && revision === this.retentionRevision && !this.rootDestroyed) {
+          this.aiTraceStorage = info;
+          if (!this.retentionSaving && !this.aiRetainDaysSaving) syncTraceRetention(this, info?.retainDays);
+        }
       } catch (_) {}
     },
 
@@ -649,14 +715,24 @@ export function aiState() {
     },
 
     async saveRetainDays(days) {
-      if (this.backupBusy || this.aiRetainDaysSaving || this.aiSaving) return;
-      const d = parseInt(days, 10);
-      if (!d || d < 1) return;
+      if (this.backupBusy || this.dataInventoryLoading || this.retentionSaving || this.aiRetainDaysSaving || this.aiSaving) return;
+      const d = Number(days);
+      if (!Number.isSafeInteger(d) || d < 1) return;
       this.aiRetainDaysSaving = true;
       try {
+        const before = this.traceRetainBaseline ?? (this.retentionSnapshot && JSON.parse(this.retentionSnapshot).traceRetainDays);
+        if (!Number.isSafeInteger(before) || before < 1) {
+          this.showError('尚未取得日志保留时间，请刷新后再试');
+          return;
+        }
+        if (d < before && !(await this.askConfirm(
+          `AI 调用日志 ${before} 天 → ${d} 天。下次清理时将永久删除超期日志。`,
+          { title: '缩短日志保留时间？', confirmText: '保存策略' },
+        ))) return;
         await SaveAITraceRetainDays(d);
-        this.aiForm.traceRetainDays = d;
-        await this.loadTraceStorage({ afterWrite: true });
+        invalidateRetentionReads(this);
+        syncTraceRetention(this, d);
+        await this.loadTraceStorage();
         this.showSuccess(`日志保留 ${d} 天`);
       } catch (e) {
         this.showError(`保存失败: ${e}`);
@@ -684,14 +760,9 @@ export function aiState() {
       this[target] = id;
       this.aiTraceDetailBusy = true;
       try {
-        if (row.eventKey) {
-          await this.loadAITraces();
-          if (version !== detailVersion) return;
-          id = this[target];
-        }
         const cached = traceCache.get(id);
         let detail = cached ? JSON.parse(cached) : null;
-        if (!detail && !id.startsWith('live:')) {
+        if (!detail) {
           detail = await traceReads.load('detail:' + id, async () => {
             const entry = await GetAITraceDetail(id);
             return entry ? JSON.stringify(entry) : null;
@@ -716,6 +787,7 @@ export function aiState() {
       if (!(await this.aiGo('connect'))) return;
       this.aiTraceCollapsed = false;
       this.loadTraceStorage();
+      this.focusAITraceLog();
       return this.toggleAITrace(trace.id);
     },
 

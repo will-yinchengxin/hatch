@@ -99,6 +99,7 @@ func (m Manager) ReadConfigFile(name string) (ConfigFile, error) {
 
 // SaveVPNConfigFile writes content back to a named config file, creating a .bak first.
 func (m Manager) WriteConfigFile(name, content string) error {
+	defer m.beginStatusChange()()
 	allowed := map[string]bool{
 		"verge.yaml":       true,
 		"config.yaml":      true,
@@ -154,6 +155,7 @@ func (m Manager) ReadProfile(filename string) (string, error) {
 
 // SaveVPNProfileContent writes updated content to a profile file.
 func (m Manager) WriteProfile(filename, content string) error {
+	defer m.beginStatusChange()()
 	if !safeProfilePath(filename) {
 		return fmt.Errorf("非法 profile 文件名: %s", filename)
 	}

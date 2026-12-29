@@ -178,7 +178,7 @@ button.tab[type="button"]:not(.active, :hover) {
 }
 
 .about-egg-card.is-clickable:not(.is-hidden-module, :disabled, [aria-disabled="true"]):focus-visible {
-  outline: 2px solid var(--primary);
+  outline: 2px solid var(--focus-ring);
   outline-offset: 2px;
 }
 

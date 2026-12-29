@@ -197,8 +197,9 @@ func (l *serviceLines) push(p []byte, emit func(string, string)) {
 		n := min(len(p), outputTailLimit-len(l.pending))
 		if end := bytes.IndexByte(p[:n], '\n'); end >= 0 {
 			l.pending = append(l.pending, p[:end]...)
-			if len(l.pending) > 0 || !l.fragmented {
-				emit(string(bytes.TrimRight(l.pending, "\r")), "stdout")
+			line := bytes.TrimSuffix(l.pending, []byte("\r"))
+			if len(line) > 0 || !l.fragmented {
+				emit(string(line), "stdout")
 			}
 			l.pending = l.pending[:0]
 			l.fragmented = false
@@ -211,7 +212,7 @@ func (l *serviceLines) push(p []byte, emit func(string, string)) {
 			split := len(l.pending)
 			for i := split - 1; i >= split-utf8.UTFMax; i-- {
 				if utf8.RuneStart(l.pending[i]) {
-					if !utf8.FullRune(l.pending[i:]) {
+					if !utf8.FullRune(l.pending[i:]) || l.pending[i] == '\r' {
 						split = i
 					}
 					break
@@ -346,9 +347,23 @@ func (s *ServiceManager) stop() error {
 	return actionErr
 }
 
+// Write always consumes the entire chunk, even after filling the preview.
+type actionOutput struct {
+	data    []byte
+	omitted bool
+}
+
+func (out *actionOutput) Write(p []byte) (int, error) {
+	n := min(len(p), outputTailLimit-len(out.data))
+	out.data = append(out.data, p[:n]...)
+	out.omitted = out.omitted || n < len(p)
+	return len(p), nil
+}
+
 // RunAction runs `<script> <action>` (stop, status, reload, …) to completion
 // and streams its output to the console.
 func (s *ServiceManager) RunAction(action string, env map[string]string) error {
+	defer s.em.Flush()
 	ctx, cancel := context.WithTimeout(context.Background(), serviceActionTimeout)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, "/bin/zsh", buildZshArgs(s.scriptPath, []string{action})...)
@@ -357,11 +372,16 @@ func (s *ServiceManager) RunAction(action string, env map[string]string) error {
 	}
 	s.log("[hatch] command: "+buildScriptCommandForLog(s.scriptPath, []string{action}), "stdout")
 	cmd.WaitDelay = time.Second
-	out, err := cmd.CombinedOutput()
-	for _, line := range strings.Split(strings.TrimRight(string(out), "\n"), "\n") {
+	var out actionOutput
+	cmd.Stdout, cmd.Stderr = &out, &out
+	err := cmd.Run()
+	for _, line := range strings.Split(strings.TrimRight(strings.ToValidUTF8(string(out.data), "�"), "\n"), "\n") {
 		if line != "" {
 			s.log(line, "stdout")
 		}
+	}
+	if out.omitted {
+		s.log("[hatch] 输出超过 64 KiB，后续内容已省略", "stderr")
 	}
 	if ctx.Err() == context.DeadlineExceeded {
 		return fmt.Errorf("%s 超时（%s）", action, serviceActionTimeout)

@@ -34,23 +34,26 @@ import (
 //	vpn.go                 🔒 VPN    → hatch/vpn
 //	memo*.go               ✓ 备忘录   → hatch/memo
 type App struct {
-	cancel       context.CancelFunc
-	ctx          context.Context
-	forceQuit    atomic.Bool
-	closing      atomic.Bool
-	confirmClose func(context.Context, wailsRuntime.MessageDialogOptions) (string, error)
-	hideApp      func(context.Context)
-	quitRuntime  func(context.Context)
-	cfg          *config.Config
-	store        *store.Store
-	serviceBusy  map[string]int
-	serviceEpoch uint64
-	services     map[string]*executor.ServiceManager
-	mu           sync.RWMutex
-	configMu     sync.Mutex // serializes config edits from snapshot through publish
-	modulesEpoch uint64     // guarded by mu
-	hookOpMu     sync.Mutex // serializes hook registry edits and target writes
-	mcpOpMu      sync.Mutex // serializes MCP config writes (CLI remove+add is not atomic)
+	readyCh        chan struct{}
+	startupPending bool // armed before Wails can dispatch RPCs
+	startupErr     error
+	cancel         context.CancelFunc
+	ctx            context.Context
+	forceQuit      atomic.Bool
+	closing        atomic.Bool
+	confirmClose   func(context.Context, wailsRuntime.MessageDialogOptions) (string, error)
+	hideApp        func(context.Context)
+	quitRuntime    func(context.Context)
+	cfg            *config.Config
+	store          *store.Store
+	serviceBusy    map[string]int
+	serviceEpoch   uint64
+	services       map[string]*executor.ServiceManager
+	mu             sync.RWMutex
+	configMu       sync.Mutex // serializes config edits from snapshot through publish
+	modulesEpoch   uint64     // guarded by mu
+	hookOpMu       sync.Mutex // serializes hook registry edits and target writes
+	mcpOpMu        sync.Mutex // serializes MCP config writes (CLI remove+add is not atomic)
 
 	hostDiskBenchmarkLock    sync.Mutex
 	hostNetworkBenchmarkLock sync.Mutex
@@ -102,6 +105,8 @@ const maxTraces = 50
 
 func NewApp() *App {
 	return &App{
+		readyCh:      make(chan struct{}),
+		cfg:          config.Default(),
 		confirmClose: wailsRuntime.MessageDialog,
 		hideApp:      wailsRuntime.Hide,
 		quitRuntime:  wailsRuntime.Quit,
@@ -109,46 +114,130 @@ func NewApp() *App {
 	}
 }
 
+// Directly constructed Apps used by tests have no startup lifecycle.
+func (a *App) waitReady() error {
+	a.mu.RLock()
+	pending, ch, err := a.startupPending, a.readyCh, a.startupErr
+	a.mu.RUnlock()
+	if pending && ch != nil {
+		<-ch
+		a.mu.RLock()
+		err = a.startupErr
+		a.mu.RUnlock()
+	}
+	return err
+}
+
+func (a *App) finishStartupLocked(err error) {
+	if a.startupPending {
+		a.startupPending, a.startupErr = false, err
+		close(a.readyCh)
+	}
+}
+
 func (a *App) startup(ctx context.Context) {
-	ctx, a.cancel = context.WithCancel(ctx)
-	a.ctx = ctx
+	a.startupWithLoader(ctx, config.Load)
+}
+
+func (a *App) startupWithLoader(parent context.Context, load func() (*config.Config, error)) {
+	ctx, cancel := context.WithCancel(parent)
+	a.mu.Lock()
+	if a.ctx != nil || a.shuttingDown {
+		a.mu.Unlock()
+		cancel()
+		return
+	}
+	a.ctx, a.cancel = ctx, cancel
+	a.startupPending = true
+	if a.readyCh == nil {
+		a.readyCh = make(chan struct{})
+	}
+	a.mu.Unlock()
+	stop := context.AfterFunc(ctx, func() {
+		a.mu.Lock()
+		defer a.mu.Unlock()
+		a.finishStartupLocked(ctx.Err())
+	})
+	defer stop()
 
 	// Presence alone is sufficient. A damaged or unreadable marker must
 	// never reactivate jobs left behind by an incomplete rollback.
 	_, markerErr := os.Lstat(recoveryMarkerPath())
-	a.recoveryRequired = !os.IsNotExist(markerErr)
-	cfg, err := config.Load()
-	a.configReadOnly = err != nil
+	recovery := !os.IsNotExist(markerErr)
+	cfg, err := load()
+	if ctx.Err() != nil {
+		a.mu.Lock()
+		a.finishStartupLocked(ctx.Err())
+		a.mu.Unlock()
+		return
+	}
+	readOnly := err != nil
 	if err != nil {
 		slog.Error("config read-only", "error", err)
 	}
-	a.cfg = cfg
 
 	st, err := store.New()
 	if err != nil {
 		st, _ = store.NewWithPath("/tmp/hatch-scripts.json")
 	}
-	a.store = st
 
 	ms, err := memo.New(memo.DefaultStorePath())
 	if err != nil {
 		slog.Error("memo store read-only", "error", err)
 	}
-	a.memoStore = ms
-
-	if a.recoveryRequired {
+	if recovery {
 		slog.Error("backup recovery required", "marker", recoveryMarkerPath())
+		// Freeze the store before a newly released RPC can write to it.
 		a.memoReminders.SuspendForRecovery(ms)
-	} else {
+	}
+	services := make(map[string]*executor.ServiceManager)
+	if !recovery && st != nil {
+		for _, script := range st.All() {
+			if script.Type == config.TypeService {
+				services[script.Path] = a.newServiceManager(script)
+			}
+		}
+	}
+	if !recovery && !readOnly && needsProviderMigration(cfg) {
+		cfg = migrateStartupProvider(ctx, cfg)
+	}
+	a.memoMu.Lock()
+	a.mu.Lock()
+	if !a.startupPending || ctx.Err() != nil {
+		a.finishStartupLocked(ctx.Err())
+		a.mu.Unlock()
+		a.memoMu.Unlock()
+		return
+	}
+	a.cfg, a.store, a.memoStore = cfg, st, ms
+	a.services = services
+	a.configReadOnly, a.recoveryRequired = readOnly, recovery
+	if !recovery {
 		a.syncHostAlertsLocked()
-		a.restoreServices()
-		a.migrateAIProviders()
+	}
+	a.finishStartupLocked(nil)
+	a.mu.Unlock()
+	a.memoMu.Unlock()
+
+	a.startBackground(ctx, recovery)
+}
+
+func (a *App) startBackground(ctx context.Context, recovery bool) {
+	if !recovery {
+		go func() {
+			for _, sm := range a.serviceSnapshot() {
+				if ctx.Err() != nil {
+					return
+				}
+				sm.Status()
+			}
+		}()
 		a.ScheduleMemoReminders()
 	}
 
 	// Retention (AI traces, run history, memo files) on startup, then hourly.
-	go a.ApplyRetention()
 	go func() {
+		a.ApplyRetention()
 		t := time.NewTicker(1 * time.Hour)
 		defer t.Stop()
 		for {
@@ -161,7 +250,7 @@ func (a *App) startup(ctx context.Context) {
 		}
 	}()
 
-	if a.recoveryRequired {
+	if recovery {
 		return
 	}
 	go func() {
@@ -176,14 +265,25 @@ func (a *App) startup(ctx context.Context) {
 	}()
 }
 
+func (a *App) runtimeContext() context.Context {
+	a.waitReady()
+	a.mu.RLock()
+	defer a.mu.RUnlock()
+	return a.ctx
+}
+
 func (a *App) shutdown(_ context.Context) {
 	a.hostStorageAnalyzer.CancelScan()
-	if a.cancel != nil {
-		a.cancel()
+	a.mu.Lock()
+	a.shuttingDown = true
+	a.finishStartupLocked(context.Canceled)
+	cancel := a.cancel
+	a.mu.Unlock()
+	if cancel != nil {
+		cancel()
 	}
 	a.scheduleMu.Lock()
 	a.mu.Lock()
-	a.shuttingDown = true
 	a.cancelSchedules(true)
 	if a.cancelRuns != nil {
 		a.cancelRuns()
@@ -207,37 +307,37 @@ func (a *App) shutdown(_ context.Context) {
 	a.memoReminders.Stop()
 }
 
-// restoreServices rebuilds ServiceManager instances for service-type scripts.
-func (a *App) restoreServices() {
-	if a.store == nil {
-		return
+func migrateStartupProvider(ctx context.Context, cfg *config.Config) *config.Config {
+	next := cfg.Clone()
+	addLegacyProvider(next)
+	if ctx.Err() == nil && next.Save() == nil {
+		return next
 	}
-	for _, s := range a.store.All() {
-		if s.Type == config.TypeService {
-			sm := a.newServiceManager(s)
-			a.mu.Lock()
-			a.services[s.Path] = sm
-			a.mu.Unlock()
-			sm.Status()
-		}
-	}
+	return cfg
 }
 
-// ─── AI plumbing shared by every module ──────────────────────────────────────
+func needsProviderMigration(cfg *config.Config) bool {
+	return len(cfg.AIProviders) == 0 && cfg.AI.BaseURL != ""
+}
 
-// migrateAIProviders creates a provider entry from the legacy AI config if none exist yet.
-func (a *App) migrateAIProviders() {
-	if len(a.cfg.AIProviders) != 0 || a.cfg.AI.BaseURL == "" {
-		return
-	}
-	_ = a.updateConfig(func(cfg *config.Config) error {
+func addLegacyProvider(cfg *config.Config) error {
+	if needsProviderMigration(cfg) {
 		id := fmt.Sprintf("p-%d", time.Now().UnixNano())
 		cfg.AIProviders = []config.AIProvider{{
 			ID: id, Name: "默认", BaseURL: cfg.AI.BaseURL, APIKey: cfg.AI.APIKey, Model: cfg.AI.Model,
 		}}
 		cfg.ActiveProviderID = id
-		return nil
-	})
+	}
+	return nil
+}
+
+func (a *App) migrateAIProviders() {
+	if err := a.waitConfigReady(); err != nil {
+		return
+	}
+	if needsProviderMigration(a.GetConfig()) {
+		_ = a.updateConfig(addLegacyProvider)
+	}
 }
 
 // activeAIConfig returns the AIConfig for the currently active provider.
@@ -262,6 +362,9 @@ func (a *App) activeAIConfig() config.AIConfig {
 // readyAI returns the active provider config, or an error explaining what is
 // missing. Suggest* methods call it before doing any work.
 func (a *App) readyAI() (config.AIConfig, error) {
+	if err := a.waitReady(); err != nil {
+		return config.AIConfig{}, err
+	}
 	a.mu.RLock()
 	ai := a.activeAIConfig()
 	a.mu.RUnlock()
@@ -271,7 +374,7 @@ func (a *App) readyAI() (config.AIConfig, error) {
 // callAIOp runs one AI op: it applies the user's prompt override for op (if
 // any), calls the model, and records the trace (memory + JSONL + ai:trace event).
 func (a *App) callAIOp(op string, ai config.AIConfig, systemPrompt, userPrompt string) (string, error) {
-	return a.callAIOpContext(a.ctx, op, ai, systemPrompt, userPrompt)
+	return a.callAIOpContext(a.runtimeContext(), op, ai, systemPrompt, userPrompt)
 }
 
 func (a *App) callAIOpContext(ctx context.Context, op string, ai config.AIConfig, systemPrompt, userPrompt string) (string, error) {
@@ -296,7 +399,7 @@ func (a *App) effectivePrompt(op, defaultPrompt string) string {
 }
 
 func (a *App) emit(event string, payload any) {
-	if a.ctx != nil {
-		wailsRuntime.EventsEmit(a.ctx, event, payload)
+	if ctx := a.runtimeContext(); ctx != nil {
+		wailsRuntime.EventsEmit(ctx, event, payload)
 	}
 }

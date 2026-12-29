@@ -31,6 +31,9 @@ func (a *App) GetHookTemplates() []config.HookDef {
 // default "hello" test hook and enables it for Claude Code (unless a
 // hand-written hook would conflict), so the capability works out of the box.
 func (a *App) ListHooks() ([]config.HookDef, error) {
+	if err := a.waitReady(); err != nil {
+		return nil, err
+	}
 	a.hookOpMu.Lock()
 	defer a.hookOpMu.Unlock()
 	a.mu.RLock()
@@ -65,6 +68,7 @@ func (a *App) ListHooks() ([]config.HookDef, error) {
 
 // GetHooksStats returns the sidenav counts.
 func (a *App) GetHooksStats() hooks.Stats {
+	a.waitReady()
 	a.mu.RLock()
 	defer a.mu.RUnlock()
 	return hooks.CountStats(a.cfg.Hooks)

@@ -27,6 +27,7 @@ import (
 // GetMCPInventory scans every client config; includeCLI also asks the CLIs
 // for plugin / connector servers (slow: claude health-checks each server).
 func (a *App) GetMCPInventory(includeCLI bool) mcp.Inventory {
+	a.waitReady()
 	a.mu.RLock()
 	opt := mcp.ScanOptions{
 		IncludeCLI: includeCLI,
@@ -83,6 +84,9 @@ func (a *App) PreviewMCPApply(req mcp.ApplyRequest) mcp.ApplyPlan {
 
 // ApplyMCP writes one server definition to the chosen locations.
 func (a *App) ApplyMCP(req mcp.ApplyRequest) error {
+	if err := a.waitConfigReady(); err != nil {
+		return err
+	}
 	a.mcpOpMu.Lock()
 	defer a.mcpOpMu.Unlock()
 	if err := mcp.Apply(req); err != nil {
@@ -100,6 +104,9 @@ func (a *App) ApplyMCP(req mcp.ApplyRequest) error {
 
 // SetMCPEnabled turns one entry on/off without losing its definition.
 func (a *App) SetMCPEnabled(name, locKey string, enabled bool) error {
+	if err := a.waitConfigReady(); err != nil {
+		return err
+	}
 	loc, err := mcp.ParseLocationKey(locKey)
 	if err != nil {
 		return err
@@ -128,6 +135,9 @@ func (a *App) SetMCPEnabled(name, locKey string, enabled bool) error {
 
 // RemoveMCPEntry deletes one entry (and any parked copy) at a location.
 func (a *App) RemoveMCPEntry(name, locKey string) error {
+	if err := a.waitConfigReady(); err != nil {
+		return err
+	}
 	loc, err := mcp.ParseLocationKey(locKey)
 	if err != nil {
 		return err
@@ -166,6 +176,9 @@ func (a *App) CopyMCPEntry(name, fromKey string, toKeys []string) error {
 
 // ProbeMCP connects to one entry as an MCP client and stores the result.
 func (a *App) ProbeMCP(name, locKey string) (config.MCPProbe, error) {
+	if err := a.waitConfigReady(); err != nil {
+		return config.MCPProbe{}, err
+	}
 	e, err := a.findMCPEntry(name, locKey)
 	if err != nil {
 		return config.MCPProbe{}, err
@@ -222,6 +235,7 @@ func (a *App) findMCPEntry(name, locKey string) (mcp.Entry, error) {
 }
 
 func (a *App) mcpParked(name, locKey string) string {
+	a.waitReady()
 	a.mu.RLock()
 	defer a.mu.RUnlock()
 	for _, m := range a.cfg.MCPMeta {
@@ -236,6 +250,9 @@ func (a *App) mcpParked(name, locKey string) string {
 // overlays, mirrors parked entries to disk and, when dropLegacy is set, removes
 // the same-named legacy registry entry.
 func (a *App) updateMCPMeta(name string, edit func(m *config.MCPMeta), dropLegacy string) error {
+	if err := a.waitConfigReady(); err != nil {
+		return err
+	}
 	a.configMu.Lock()
 	defer a.configMu.Unlock()
 	next := a.GetConfig()
@@ -317,6 +334,9 @@ func (a *App) ProbeMCPBatch(keys []string) (map[string]mcp.ProbeResult, error) {
 }
 
 func (a *App) probeMCPBatch(keys []string, scan func(bool) mcp.Inventory) (map[string]mcp.ProbeResult, error) {
+	if err := a.waitConfigReady(); err != nil {
+		return nil, err
+	}
 	initial := scan(false)
 	versions := make(map[string]*config.MCPMeta, len(initial.Rows))
 	for _, row := range initial.Rows {

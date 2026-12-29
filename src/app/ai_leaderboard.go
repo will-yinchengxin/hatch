@@ -22,7 +22,7 @@ func (a *App) GetModelLeaderboards() leaderboard.Snapshot {
 // RefreshModelLeaderboards fetches stale sources (all of them when force) in parallel.
 // Per-source failures are reported in Board.Error and keep the previous data.
 func (a *App) RefreshModelLeaderboards(force bool) leaderboard.Snapshot {
-	ctx := a.ctx
+	ctx := a.runtimeContext()
 	if ctx == nil {
 		ctx = context.Background()
 	}

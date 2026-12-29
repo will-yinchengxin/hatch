@@ -7,7 +7,6 @@ import (
 	"time"
 
 	"hatch/core/config"
-	"hatch/core/macos"
 	"hatch/workbench/executor"
 	"hatch/workbench/scanner"
 )
@@ -22,6 +21,9 @@ func (a *App) ScanAll() ([]config.ScriptMeta, error) {
 }
 
 func (a *App) scanAll(emit func(string, any)) ([]config.ScriptMeta, error) {
+	if err := a.waitReady(); err != nil {
+		return nil, err
+	}
 	a.backupMu.Lock()
 	defer a.backupMu.Unlock()
 	a.mu.RLock()
@@ -34,7 +36,6 @@ func (a *App) scanAll(emit func(string, any)) ([]config.ScriptMeta, error) {
 	overrides := config.CloneScriptMetas(a.cfg.OverrideMeta)
 	a.mu.RUnlock()
 
-	macos.InvalidateCLICache()
 	started := time.Now()
 	var all []config.ScriptMeta
 	var failures []error
@@ -85,6 +86,9 @@ func (a *App) scanAll(emit func(string, any)) ([]config.ScriptMeta, error) {
 // GetScriptsByDir scans a single directory and returns its scripts in the
 // user's saved order.
 func (a *App) GetScriptsByDir(dirPath string) ([]config.ScriptMeta, error) {
+	if err := a.waitReady(); err != nil {
+		return nil, err
+	}
 	a.backupMu.Lock()
 	defer a.backupMu.Unlock()
 	a.mu.RLock()
@@ -227,7 +231,7 @@ func (a *App) reconcileServices(scripts []config.ScriptMeta, dir string) {
 // /tmp/hatch is treated as the script's own.
 func (a *App) newServiceManager(s config.ScriptMeta) *executor.ServiceManager {
 	hatchPid, scriptPid := executor.SplitPidFile(s.PidFile)
-	sm := executor.NewServiceManager(s.Path, hatchPid, executor.NewEmitter(a.emit))
+	sm := executor.NewServiceManager(s.Path, hatchPid, executor.NewBatchedEmitter(s.Path, a.emit))
 	sm.Configure(s.Commands, scriptPid)
 	return sm
 }
@@ -235,6 +239,7 @@ func (a *App) newServiceManager(s config.ScriptMeta) *executor.ServiceManager {
 // scriptMetas returns the user override (if any) and the last scanned meta
 // (if any) for path. Per-field precedence is decided by each caller.
 func (a *App) scriptMetas(path string) (override config.ScriptMeta, hasOverride bool, scanned config.ScriptMeta, hasScanned bool) {
+	a.waitReady()
 	a.mu.RLock()
 	override, hasOverride = a.cfg.OverrideMeta[path]
 	override = override.Clone()

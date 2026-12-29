@@ -249,6 +249,8 @@ export function GetVPNSubscriptionURL(arg1:string):Promise<string>;
 
 export function GetVPNSubscriptions():Promise<vpn.SubscriptionsView>;
 
+export function ImportAndAttachMemoFile(arg1:string,arg2:string,arg3:string,arg4:string):Promise<memo.Item>;
+
 export function ImportBackup(arg1:string):Promise<string>;
 
 export function ImportMemoAttachment(arg1:string,arg2:string,arg3:string):Promise<memo.Attachment>;

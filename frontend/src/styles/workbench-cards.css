@@ -187,7 +187,7 @@
   transition: border-color 0.15s;
 }
 .args-input:focus { border-color: var(--primary); }
-.args-input::placeholder { color: var(--text-dim); }
+.args-input::placeholder { color: var(--text-muted); }
 
 /* ── Preset buttons ───────────────────────────────────────────────────── */
 .preset-row {

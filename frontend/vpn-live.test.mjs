@@ -2,7 +2,6 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { vpnLiveState } from './src/modules/vpn-live.js';
 import { vpnState } from './src/modules/vpn.js';
-import { workbenchState } from './src/modules/workbench.js';
 
 test('group delay preserves built-in targets and nested groups while marking failed nodes', async () => {
   const group = {
@@ -34,8 +33,7 @@ test('group delay preserves built-in targets and nested groups while marking fai
 });
 
 test('rule diff reflects new edits while the preview is open', () => {
-  const { lineDiff, compactDiff } = workbenchState();
-  const state = { ...vpnState(), lineDiff, compactDiff };
+  const state = vpnState();
   state.vpnRulesDraft = state.vpnDraftShape({});
   state.vpnRulesSnapshot = JSON.stringify(state.vpnRulesDraft);
   state.vpnRulesDraft.prepend.push({ raw: 'DOMAIN,example.test,DIRECT' });

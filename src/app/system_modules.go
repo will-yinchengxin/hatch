@@ -1,10 +1,6 @@
 package app
 
-import (
-	"fmt"
-
-	"hatch/core/config"
-)
+import "hatch/core/config"
 
 // ─── 界面模块开关 ────────────────────────────────────────────────────────────
 //
@@ -16,9 +12,16 @@ import (
 // external editor apply on the next refresh/focus) and returns the effective
 // visibility. At least one module is always visible.
 func (a *App) GetModuleSettings() config.Modules {
+	if err := a.waitReady(); err != nil {
+		return config.Modules{}.Normalized()
+	}
 	a.backupMu.Lock()
 	defer a.backupMu.Unlock()
 	a.mu.RLock()
+	if a.cfg == nil {
+		a.mu.RUnlock()
+		return config.Modules{}.Normalized()
+	}
 	if a.recoveryRequired {
 		defer a.mu.RUnlock()
 		return a.cfg.Modules.Normalized()
@@ -40,6 +43,9 @@ func (a *App) GetModuleSettings() config.Modules {
 }
 
 func (a *App) SaveModuleSettings(m config.Modules) (config.Modules, error) {
+	if err := a.waitReady(); err != nil {
+		return config.Modules{}, err
+	}
 	// Use restore's lock order. A refresh cannot publish an older disk read
 	// between the explicit write and its publication.
 	a.backupMu.Lock()
@@ -47,9 +53,9 @@ func (a *App) SaveModuleSettings(m config.Modules) (config.Modules, error) {
 	a.configMu.Lock()
 	defer a.configMu.Unlock()
 	a.mu.RLock()
-	if a.recoveryRequired {
+	if err := a.configWriteErrorLocked(); err != nil {
 		a.mu.RUnlock()
-		return config.Modules{}, fmt.Errorf("备份待恢复，暂停写入配置")
+		return config.Modules{}, err
 	}
 	snapshot, err := a.cfg.Snapshot()
 	a.mu.RUnlock()

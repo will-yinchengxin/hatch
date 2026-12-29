@@ -49,7 +49,7 @@
                 <button type="button" class="search-clear icon-btn" x-show="vpnConnections.search"
                   @click="clearSearchInput($el.previousElementSibling, true)" aria-label="清除搜索" title="清除搜索">✕</button>
               </div>
-              <select class="vpn-input" aria-label="筛选连接去向" x-model="vpnConnections.route">
+              <select class="vpn-input" aria-label="筛选连接去向" :value="vpnConnections.route" @change="setVPNConnectionRoute($event.target.value)">
                 <option value="">全部去向</option>
                 <option value="direct">直连</option>
                 <option value="proxy">代理</option>
@@ -59,9 +59,9 @@
               <button class="btn-edit btn-danger" @click="closeVPNConnection()" :disabled="vpnConnections.acting || !vpnConnections.rows.length">全部断开</button>
             </div>
             <p class="vpn-config-error" x-show="vpnConnections.error" x-text="vpnConnections.error"></p>
-            <p class="muted" x-show="!vpnConnections.loading && !vpnConnections.error && !vpnConnectionRows().length">没有符合条件的连接。</p>
+            <p class="muted" x-show="!vpnConnections.loading && !vpnConnections.error && !vpnConnectionView().total">没有符合条件的连接。</p>
             <div class="vpn-live-list">
-              <template x-for="connection in vpnConnectionRows()" :key="connection.id">
+              <template x-for="connection in vpnConnectionView().visible" :key="connection.id">
                 <div class="vpn-live-row">
                   <div>
                     <strong x-text="connection.metadata.host || connection.metadata.destinationIP || '未知目标'"></strong>
@@ -73,6 +73,10 @@
                   <button class="btn-edit btn-danger" @click="closeVPNConnection(connection)" :disabled="vpnConnections.acting || !connection.id">断开</button>
                 </div>
               </template>
+            </div>
+            <div class="vpn-live-actions" x-show="vpnConnectionView().total">
+              <span class="muted" role="status" x-text="'已显示 ' + vpnConnectionView().visible.length + ' / 共 ' + vpnConnectionView().total + ' 条'"></span>
+              <button type="button" class="btn-edit" x-show="vpnConnectionView().remaining" @click="loadMoreVPNConnections()">加载更多（+150）</button>
             </div>
           </section>
         </div>

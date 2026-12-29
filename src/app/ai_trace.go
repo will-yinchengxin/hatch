@@ -4,6 +4,7 @@ import (
 	"context"
 	"log/slog"
 	"os"
+	"strings"
 	"time"
 
 	"hatch/ai/llm"
@@ -37,6 +38,10 @@ func (a *App) flushTraces() error {
 // recordTrace keeps the trace in memory, appends it to today's JSONL file and
 // emits "ai:trace" to the frontend.
 func (a *App) recordTrace(t llm.Trace) {
+	a.recordTraceWithEmitter(t, a.emit)
+}
+
+func (a *App) recordTraceWithEmitter(t llm.Trace, emit func(string, any)) {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
 	if err := a.enterTrace(ctx); err != nil {
@@ -50,7 +55,8 @@ func (a *App) recordTrace(t llm.Trace) {
 		return
 	}
 	if t.ID == 0 {
-		a.traceSeq++
+		// A live ID must remain unambiguous after eviction and app restart.
+		a.traceSeq = max(a.traceSeq+1, time.Now().UnixMicro())
 		t.ID = a.traceSeq
 	}
 	const budget = 4 << 20
@@ -68,11 +74,14 @@ func (a *App) recordTrace(t llm.Trace) {
 			slog.Warn("trace not queued", "error", err)
 		}
 	}
-	a.emit("ai:trace", t)
+	emit("ai:trace", t.LiveSummary())
 }
 
 // traceDir returns (and creates) the configured or default trace directory.
 func (a *App) traceDir() (string, error) {
+	if err := a.waitReady(); err != nil {
+		return "", err
+	}
 	a.mu.RLock()
 	custom := a.cfg.TraceLogDir
 	a.mu.RUnlock()
@@ -93,6 +102,7 @@ func (a *App) traceDir() (string, error) {
 }
 
 func (a *App) traceRetainDays() int {
+	a.waitReady()
 	a.mu.RLock()
 	d := a.cfg.AI.TraceRetainDays
 	a.mu.RUnlock()
@@ -172,6 +182,20 @@ func (a *App) GetAITraceSummaries(limit int, beforeID string) (llm.TracePage, er
 }
 
 func (a *App) GetAITraceDetail(id string) (*llm.TraceEntry, error) {
+	if strings.HasPrefix(id, "live:") {
+		a.tracesMu.Lock()
+		for _, t := range a.traces {
+			if t.LiveSummary().ID == id {
+				a.tracesMu.Unlock()
+				return &t, nil
+			}
+		}
+		a.tracesMu.Unlock()
+		// A single oversized trace may bypass the ring entirely.
+		if err := a.flushTraces(); err != nil {
+			return nil, err
+		}
+	}
 	dir, err := a.traceDir()
 	if err != nil {
 		return nil, err

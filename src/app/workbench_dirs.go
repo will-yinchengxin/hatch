@@ -17,6 +17,7 @@ import (
 // ─── 工作台 · 目录与环境变量 ─────────────────────────────────────────────────
 
 func (a *App) scriptDirectories() []config.Directory {
+	a.waitReady()
 	a.mu.RLock()
 	defer a.mu.RUnlock()
 	return slices.Clone(a.cfg.Directories)

@@ -30,6 +30,8 @@ func (m Manager) runtimeEndpoint() (*coreEndpoint, error) {
 // reloadCore replaces the running config via PUT /configs (payload mode). The
 // core parses the payload first and keeps the old config when it is invalid.
 func (ep *coreEndpoint) reloadCore(payload []byte) error {
+	invalidateStatusSnapshots("", ep.key.socket)
+	defer invalidateStatusSnapshots("", ep.key.socket)
 	// Recheck even an idle connection before sending a configuration or undo.
 	if current := trustedSocket(ep.key.socket); current == nil || !os.SameFile(ep.socket, current) {
 		return errUntrustedSocket

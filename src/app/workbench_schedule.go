@@ -40,6 +40,9 @@ type ScheduleInfo struct {
 
 // ensureScheduler lazily creates the scheduler.
 func (a *App) ensureScheduler() *scheduler.Scheduler {
+	if err := a.waitReady(); err != nil {
+		return nil
+	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if a.shuttingDown || a.recoveryRequired {
@@ -199,7 +202,7 @@ func (a *App) applySchedules() {
 			pre := a.scriptPreScripts(path)
 			a.scheduleMu.Unlock()
 			if current {
-				a.runWithPreScripts(path, path, nil, pre, executor.NewEmitter(a.emit))
+				a.runWithPreScripts(nextRunID("sched", path), path, nil, pre, executor.NewBatchedEmitter(path, a.emit))
 			}
 		}); err == nil {
 			seen[path] = true

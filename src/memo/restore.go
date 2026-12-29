@@ -45,6 +45,7 @@ func (s *Store) Restore(transaction func(reload func() error) error) error {
 		return err
 	}
 	s.data = candidate.data
+	s.reindex()
 	s.readOnly = nil
 	return nil
 }

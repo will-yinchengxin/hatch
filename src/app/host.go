@@ -164,12 +164,16 @@ func (a *App) DiagnoseHostWake() hostmonitor.WakeDebugReport {
 }
 
 func (a *App) GetHostAlertSettings() config.HostAlertSettings {
+	a.waitReady()
 	a.mu.RLock()
 	defer a.mu.RUnlock()
 	return a.cfg.Host.Alerts.Normalized()
 }
 
 func (a *App) SaveHostAlertSettings(settings config.HostAlertSettings) (config.HostAlertSettings, error) {
+	if err := a.waitReady(); err != nil {
+		return config.HostAlertSettings{}, err
+	}
 	a.configMu.Lock()
 	defer a.configMu.Unlock()
 	a.mu.RLock()
@@ -211,8 +215,9 @@ func (a *App) syncHostAlertsLocked() {
 	a.hostAlertsCancel = cancel
 	go hostmonitor.MonitorAlerts(ctx, settings, func(alert hostmonitor.Alert) {
 		a.mu.RLock()
-		defer a.mu.RUnlock()
-		if ctx.Err() == nil && !a.shuttingDown {
+		enabled := !a.shuttingDown
+		a.mu.RUnlock()
+		if ctx.Err() == nil && enabled {
 			macos.Notify("Hatch 主机异常通知", alert.Message)
 			a.emit("host:alert", alert)
 		}

@@ -265,3 +265,158 @@ func TestStartupStatusBlocksOnboarding(t *testing.T) {
 		})
 	}
 }
+
+func TestNativeCloseDraftGuard(t *testing.T) {
+	ctx := context.Background()
+	a := runtimeApp(t)
+	requests, hidden, quits := 0, 0, 0
+	g := &closeGuard{emit: func(_ context.Context, name string, args ...any) {
+		if name != "app:before-close-quit" || len(args) != 1 || args[0] != uint64(requests+1) {
+			t.Fatalf("unexpected close event %q %v", name, args)
+		}
+		requests++
+	}}
+	a.hideApp = func(context.Context) { hidden++ }
+	a.quitRuntime = func(context.Context) {
+		quits++
+		if g.beforeClose(ctx, a) {
+			t.Fatal("frontend-approved quit recursed into the guard")
+		}
+	}
+	for _, mode := range []string{"quit", "smart"} {
+		a.cfg.Preferences.CloseBehavior = mode
+		if g.beforeClose(ctx, a) || requests != 0 {
+			t.Fatal("window without a listener blocked", mode)
+		}
+	}
+	g.setReady(true, 2.0)
+	g.setReady(false, 1.0) // stale teardown after HMR
+	for i, mode := range []string{"quit", "smart"} {
+		a.cfg.Preferences.CloseBehavior = mode
+		if !g.beforeClose(ctx, a) || requests != i+1 {
+			t.Fatal("missing draft check", mode, requests)
+		}
+		g.reply(a, float64(requests), "cancel")
+	}
+	a.cfg.Preferences.CloseBehavior = "hide"
+	if !g.beforeClose(ctx, a) || hidden != 1 || requests != 2 {
+		t.Fatal("hiding must bypass draft checks")
+	}
+	a.cfg.Preferences.CloseBehavior = "smart"
+	a.runningScripts = 1
+	var answer string
+	a.confirmClose = func(context.Context, wailsRuntime.MessageDialogOptions) (string, error) { return answer, nil }
+	for _, answer = range []string{"隐藏到后台", "取消", "仍要退出"} {
+		if !g.beforeClose(ctx, a) {
+			t.Fatal("smart close allowed without draft check", answer)
+		}
+		if answer != "仍要退出" && requests != 2 {
+			t.Fatal("unexpected request", answer)
+		}
+	}
+	if requests != 3 || hidden != 2 {
+		t.Fatal(requests, hidden)
+	}
+	g.reply(a, 3.0, "cancel")
+	g.setReady(false, 3.0)
+	if g.beforeClose(ctx, a) || requests != 3 {
+		t.Fatal("teardown left close guard active")
+	}
+	g.setReady(true, 4.0)
+	a.QuitApp()
+	a.QuitApp()
+	if quits != 1 || requests != 3 || g.beforeClose(ctx, a) {
+		t.Fatal("approved close must be final", quits, requests)
+	}
+}
+
+func TestCloseRequestLifecycleAndRecovery(t *testing.T) {
+	a := runtimeApp(t)
+	ctx := context.Background()
+	a.runningScripts = 1
+	var id uint64
+	var prompts, recovery, quits int
+	g := &closeGuard{emit: func(_ context.Context, _ string, args ...any) {
+		id = args[0].(uint64)
+	}}
+	g.setReady(true, 1.0)
+	answer := "取消"
+	a.confirmClose = func(_ context.Context, opts wailsRuntime.MessageDialogOptions) (string, error) {
+		if !g.beforeClose(ctx, a) {
+			t.Fatal("reentered native prompt")
+		}
+		if opts.Title == "草稿检查未完成" {
+			if opts.DefaultButton != "取消" || opts.CancelButton != "取消" || !strings.Contains(opts.Message, "丢失") {
+				t.Fatal("unsafe fallback", opts)
+			}
+			recovery++
+			return answer, nil
+		}
+		prompts++
+		return "仍要退出", nil
+	}
+	a.quitRuntime = func(context.Context) { quits++ }
+	if !g.beforeClose(ctx, a) || id != 1 {
+		t.Fatal("missing request")
+	}
+	g.reply(a, 1.0, "ack")
+	if !g.beforeClose(ctx, a) || prompts != 1 || id != 1 || time.Until(g.deadline) < 30*time.Second {
+		t.Fatal("duplicate during draft check")
+	}
+	g.reply(a, 1.0, "cancel")
+	if !g.beforeClose(ctx, a) || id != 2 || prompts != 2 {
+		t.Fatal("cancel did not release")
+	}
+	g.reply(a, 1.0, "approve")
+	g.reply(a, 1.0, "cancel")
+	if quits != 0 || !g.beforeClose(ctx, a) || id != 2 {
+		t.Fatal("stale reply accepted")
+	}
+	g.deadline = time.Now().Add(-time.Second)
+	if !g.beforeClose(ctx, a) || recovery != 1 || quits != 0 {
+		t.Fatal("lost listener silently quit")
+	}
+	g.reply(a, 2.0, "approve")
+	if !g.beforeClose(ctx, a) || id != 3 || quits != 0 {
+		t.Fatal("stale approval after recovery")
+	}
+	g.reply(a, 3.0, "ack")
+	g.deadline = time.Now().Add(-time.Second)
+	answer = "直接退出"
+	if g.beforeClose(ctx, a) || recovery != 2 {
+		t.Fatal("frozen after ack blocked recovery")
+	}
+	if !g.beforeClose(ctx, a) || id != 4 {
+		t.Fatal("missing final request")
+	}
+	g.reply(a, 4.0, "approve")
+	if quits != 1 || g.beforeClose(ctx, a) {
+		t.Fatal("approval must use QuitApp")
+	}
+}
+
+func TestExpiredCloseReplyCannotExtendOrApprove(t *testing.T) {
+	a := runtimeApp(t)
+	a.quitRuntime = func(context.Context) { t.Fatal("expired approval quit") }
+	expired := time.Now().Add(-time.Second)
+	invalidations := 0
+	g := &closeGuard{pending: 7, sequence: 7, deadline: expired, emit: func(_ context.Context, event string, data ...any) {
+		if event != "app:close-guard-expired" || len(data) != 1 || data[0] != uint64(7) {
+			t.Fatal("wrong close invalidation", event, data)
+		}
+		invalidations++
+	}}
+	for _, state := range []string{"ack", "approve", "cancel"} {
+		if g.reply(a, 7.0, state) || g.pending != 7 || g.deadline != expired || a.forceQuit.Load() {
+			t.Fatal("expired reply changed the request", state)
+		}
+	}
+	recovered := false
+	a.confirmClose = func(_ context.Context, opts wailsRuntime.MessageDialogOptions) (string, error) {
+		recovered = opts.Title == "草稿检查未完成"
+		return "取消", nil
+	}
+	if !g.beforeClose(context.Background(), a) || !recovered || g.pending != 0 || invalidations != 1 {
+		t.Fatal("expired replies suppressed native recovery")
+	}
+}

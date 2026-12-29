@@ -47,7 +47,7 @@
 }
 .ai-sidenav-group {
   padding: 10px 12px 4px;
-  color: var(--text-dim);
+  color: var(--text-muted);
   font-size: 11px;
   font-weight: 600;
   letter-spacing: 0.04em;

@@ -4,13 +4,17 @@ import {
 } from '../api.js';
 import { createKeyedLoader, createPoller } from '../lib/ipc-guard.js';
 
+const CONNECTION_PAGE_SIZE = 150;
+
 export function vpnLiveState(reads = createKeyedLoader()) {
   let poller;
   let filterTimer;
+  let connectionFilter, connectionWindow;
   return {
     vpnModeChanging: false,
     vpnGroupTesting: false,
     vpnNodes: { groups: [], group: '', search: '', sort: false, hideTimeout: false, busy: false, error: '' },
+    vpnConnLimit: CONNECTION_PAGE_SIZE,
     vpnConnections: { rows: [], search: '', query: '', route: '', polling: true, loading: false, acting: false, error: '' },
     vpnShell: 'posix',
     vpnEndpoints: [],
@@ -100,6 +104,11 @@ export function vpnLiveState(reads = createKeyedLoader()) {
 
     clearVPNReads() { reads.clear(); },
 
+    invalidateVPNOverviewReads() {
+      reads.invalidate('status');
+      reads.invalidate('health');
+    },
+
     async loadVPNStatus({ reportError = false } = {}) {
       if (this.rootDestroyed) return;
       try {
@@ -124,7 +133,7 @@ export function vpnLiveState(reads = createKeyedLoader()) {
     stopVPNConnectionPolling() {
       poller?.stop();
       clearTimeout(filterTimer);
-      this.vpnConnections.query = this.vpnConnections.search;
+      this.applyVPNConnectionQuery(this.vpnConnections.search);
       this.vpnConnections.loading = false;
     },
 
@@ -137,8 +146,7 @@ export function vpnLiveState(reads = createKeyedLoader()) {
         },
         apply: rows => {
           if (!this.vpnConnectionsActive()) return;
-          this.vpnConnections.rows = (rows || []).slice().sort((a, b) =>
-            String(b.start || '').localeCompare(String(a.start || '')));
+          this.vpnConnections.rows = rows || [];
           this.vpnConnections.error = '';
           this.vpnConnections.loading = false;
         },
@@ -155,12 +163,44 @@ export function vpnLiveState(reads = createKeyedLoader()) {
     setVPNConnectionSearch(text) {
       this.vpnConnections.search = text;
       clearTimeout(filterTimer);
-      filterTimer = setTimeout(() => { this.vpnConnections.query = text; }, 150);
+      if (text) filterTimer = setTimeout(() => this.applyVPNConnectionQuery(text), 150);
+      else this.applyVPNConnectionQuery(text);
     },
 
-    vpnConnectionRows() {
+    applyVPNConnectionQuery(text) {
+      if (text.trim().toLowerCase() !== this.vpnConnections.query.trim().toLowerCase()) {
+        this.vpnConnLimit = CONNECTION_PAGE_SIZE;
+      }
+      this.vpnConnections.query = text;
+    },
+
+    setVPNConnectionRoute(route) {
+      if (route !== this.vpnConnections.route) this.vpnConnLimit = CONNECTION_PAGE_SIZE;
+      this.vpnConnections.route = route;
+    },
+
+    loadMoreVPNConnections() {
+      this.vpnConnLimit += CONNECTION_PAGE_SIZE;
+    },
+
+    vpnConnectionView() {
       const { rows, query: search, route } = this.vpnConnections;
       const query = search.trim().toLowerCase();
+      const limit = this.vpnConnLimit;
+      if (connectionFilter?.rows !== rows || connectionFilter.query !== query || connectionFilter.route !== route) {
+        connectionFilter = { rows, query, route, filtered: this.filterVPNConnectionRows(rows, query, route) };
+      }
+      const filtered = connectionFilter.filtered;
+      if (connectionWindow?.filtered !== filtered || connectionWindow.limit !== limit) {
+        const visible = filtered.slice(0, limit);
+        connectionWindow = { filtered, visible, limit, total: filtered.length, remaining: filtered.length - visible.length };
+      }
+      return connectionWindow;
+    },
+
+    vpnConnectionRows() { return this.vpnConnectionView().filtered; },
+
+    filterVPNConnectionRows(rows, query, route) {
       return rows.filter(c => {
         const chains = c.chains || [];
         const direct = chains.some(name => name === 'DIRECT' || name === 'COMPATIBLE');
@@ -169,7 +209,7 @@ export function vpnLiveState(reads = createKeyedLoader()) {
           c.metadata.host, c.metadata.destinationIP, c.metadata.process, c.metadata.processPath,
           c.rule, c.rulePayload, ...chains,
         ].some(value => value?.toLowerCase().includes(query));
-      });
+      }).sort((a, b) => String(b.start || '').localeCompare(String(a.start || '')));
     },
 
     vpnLiveBytes(bytes) {
@@ -186,6 +226,7 @@ export function vpnLiveState(reads = createKeyedLoader()) {
         const target = connection ? '断开 ' + (connection.metadata.host || connection.metadata.destinationIP || '此连接') + '？' : '断开 Mihomo 的全部连接？';
         if (!(await this.askConfirm(target, { title: '断开 VPN 连接', confirmText: '断开' }))) return;
         await CloseVPNConnections(connection?.id || '');
+        this.invalidateVPNOverviewReads();
         this.showSuccess('已断开连接');
         await this.pollVPNConnections({ afterWrite: true });
       } catch (e) {
@@ -199,6 +240,7 @@ export function vpnLiveState(reads = createKeyedLoader()) {
       if (!(await this.askConfirm('清空 Mihomo 中已有的 Fake-IP 映射？', { title: '清空 Fake-IP 缓存', confirmText: '清空' }))) return;
       try {
         await FlushVPNFakeIP();
+        this.invalidateVPNOverviewReads();
         this.showSuccess('已清空 Fake-IP 缓存');
       } catch (e) {
         this.showError('清空失败：' + e);

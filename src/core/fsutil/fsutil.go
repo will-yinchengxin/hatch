@@ -5,6 +5,7 @@ package fsutil
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"io"
 	"mime"
@@ -249,9 +250,11 @@ func CopyFileWithMime(src, dst string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	defer out.Close()
 	_, err = io.Copy(out, in)
-	return mimeType, err
+	if err = errors.Join(err, out.Close()); err != nil {
+		return "", errors.Join(err, os.Remove(dst))
+	}
+	return mimeType, nil
 }
 
 // ExpandHome expands a leading "~" or "~/" to the user's home directory.

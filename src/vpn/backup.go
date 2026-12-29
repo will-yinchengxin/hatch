@@ -94,6 +94,7 @@ func (m Manager) exportBackup(prefix string) (BackupResult, error) {
 
 // ExportVPNBackup zips the Clash Verge Rev config directory.
 func (m Manager) ExportBackup() (BackupResult, error) {
+	defer m.beginStatusChange()()
 	return m.exportBackup("clash-verge-")
 }
 
@@ -151,6 +152,7 @@ func (m Manager) PreviewBackup(zipPath string) (BackupPreview, error) {
 
 // ImportVPNBackup restores Clash Verge Rev configs from a backup zip.
 func (m Manager) ImportBackup(zipPath string) (string, error) {
+	defer m.beginStatusChange()()
 	clashDir, err := m.DataDir()
 	canBackupCurrent := err == nil
 	backupNote := ""
@@ -235,13 +237,20 @@ func (m Manager) ListBackups() []BackupInfo {
 // DeleteVPNBackup removes a single clash-verge-*.zip backup from the managed
 // backup directory. Refuses paths outside that dir or with an unexpected name.
 func (m Manager) DeleteBackup(zipPath string) error {
+	defer m.beginStatusChange()()
 	backupDir, err := m.EnsureBackupDir()
 	if err != nil {
 		return err
 	}
 	clean := filepath.Clean(zipPath)
-	if filepath.Dir(clean) != filepath.Clean(backupDir) {
-		return fmt.Errorf("只能删除备份目录内的文件")
+	parent := filepath.Dir(clean)
+	if parent != filepath.Clean(backupDir) {
+		// ExportBackup returns the resolved directory, including on macOS
+		// where /var and /tmp have aliases under /private.
+		resolved, err := filepath.EvalSymlinks(backupDir)
+		if err != nil || parent != resolved {
+			return fmt.Errorf("只能删除备份目录内的文件")
+		}
 	}
 	base := filepath.Base(clean)
 	if !isBackupName(base) {

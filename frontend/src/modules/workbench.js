@@ -29,6 +29,7 @@ import {
   UpdateDirectoryExport,
   WriteScriptFile,
 } from '../api.js';
+import { diffText, diffWindow, DIFF_PAGE_SIZE } from '../lib/diff.js';
 import { byteLength, createKeyedLoader, createPoller } from '../lib/ipc-guard.js';
 
 // Nested paths belong to the first configured matching directory.
@@ -36,25 +37,34 @@ function scriptDirectory(dirs, path) {
   return dirs.find(d => path.startsWith(d.path + '/'));
 }
 
-// Scheduled runs use the path itself. Manual IDs retain the path so logs and
-// status can still be routed after the feedback record has been cleared.
+// Legacy events only carry an ID, which may itself be an absolute path.
 function scriptEventPath(id) {
-  return id.replace(/^manual:\d+-\d+:/, '');
+  return id.replace(/^(?:manual|sched):\d+-\d+:/, '');
 }
 
 const LOG_SCRIPT_LINES = 500;
 const LOG_SCRIPT_BYTES = 256 * 1024;
 const LOG_TOTAL_BYTES = 2 * 1024 * 1024;
 
+function codeBuffer(path = '') {
+  return { path, status: path ? 'loading' : 'idle', error: '', content: '', original: '',
+    loading: !!path, saving: false, blocked: '', size: 0 };
+}
+
 export function workbenchState() {
   const reads = createKeyedLoader();
   const earlyStatuses = new Map();
   const manualRunEggFx = new Map();
+  const activeRuns = new Map();
   let manualRunSequence = 0;
+  let aiCodeRequest = 0;
   let scriptListKnown = false;
   const logScripts = new Map();
   const logOrder = new Set();
-  const logDirty = new Set();
+  let activeLogDirty = false;
+  let scriptIndex, runIndex, visibleScripts, groupsCache;
+  const emptyLogs = [];
+  const bufferedLogs = path => logScripts.has(path) ? [...logScripts.get(path).rows] : emptyLogs;
   let logBytes = 0;
   let logSequence = 0;
   let logTimer;
@@ -69,7 +79,6 @@ export function workbenchState() {
     bucket.bytes -= entry.bytes;
     logOrder.delete(entry);
     logBytes -= entry.bytes;
-    logDirty.add(entry.path);
     if (!bucket.rows.size) logScripts.delete(entry.path);
   }
 
@@ -86,12 +95,26 @@ export function workbenchState() {
     wbQuery: '',
     wbFilter: 'all',       // all | fav | service | scheduled
     wbSort: 'modified-desc',
-    wbSelected: null,      // script path
+    wbSelectedGroup: '',
+    wbHealthSeq: 0,
+    wbCodeSeq: 0,
+    wbConfigAISeq: 0,
+    wbSelectedPath: null,
+    get wbSelected() { return this.wbSelectedPath; },
+    set wbSelected(path) {
+      if (path === this.wbSelectedPath) return;
+      this.wbInvalidateConfigAI();
+      this.wbFormSnapshot = '';
+      this.wbSelectedPath = path;
+      this.wbLogRows = bufferedLogs(path);
+      activeLogDirty = false;
+    },
     wbPane: 'run',         // run | code | config | history
     wbArgValues: {},       // path → { argIndex: value } for declared @hatch.arg fields
-    wbCode: { path: '', content: '', original: '', loading: false, saving: false, blocked: '', size: 0 },
+    wbCode: codeBuffer(),
     wbHealth: { path: '', result: null, loading: false },   // @hatch.requires / health URL check for the selected script   // blocked: '' | 'binary' | 'large'
-    wbAI: { instruction: '', busy: false, result: null, diff: [], stats: { add: 0, del: 0 } },
+    wbAI: { instruction: '', busy: false, result: null, diff: null, limit: DIFF_PAGE_SIZE },
+    diffPageSize: DIFF_PAGE_SIZE,
     wbFormSnapshot: '',
     wbRecentRuns: [],
     wbRunsFailedOnly: false,
@@ -110,7 +133,11 @@ export function workbenchState() {
     statuses: {},
     runningSet: {},
     scriptArgs: {},
-    scriptLogs: {},
+    wbLogRows: emptyLogs,
+    // Read-only snapshot for callers that inspect all buffered paths.
+    get scriptLogs() {
+      return Object.fromEntries([...logScripts.keys()].map(path => [path, bufferedLogs(path)]));
+    },
     scriptExitCodes: {},   // path → exit code (number)
 
     aiBusyScript: null,
@@ -185,14 +212,23 @@ export function workbenchState() {
 
     // Apply the list's sort order to both filtered groups and search results.
     get wbVisibleScripts() {
-      const q = this.wbQuery.trim();
-      const list = this.allScripts.filter(s =>
-        this.wbFilter === 'fav' ? s.favorite :
-        this.wbFilter === 'service' ? s.type === 'service' :
-        this.wbFilter === 'scheduled' ? !!s.schedule : true);
+      const query = this.wbQuery.trim();
+      const { allScripts: scripts, wbFilter: filter, wbSort: sort } = this;
+      if (visibleScripts?.scripts !== scripts || visibleScripts.query !== query ||
+          visibleScripts.filter !== filter || visibleScripts.sort !== sort) {
+        visibleScripts = { scripts, query, filter, sort, rows: this.wbSortScripts(scripts, query, filter, sort) };
+      }
+      return visibleScripts.rows;
+    },
+
+    wbSortScripts(scripts, q, filter, sort) {
+      const list = scripts.filter(s =>
+        filter === 'fav' ? s.favorite :
+        filter === 'service' ? s.type === 'service' :
+        filter === 'scheduled' ? !!s.schedule : true);
       const matches = q ? list.filter(s => this.fuzzyScore(q, this.wbSearchText(s)) > 0) : list;
       const byName = (a, b) => (a.name || '').localeCompare(b.name || '', 'zh') || a.path.localeCompare(b.path);
-      switch (this.wbSort) {
+      switch (sort) {
         case 'name-asc':
           return matches.sort(byName);
         case 'name-desc':
@@ -208,6 +244,14 @@ export function workbenchState() {
     // While searching, matches appear together in a single results group.
     get wbGroups() {
       const list = this.wbVisibleScripts;
+      const directories = this.cfg.directories;
+      if (groupsCache?.list !== list || groupsCache.directories !== directories) {
+        groupsCache = { list, directories, groups: this.wbGroupScripts(list) };
+      }
+      return groupsCache.groups;
+    },
+
+    wbGroupScripts(list) {
       if (this.wbQuery.trim()) return list.length ? [{ key: 'q', label: '搜索结果', items: list }] : [];
       const groups = [];
       const favs = this.wbFilter === 'fav' ? [] : list.filter(s => s.favorite);
@@ -225,8 +269,28 @@ export function workbenchState() {
       return groups;
     },
 
+    get scriptByPath() {
+      const scripts = this.allScripts;
+      if (scriptIndex?.scripts !== scripts) {
+        const byPath = new Map();
+        for (const script of scripts) if (!byPath.has(script.path)) byPath.set(script.path, script);
+        scriptIndex = { scripts, byPath };
+      }
+      return scriptIndex.byPath;
+    },
+
+    get latestRunByPath() {
+      const runs = this.wbRecentRuns;
+      if (runIndex?.runs !== runs) {
+        const byPath = new Map();
+        for (const run of runs) if (!byPath.has(run.script)) byPath.set(run.script, run);
+        runIndex = { runs, byPath };
+      }
+      return runIndex.byPath;
+    },
+
     get wbCurrent() {
-      return this.wbSelected ? this.allScripts.find(s => s.path === this.wbSelected) || null : null;
+      return this.wbSelected ? this.scriptByPath.get(this.wbSelected) || null : null;
     },
 
     get wbRunningCount() {
@@ -396,6 +460,21 @@ esac
           const existing = previous.get(script.path);
           return existing && JSON.stringify(existing) === JSON.stringify(script) ? existing : script;
         });
+        const selected = this.wbSelected;
+        const current = reconciled.find(script => script.path === selected);
+        if (selected && current !== previous.get(selected)) {
+          this.wbCodeSeq++;
+          this.wbAIDiscard();
+          this.wbInvalidateConfigAI();
+          if (this.wbCode.path === selected) {
+            this.wbCode.invalidated = true;
+            if (this.wbCode.loading) {
+              this.wbCode.loading = false;
+              this.wbCode.status = 'error';
+              this.wbCode.error = '脚本已更改，请重新读取';
+            }
+          }
+        }
         if (reconciled.length !== this.allScripts.length || reconciled.some((script, i) => script !== this.allScripts[i])) {
           this.allScripts = reconciled;
         }
@@ -461,24 +540,31 @@ esac
       return true;
     },
 
+    get wbWriting() {
+      return this.wbCode.saving || this.editSaving || this.savingExports || this.inlineExportSaving ||
+        this.newScript.saving || this.wbAI.busy || this.aiBusyScript;
+    },
+
+    get wbDraftDirty() {
+      return this.wbCodeDirty || this.wbFormDirty || this.envDirty || this.wbAI.result !== null ||
+        (this.newScript.open && this.newScriptDirty);
+    },
+
     async wbCanLeave() {
-      if (this.wbCode.saving || this.editSaving || this.savingExports || this.inlineExportSaving || this.newScript.saving || this.wbAI.busy || this.aiBusyScript) {
+      if (this.wbWriting) {
         this.showError('正在保存中，请稍候');
         return false;
       }
       if (this.newScript.busy) return false;
-      const dirty = this.wbCodeDirty || this.wbFormDirty || this.envDirty || this.wbAI.result !== null ||
-        (this.newScript.open && this.newScriptDirty);
-      if (dirty && !(await this.confirmDiscard('工作台草稿'))) return false;
+      if (this.wbDraftDirty && !(await this.confirmDiscard('工作台草稿'))) return false;
       this.newScript.open = false;
       this.wbResetDrafts();
       return true;
     },
 
     wbResetDrafts() {
-      this.wbCode = { path: '', content: '', original: '', loading: false, saving: false };
-      this.wbAIDiscard();
-      this.wbAI.instruction = '';
+      this.wbResetCode();
+      this.wbInvalidateConfigAI();
       this.wbFormSnapshot = '';
       if (this.envDirty) this.envLoad();
     },
@@ -516,20 +602,24 @@ esac
       return score;
     },
 
-    async wbSelect(script, pane) {
+    get wbActiveGroup() {
+      const groups = this.wbGroups.filter(g => g.items.some(s => s.path === this.wbSelected));
+      return groups.find(g => g.key === this.wbSelectedGroup)?.key ?? groups[0]?.key;
+    },
+
+    async wbSelect(script, pane, groupKey = '') {
       if (!script) return false;
       if (this.wbSelected !== script.path) {
-        if (this.wbCode.saving || this.editSaving || this.wbAI.busy || this.aiBusyScript) return false;
+        if (this.wbCode.saving || this.editSaving || this.wbAI.busy) return false;
         if ((this.wbCodeDirty || this.wbFormDirty || this.wbAI.result !== null) &&
             !(await this.confirmDiscard('脚本修改'))) return false;
+        this.wbHealthSeq++;
         this.wbSelected = script.path;
-        this.wbCode = { path: '', content: '', original: '', loading: false, saving: false };
-        this.wbAIDiscard();
-        this.wbAI.instruction = '';
-        this.wbFormSnapshot = '';
-        if (!window.matchMedia?.('(max-width: 900px)').matches) {
-          this.$nextTick(() => document.querySelector('.wb-item.active')?.scrollIntoView({ block: 'nearest' }));
-        }
+        this.wbResetCode();
+      }
+      this.wbSelectedGroup = groupKey;
+      if (!window.matchMedia?.('(max-width: 900px)').matches) {
+        this.$nextTick(() => document.querySelector('.wb-item.active')?.scrollIntoView({ block: 'nearest' }));
       }
       this.wbOpenPane(pane || this.wbPane);
       return true;
@@ -537,28 +627,33 @@ esac
 
     // Only scripts that declare dependencies or a health URL are checked.
     async wbCheckHealth(s, force = false) {
+      const seq = ++this.wbHealthSeq;
       if (!s || !((s.requires || []).length || s.healthUrl)) { this.wbHealth = { path: s?.path || '', result: null, loading: false }; return; }
       if (!force && this.wbHealth.path === s.path && this.wbHealth.result) return;
       this.wbHealth = { path: s.path, result: null, loading: true };
       try {
         const result = await CheckScriptHealth(s.path);
-        if (this.wbHealth.path === s.path) this.wbHealth = { path: s.path, result, loading: false };
-      } catch (_) {
-        if (this.wbHealth.path === s.path) this.wbHealth.loading = false;
+        if (seq === this.wbHealthSeq) this.wbHealth.result = result;
+      } catch {
+        if (seq === this.wbHealthSeq) this.wbHealth.result = null;
+      } finally {
+        if (seq === this.wbHealthSeq) this.wbHealth.loading = false;
       }
     },
 
     async wbMoveSelection(delta) {
-      const flat = this.wbGroups.flatMap(g => g.items);
+      const flat = this.wbGroups.flatMap(g => g.items.map(script => ({ key: g.key, script })));
       if (!flat.length) return;
-      const i = flat.findIndex(s => s.path === this.wbSelected);
+      const group = this.wbActiveGroup;
+      const i = flat.findIndex(row => row.key === group && row.script.path === this.wbSelected);
       const next = flat[Math.max(0, Math.min(flat.length - 1, i + delta))] || flat[0];
       const focusRow = document.activeElement?.matches('.wb-item');
-      if (!(await this.wbSelect(next))) return;
+      if (!(await this.wbSelect(next.script, undefined, next.key))) return;
       if (focusRow) this.$nextTick(() => document.querySelector('.wb-item.active')?.focus({ preventScroll: true }));
     },
 
     wbOpenPane(pane) {
+      if (this.wbPane === 'config' && pane !== 'config') this.wbInvalidateConfigAI();
       this.wbPane = pane;
       const s = this.wbCurrent;
       if (!s) return;
@@ -569,10 +664,19 @@ esac
     },
 
     wbEnsureSelection() {
-      if (this.wbCurrent || !this.allScripts.length) return;
-      const recent = this.wbRecentRuns.find(r => this.allScripts.some(s => s.path === r.script));
+      if (this.wbCurrent) return;
+      if (!this.allScripts.length) {
+        this.wbAIDiscard();
+        return;
+      }
+      const recent = this.wbRecentRuns.find(r => this.scriptByPath.has(r.script));
       const first = this.wbGroups[0]?.items[0];
-      this.wbSelected = recent ? recent.script : first?.path || null;
+      const next = recent ? recent.script : first?.path || null;
+      if (this.wbSelected !== next) {
+        this.wbResetCode();
+        this.wbSelected = next;
+        if (this.wbPane === 'config' && this.wbCurrent) this.wbLoadForm(this.wbCurrent);
+      }
     },
 
     wbStatusClass(s) {
@@ -583,15 +687,15 @@ esac
     },
 
     wbLastRun(path) {
-      return this.wbRecentRuns.find(r => r.script === path);
+      return this.latestRunByPath.get(path);
     },
 
     wbScriptName(path) {
-      return this.allScripts.find(s => s.path === path)?.name || this.baseName(path);
+      return this.scriptByPath.get(path)?.name || this.baseName(path);
     },
 
     wbOpenRun(r) {
-      const s = this.allScripts.find(x => x.path === r.script);
+      const s = this.scriptByPath.get(r.script);
       if (!s) { this.showError('脚本已不在扫描目录中'); return; }
       return this.wbOpenScript(s, 'history');
     },
@@ -643,10 +747,12 @@ esac
     async trashScript(s) {
       if (!(await this.askConfirm(`把「${this.baseName(s.path)}」移到废纸篓？\n可以在 Finder 的废纸篓中恢复，Hatch 中的配置会一并清除。`, { title: '删除脚本', confirmText: '移到废纸篓' }))) return;
       try {
+        if (this.wbSelected === s.path) this.wbInvalidateConfigAI();
         await TrashScriptFile(s.path);
-        this.wbSelected = null;
-        this.wbFormSnapshot = '';
-        this.wbCode = { path: '', content: '', original: '', loading: false, saving: false };
+        if (this.wbSelected === s.path) {
+          this.wbSelected = null;
+          this.wbResetCode();
+        }
         await this.scanAll();
         this.showSuccess('已移到废纸篓');
       } catch (e) { this.showError(`删除失败: ${e}`); }
@@ -701,7 +807,7 @@ esac
       }
       const path = s.path;
       const id = `manual:${Date.now()}-${++manualRunSequence}:${path}`;
-      this.runningSet = { ...this.runningSet, [path]: true };
+      this.trackScriptRun(path, id, true);
       this.clearLog(path);
       manualRunEggFx.set(id, this.moduleEggFxGeneration);
       try {
@@ -709,9 +815,7 @@ esac
       } catch (e) {
         manualRunEggFx.delete(id);
         this.showError(`运行失败: ${e}`);
-        const next = { ...this.runningSet };
-        delete next[path];
-        this.runningSet = next;
+        this.trackScriptRun(path, id, false);
       }
     },
 
@@ -749,42 +853,64 @@ esac
     },
 
     // ── Workbench: code editor + AI diff ──────────────────────────────
+    wbResetCode(path = '') {
+      this.wbCodeSeq++;
+      this.wbAIDiscard();
+      if (!path || path !== this.wbCode.path) this.wbAI.instruction = '';
+      this.wbCode = codeBuffer(path);
+    },
+
     async wbLoadCode(s) {
-      this.wbCode = { path: s.path, content: '', original: '', loading: true, saving: false, blocked: '', size: 0 };
+      this.wbResetCode(s.path);
+      const seq = this.wbCodeSeq;
+      const current = () => seq === this.wbCodeSeq && this.wbCode.path === s.path;
       try {
         const f = await ReadScriptFile(s.path);
         const blocked = f.binary ? 'binary' : f.truncated ? 'large' : '';
+        if (!blocked && typeof f.content !== 'string') throw new Error('未收到脚本内容');
+        if (!current()) return;
         const text = f.content || '';
-        if (this.wbCode.path === s.path) this.wbCode = { ...this.wbCode, content: text, original: text, loading: false, blocked, size: f.size };
+        Object.assign(this.wbCode, {
+          status: blocked ? 'blocked' : 'loaded', blocked, size: f.size, original: text,
+          content: this.wbCodeDirty ? this.wbCode.content : text,
+        });
       } catch (e) {
-        this.wbCode.loading = false;
-        this.showError(`读取文件失败: ${e}`);
+        if (!current()) return;
+        this.wbCode.status = 'error';
+        this.wbCode.error = `读取文件失败: ${e}`;
+        this.showError(this.wbCode.error);
+      } finally {
+        if (current()) this.wbCode.loading = false;
       }
     },
 
     async wbSaveCode() {
-      if (!this.wbCodeDirty || this.wbCode.saving) return;
-      this.wbCode.saving = true;
+      if (this.wbCode.status !== 'loaded' || !this.wbCodeDirty || this.wbCode.saving) return;
+      const code = this.wbCode;
+      code.saving = true;
       try {
-        const content = this.wbCode.content;
-        await WriteScriptFile(this.wbCode.path, content);
-        this.wbCode.original = content;
+        const content = code.content;
+        await WriteScriptFile(code.path, content);
+        code.original = content;
         await this.scanAll();
+        if (this.wbCode !== code) return;
         if (!this.wbFormDirty && this.wbCurrent) this.wbLoadForm(this.wbCurrent);
         this.showSuccess('脚本已保存');
       } catch (e) {
         this.showError(`保存失败: ${e}`);
       } finally {
-        this.wbCode.saving = false;
+        code.saving = false;
       }
     },
 
     async wbRevertCode() {
+      if (this.wbCode.status !== 'loaded') return;
       if (!(await this.askConfirm('撤销编辑器中所有未保存的修改？', { title: '还原', confirmText: '还原' }))) return;
       this.wbCode.content = this.wbCode.original;
     },
 
     wbInsertTab(e) {
+      if (this.wbCode.status !== 'loaded') return;
       const el = e.target;
       const { selectionStart: a, selectionEnd: b, value } = el;
       el.value = value.slice(0, a) + '  ' + value.slice(b);
@@ -793,80 +919,65 @@ esac
     },
 
     async wbAIGenerate() {
+      if (this.wbCode.status !== 'loaded') return;
       const s = this.wbCurrent;
       if (!s || !this.wbAI.instruction.trim()) return;
       if (!this.aiReady) { this.showError('请先在 ✦ AI → 连接 中配置并启用 AI'); return; }
-      if (this.wbCode.path !== s.path) await this.wbLoadCode(s);
-      if (this.wbCode.blocked) { this.showError(this.wbCode.blocked === 'binary' ? '二进制文件无法用 AI 修改' : '文件过大，无法用 AI 修改'); return; }
+      if (this.wbCode.path !== s.path || this.wbAI.busy) return;
+      if (this.wbCode.invalidated) {
+        if (this.wbCodeDirty) {
+          this.showWarning?.('脚本已更改，请先处理未保存的代码再重新生成');
+          return;
+        }
+        const seq = this.wbCodeSeq + 1;
+        await this.wbLoadCode(s);
+        if (seq !== this.wbCodeSeq || this.wbCurrent?.path !== s.path ||
+            this.wbCode.status !== 'loaded' || !this.wbAI.instruction.trim()) return;
+      }
+      this.wbAIDiscard();
+      const request = aiCodeRequest;
+      // Source strings are immutable. Compare the exact baseline, even for equal-length edits.
+      const target = { targetPath: s.path, codeSeq: this.wbCodeSeq, baseContent: this.wbCode.content };
       this.wbAI.busy = true;
       try {
-        const result = await SuggestScriptContent(s.path, this.wbCode.content, this.wbAI.instruction);
-        const diff = this.lineDiff(this.wbCode.content, result);
-        this.wbAI = {
-          ...this.wbAI, result,
-          diff: this.compactDiff(diff),
-          stats: { add: diff.filter(d => d.type === 'add').length, del: diff.filter(d => d.type === 'del').length },
-        };
+        const result = await SuggestScriptContent(target.targetPath, target.baseContent, this.wbAI.instruction);
+        if (request !== aiCodeRequest || !this.wbAIStillApplies(target)) return;
+        this.wbAI = { ...this.wbAI, ...target, result, diff: diffText(target.baseContent, result) };
       } catch (e) {
-        this.showError(`AI 生成失败: ${e}`);
+        if (request === aiCodeRequest) this.showError(`AI 生成失败: ${e}`);
       } finally {
-        this.wbAI.busy = false;
+        if (request === aiCodeRequest) this.wbAI.busy = false;
       }
+    },
+
+    wbAIStillApplies({ targetPath, codeSeq, baseContent }) {
+      return !!targetPath && this.wbCode.status === 'loaded' && !this.wbCode.invalidated &&
+        this.wbCurrent?.path === targetPath &&
+        this.wbCode.path === targetPath && this.wbCodeSeq === codeSeq && this.wbCode.content === baseContent;
     },
 
     wbAIAccept() {
       if (this.wbAI.result === null) return;
+      if (!this.wbAIStillApplies(this.wbAI)) {
+        this.wbAIDiscard();
+        this.showWarning?.('脚本或内容已更改，请重新生成修改');
+        return;
+      }
       this.wbCode.content = this.wbAI.result;
-      this.wbAI = { ...this.wbAI, result: null, diff: [], instruction: '' };
+      this.wbAIDiscard();
+      this.wbAI.instruction = '';
       this.showSuccess('已放入编辑器，确认后点「保存」写入文件');
     },
 
     wbAIDiscard() {
-      this.wbAI = { ...this.wbAI, result: null, diff: [], stats: { add: 0, del: 0 } };
+      aiCodeRequest++;
+      this.wbAI = { instruction: this.wbAI.instruction, busy: false, result: null, diff: null, limit: DIFF_PAGE_SIZE };
     },
 
-    // Line-level LCS diff → [{type: same|add|del, text}]
-    lineDiff(a, b) {
-      const x = String(a || '').split('\n'), y = String(b || '').split('\n');
-      const n = x.length, m = y.length;
-      if (n * m > 4_000_000) return [...x.map(t => ({ type: 'del', text: t })), ...y.map(t => ({ type: 'add', text: t }))];
-      const dp = Array.from({ length: n + 1 }, () => new Uint16Array(m + 1));
-      for (let i = n - 1; i >= 0; i--)
-        for (let j = m - 1; j >= 0; j--)
-          dp[i][j] = x[i] === y[j] ? dp[i + 1][j + 1] + 1 : Math.max(dp[i + 1][j], dp[i][j + 1]);
-      const out = [];
-      let i = 0, j = 0;
-      while (i < n && j < m) {
-        if (x[i] === y[j]) { out.push({ type: 'same', text: x[i] }); i++; j++; }
-        else if (dp[i + 1][j] >= dp[i][j + 1]) out.push({ type: 'del', text: x[i++] });
-        else out.push({ type: 'add', text: y[j++] });
-      }
-      while (i < n) out.push({ type: 'del', text: x[i++] });
-      while (j < m) out.push({ type: 'add', text: y[j++] });
-      return out;
+    get wbDiffWindow() {
+      return diffWindow(this.wbAI.diff, this.wbAI.limit);
     },
 
-    // Keep 2 lines of context around changes; fold the rest into "… N 行未改动".
-    compactDiff(diff, ctx = 2) {
-      const keep = diff.map(() => false);
-      diff.forEach((d, i) => {
-        if (d.type === 'same') return;
-        for (let k = Math.max(0, i - ctx); k <= Math.min(diff.length - 1, i + ctx); k++) keep[k] = true;
-      });
-      const out = [];
-      let skipped = 0;
-      diff.forEach((d, i) => {
-        if (keep[i]) {
-          if (skipped) out.push({ type: 'gap', text: `… ${skipped} 行未改动` });
-          skipped = 0;
-          out.push(d);
-        } else skipped++;
-      });
-      if (skipped) out.push({ type: 'gap', text: `… ${skipped} 行未改动` });
-      return out;
-    },
-
-    // ── Workbench: config form ────────────────────────────────────────
     async wbPickPreScript() {
       if (this.editSaving) return;
       const form = this.editForm;
@@ -893,7 +1004,13 @@ esac
       }
     },
 
+    wbInvalidateConfigAI() {
+      this.wbConfigAISeq++;
+      this.aiBusyScript = null;
+    },
+
     wbLoadForm(s) {
+      this.wbInvalidateConfigAI();
       const defs = (s.args || []).map(a => ({ name: a.name || '', flag: a.flag || '', default: a.default || '', required: !!a.required }));
       this.editForm = {
         name: s.name || '',
@@ -917,7 +1034,8 @@ esac
 
     async wbSaveConfig() {
       const s = this.wbCurrent;
-      if (!s || this.editSaving) return;
+      if (!s || !this.wbFormSnapshot || this.editSaving) return;
+      this.wbInvalidateConfigAI();
       const f = this.editForm;
       const list = raw => (raw || '').split(',').map(x => x.trim()).filter(Boolean);
       const defs = f.argDefs.filter(a => a.name.trim()).map(a => ({ ...a, name: a.name.trim(), flag: a.flag.trim() }));
@@ -942,8 +1060,8 @@ esac
           preScripts: f.preScriptsRaw.split('\n').map(x => x.trim()).filter(Boolean),
         });
         await this.scanAll();
-        const fresh = this.allScripts.find(x => x.path === s.path);
-        if (fresh) { this.wbLoadForm(fresh); this.wbCheckHealth(fresh, true); }
+        const fresh = this.scriptByPath.get(s.path);
+        if (fresh && this.wbSelected === s.path) { this.wbLoadForm(fresh); this.wbCheckHealth(fresh, true); }
         this.showSuccess('配置已保存');
       } catch (e) {
         this.showError(`保存失败: ${e}`);
@@ -956,24 +1074,30 @@ esac
       const s = this.wbCurrent;
       if (!s) return;
       if (!(await this.askConfirm(`清除「${s.name}」在 Hatch 中的手动配置（参数、预设、变量、定时等），恢复为脚本头部注释与自动检测的结果？`, { title: '恢复自动检测', confirmText: '恢复' }))) return;
+      if (this.wbSelected === s.path) this.wbInvalidateConfigAI();
       try {
         await DeleteScriptMeta(s.path);
         await this.scanAll();
-        const fresh = this.allScripts.find(x => x.path === s.path);
-        if (fresh) this.wbLoadForm(fresh);
+        const fresh = this.scriptByPath.get(s.path);
+        if (fresh && this.wbSelected === s.path) this.wbLoadForm(fresh);
         this.showSuccess('已恢复自动检测');
       } catch (e) { this.showError(`重置失败: ${e}`); }
     },
 
     async wbAIFillConfig() {
       const s = this.wbCurrent;
-      if (!s) return;
+      if (!s || this.editSaving) return;
       if (!this.aiReady) { this.showError('请先在 ✦ AI → 连接 中配置并启用 AI'); return; }
-      this.aiBusyScript = s.path;
+      if (!this.wbFormSnapshot) this.wbLoadForm(s);
+      const seq = ++this.wbConfigAISeq;
+      const path = s.path;
+      const f = this.editForm;
+      const current = () => !this.rootDestroyed && seq === this.wbConfigAISeq &&
+        this.wbCurrent?.path === path && this.editForm === f;
+      this.aiBusyScript = path;
       try {
         const sug = await SuggestScriptMeta(s);
-        if (!this.wbFormSnapshot) this.wbLoadForm(s);
-        const f = this.editForm;
+        if (!current()) return;
         f.name = sug.name || f.name;
         f.desc = sug.desc || f.desc;
         f.type = sug.type || f.type;
@@ -990,9 +1114,9 @@ esac
         if (presets.length) f.presets = presets;
         this.showSuccess('AI 已填写，检查后点「保存配置」');
       } catch (e) {
-        this.showError(`AI 分析失败: ${e}`);
+        if (current()) this.showError(`AI 分析失败: ${e}`);
       } finally {
-        this.aiBusyScript = null;
+        if (seq === this.wbConfigAISeq) this.aiBusyScript = null;
       }
     },
 
@@ -1109,7 +1233,7 @@ esac
         delete this.wbDirDiag[dir];
         await this.loadConfig({ basic: true });
         await this.readScriptList();
-        const script = this.allScripts.find(s => s.path === path);
+        const script = this.scriptByPath.get(path);
         if (!script) {
           this.showWarning('已创建示例脚本，请刷新脚本列表后查看');
           return;
@@ -1201,7 +1325,7 @@ esac
         await this.scanAll();
         ns.open = false;
         ns.saving = false;
-        const s = this.allScripts.find(x => x.path === path);
+        const s = this.scriptByPath.get(path);
         if (s && await this.wbOpenScript(s, 'run')) this.wbQuery = '';
         this.showSuccess(`已创建 ${name}`);
       } catch (e) {
@@ -1347,15 +1471,27 @@ esac
       manualRunEggFx.clear();
     },
 
-    onScriptDone({ id, exitCode }) {
-      const path = scriptEventPath(id);
+    trackScriptRun(path, id, active) {
+      const runs = activeRuns.get(path) || new Set();
+      if (active) runs.add(id);
+      else runs.delete(id);
+      if (runs.size) activeRuns.set(path, runs);
+      else activeRuns.delete(path);
+      const next = { ...this.runningSet };
+      if (runs.size) next[path] = true;
+      else delete next[path];
+      this.runningSet = next;
+    },
+
+    onScriptDone({ id, exitCode, scriptPath }) {
+      this.flushScriptLogs();
+      const path = scriptPath || scriptEventPath(id);
       const generation = manualRunEggFx.get(id);
       const manual = manualRunEggFx.delete(id);
       if (manual && exitCode === 0 && generation === this.moduleEggFxGeneration) {
         this.triggerModuleEggFx?.('workbench', 280);
       }
-      delete this.runningSet[path];
-      this.runningSet = { ...this.runningSet };
+      this.trackScriptRun(path, id, false);
       this.scriptExitCodes = { ...this.scriptExitCodes, [path]: exitCode };
       this.loadRecentRuns({ afterWrite: true });
       if (this.historyTarget?.path === path && this.wbPane === 'history') {
@@ -1363,27 +1499,28 @@ esac
       }
     },
 
-    onScriptStatus({ id: eventID, status }) {
-      const id = scriptEventPath(eventID);
-      const type = this.allScripts.find(script => script.path === id)?.type;
+    onScriptStatus({ id: eventID, status, scriptPath }) {
+      const id = scriptPath || scriptEventPath(eventID);
+      if (id !== eventID) {
+        this.trackScriptRun(id, eventID, status === 'running');
+        return;
+      }
+      const type = this.scriptByPath.get(id)?.type;
       if (!type && !scriptListKnown) {
         earlyStatuses.set(id, status);
         return;
       }
       if (type === 'oneshot' || this.runningSet[id]) {
-        const running = { ...this.runningSet };
-        if (status === 'running') running[id] = true;
-        else delete running[id];
-        this.runningSet = running;
+        this.trackScriptRun(id, eventID, status === 'running');
         return;
       }
       this.statuses = { ...this.statuses, [id]: status };
       this.syncServicePolling(true);
     },
 
-    queueScriptLog({ id, line, stream }) {
+    queueScriptLog({ id, line, stream, scriptPath }) {
       if (this.rootDestroyed) return;
-      const path = scriptEventPath(id);
+      const path = scriptPath || scriptEventPath(id);
       let bytes = byteLength(line) + 1;
       if (bytes > LOG_SCRIPT_BYTES) {
         line = line.slice(-Math.floor(LOG_SCRIPT_BYTES / 4) + 1);
@@ -1396,11 +1533,16 @@ esac
       bucket.bytes += bytes;
       logOrder.add(entry);
       logBytes += bytes;
-      logDirty.add(path);
+      const selected = this.wbSelected;
+      if (path === selected) activeLogDirty = true;
       while (bucket.bytes > LOG_SCRIPT_BYTES || bucket.rows.size > LOG_SCRIPT_LINES) {
         removeLog(bucket.rows.values().next().value);
       }
-      while (logBytes > LOG_TOTAL_BYTES) removeLog(logOrder.values().next().value);
+      while (logBytes > LOG_TOTAL_BYTES) {
+        const oldest = logOrder.values().next().value;
+        if (oldest.path === selected) activeLogDirty = true;
+        removeLog(oldest);
+      }
       logTimer ??= setTimeout(() => this.flushScriptLogs(), 40);
     },
 
@@ -1413,18 +1555,12 @@ esac
     flushScriptLogs() {
       clearTimeout(logTimer);
       logTimer = undefined;
-      if (!logDirty.size) return;
+      if (!activeLogDirty) return;
+      activeLogDirty = false;
       const path = this.wbSelected;
-      const panel = logDirty.has(path) && this.activeLogPanel(path);
+      const panel = this.activeLogPanel(path);
       const follow = panel && panel.scrollHeight - panel.scrollTop - panel.clientHeight <= 48;
-      const logs = { ...this.scriptLogs };
-      for (const id of logDirty) {
-        const bucket = logScripts.get(id);
-        if (bucket) logs[id] = [...bucket.rows];
-        else delete logs[id];
-      }
-      logDirty.clear();
-      this.scriptLogs = logs;
+      this.wbLogRows = bufferedLogs(path);
       if (follow) this.$nextTick(() => {
         if (this.activeLogPanel(path) === panel) panel.scrollTop = panel.scrollHeight;
       });
@@ -1434,14 +1570,15 @@ esac
       statusPoll?.stop();
       reads.clear();
       earlyStatuses.clear();
+      activeRuns.clear();
       this.closeHistory();
       clearTimeout(logTimer);
       logTimer = undefined;
       logOrder.clear();
       logScripts.clear();
-      logDirty.clear();
+      activeLogDirty = false;
       logBytes = 0;
-      this.scriptLogs = {};
+      this.wbLogRows = emptyLogs;
     },
 
     async serviceAction(script, action, args = []) {
@@ -1459,7 +1596,7 @@ esac
       }
     },
 
-    logLines(path) { return this.scriptLogs[path] || []; },
+    logLines(path) { return path === this.wbSelected ? this.wbLogRows : bufferedLogs(path); },
 
     presetAction(preset) {
       const action = this.splitArgs(preset?.args || '')[0] || '';
@@ -1490,8 +1627,10 @@ esac
 
     clearLog(path) {
       for (const entry of logScripts.get(path)?.rows || []) removeLog(entry);
-      logDirty.delete(path);
-      delete this.scriptLogs[path];
+      if (path === this.wbSelected) {
+        activeLogDirty = false;
+        this.wbLogRows = emptyLogs;
+      }
       delete this.scriptExitCodes[path];
       this.scriptExitCodes = { ...this.scriptExitCodes };
     },
@@ -1698,7 +1837,7 @@ esac
       }
     },
     rerunFromHistory(r) {
-      const script = this.allScripts.find(s => s.path === this.historyTarget?.path);
+      const script = this.scriptByPath.get(this.historyTarget?.path);
       if (!script) return;
       this.wbOpenPane('run');
       this.wbRun(script, r.args || []);

@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"sync"
 
@@ -112,6 +113,12 @@ func (s *Store) All() []config.ScriptMeta {
 func (s *Store) Replace(scripts []config.ScriptMeta) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	// nil and explicitly empty Args have different UI semantics.
+	if s.data.Scripts != nil && slices.EqualFunc(s.data.Scripts, scripts, func(a, b config.ScriptMeta) bool {
+		return reflect.DeepEqual(a, b)
+	}) {
+		return nil
+	}
 	next := make([]config.ScriptMeta, len(scripts))
 	for i, meta := range scripts {
 		next[i] = meta.Clone()
