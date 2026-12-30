@@ -31,10 +31,9 @@ func decodeConnectionTotals(data []byte) connectionTotals {
 }
 
 type liveStatusResponses struct {
-	proxies, configs, version []byte
-	connections               connectionTotals
-	versionOK                 bool
-	configsErr                error
+	proxies, configs, version          []byte
+	connections                        connectionTotals
+	versionErr, configsErr, proxiesErr error
 }
 
 type statusSnapshotKey struct {
@@ -96,7 +95,7 @@ func (m Manager) collectLiveStatus(force bool) liveStatusResponses {
 	}
 	ep, err := m.coreEndpoint(ctx, nil)
 	if err != nil {
-		return liveStatusResponses{configsErr: err}
+		return liveStatusResponses{versionErr: err, configsErr: err, proxiesErr: err}
 	}
 	key := statusSnapshotKey{dir, m.AppDir, m.BackupDir, ep}
 	statusSnapshots.Lock()
@@ -129,9 +128,9 @@ func (m Manager) collectLiveStatus(force bool) liveStatusResponses {
 func probeLiveStatus(ctx context.Context, ep *coreEndpoint) liveStatusResponses {
 	var live liveStatusResponses
 	requests := map[string]func([]byte, error){
-		"/proxies": func(data []byte, _ error) { live.proxies = data },
+		"/proxies": func(data []byte, err error) { live.proxies, live.proxiesErr = data, err },
 		"/configs": func(data []byte, err error) { live.configs, live.configsErr = data, err },
-		"/version": func(data []byte, err error) { live.version, live.versionOK = data, err == nil },
+		"/version": func(data []byte, err error) { live.version, live.versionErr = data, err },
 		"/connections": func(data []byte, _ error) {
 			live.connections = decodeConnectionTotals(data)
 		},

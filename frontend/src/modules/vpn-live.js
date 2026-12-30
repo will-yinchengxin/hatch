@@ -5,6 +5,10 @@ import {
 import { createKeyedLoader, createPoller } from '../lib/ipc-guard.js';
 
 const CONNECTION_PAGE_SIZE = 150;
+const automaticGroupLabels = { URLTest: '自动测速', Fallback: '故障自动切换', LoadBalance: '自动分配流量' };
+const isReject = name => /^REJECT(?:-DROP)?$/i.test(name || '');
+const isDirect = name => /^(DIRECT|COMPATIBLE)$/i.test(name || '');
+const endpointReached = endpoint => !endpoint.error && endpoint.status > 0;
 
 export function vpnLiveState(reads = createKeyedLoader()) {
   let poller;
@@ -13,22 +17,23 @@ export function vpnLiveState(reads = createKeyedLoader()) {
   return {
     vpnModeChanging: false,
     vpnGroupTesting: false,
-    vpnNodes: { groups: [], group: '', search: '', sort: false, hideTimeout: false, busy: false, error: '' },
+    vpnNodes: { groups: [], group: '', search: '', sort: false, hideTimeout: false, busy: false, changing: false, error: '', recommendation: null },
     vpnConnLimit: CONNECTION_PAGE_SIZE,
-    vpnConnections: { rows: [], search: '', query: '', route: '', polling: true, loading: false, acting: false, error: '' },
+    vpnConnections: { rows: [], search: '', query: '', route: '', polling: true, loading: false, acting: false, flushing: false, error: '', updatedAt: 0 },
     vpnShell: 'posix',
     vpnEndpoints: [],
     vpnEndpointsLoading: false,
     vpnEndpointsError: '',
+    vpnEndpointsCheckedAt: 0,
 
     async changeVPNMode(mode) {
-      if (this.vpnModeChanging || mode === this.vpnStatus?.mode) return;
+      if (this.vpnModeChanging || this.vpnNodes.changing || mode === this.vpnStatus?.mode) return;
       this.vpnModeChanging = true;
       try {
         await SetVPNMode(mode);
-        this.clearVPNReads();
-        await this.loadVPNStatus({ reportError: true });
+        this.invalidateVPNOverviewReads();
         this.refreshVPNCurrentIP(true);
+        await this.refreshVPNLiveStatusAfterChange();
       } catch (e) {
         this.showError('切换模式失败：' + e);
       } finally {
@@ -43,6 +48,7 @@ export function vpnLiveState(reads = createKeyedLoader()) {
       state.error = '';
       try {
         state.groups = (await GetVPNLiveGroups()) || [];
+        state.recommendation = null;
         if (!this.vpnSelectedGroup()) {
           state.group = state.groups.find(g => g.name === this.vpnStatus?.currentGroup)?.name || state.groups[0]?.name || '';
         }
@@ -57,11 +63,40 @@ export function vpnLiveState(reads = createKeyedLoader()) {
       return this.vpnNodes.groups.find(g => g.name === this.vpnNodes.group);
     },
 
+    vpnLiveGroupLabel(group) {
+      return automaticGroupLabels[group?.type] || (group?.type === 'Selector' ? '手动选节点' : '策略组');
+    },
+
+    vpnNodeDisplayName(node) {
+      if (isReject(node.name)) return node.name === 'REJECT' ? '拦截' : '拦截 · ' + node.name;
+      if (isDirect(node.name)) return node.name === 'DIRECT' ? '直连' : '直连 · ' + node.name;
+      return node.name;
+    },
+
+    vpnNodeKindLabel(node) {
+      if (node.kind === 'group') {
+        const group = this.vpnNodes.groups.find(group => group.name === node.name);
+        return automaticGroupLabels[group?.type] ? '自动策略组 · ' + this.vpnLiveGroupLabel(group) : '嵌套策略组';
+      }
+      return { builtin: '内置策略', node: '代理节点' }[node.kind] || '类型未知';
+    },
+
+    vpnNodeSelectable(group, node) {
+      if (!group || !node || group.type === 'LoadBalance') return false;
+      return automaticGroupLabels[group.type] ? group.fixed !== node : group.now !== node;
+    },
+
+    vpnFastestNode() {
+      const { recommendation, group } = this.vpnNodes;
+      return recommendation?.group === group ? recommendation.node : null;
+    },
+
     vpnVisibleNodes() {
       const { search, hideTimeout, sort } = this.vpnNodes;
       const query = search.trim().toLowerCase();
       const nodes = (this.vpnSelectedGroup()?.nodes || []).filter(node =>
-        (!hideTimeout || node.kind !== 'node' || node.delay >= 0) && node.name.toLowerCase().includes(query));
+        (!hideTimeout || node.kind !== 'node' || node.delay >= 0) &&
+        (node.name.toLowerCase().includes(query) || this.vpnNodeDisplayName(node).includes(query)));
       const rank = delay => delay > 0 ? delay : delay === 0 ? Number.MAX_SAFE_INTEGER - 1 : Number.MAX_SAFE_INTEGER;
       if (sort) nodes.sort((a, b) => rank(a.delay) - rank(b.delay));
       return nodes;
@@ -69,36 +104,56 @@ export function vpnLiveState(reads = createKeyedLoader()) {
 
     async updateVPNNode(group, node) {
       const state = this.vpnNodes;
-      if (!group || state.busy) return;
-      state.busy = true;
+      if (!group || state.busy || this.vpnModeChanging) return;
+      state.busy = state.changing = true;
       state.error = '';
       try {
         let delays;
         if (node !== undefined) {
+          if (!this.vpnNodeSelectable(group, node)) return;
+          if (isReject(node) && !(await this.askConfirm(
+            `切换后，使用「${group.name}」的连接将无法访问目标网站。确定切换到拦截？`,
+            { title: '切换到拦截', confirmText: '切换到拦截', danger: true }))) return;
           await SelectVPNNode(group.name, node);
+          this.invalidateVPNOverviewReads();
           this.refreshVPNCurrentIP(true);
         } else {
-          if (group.type !== 'Selector' && !(await this.askConfirm(
-            '整组测速可能清除当前自动策略组的手动固定节点。', { title: '测速策略组', confirmText: '开始测速' }))) return;
+          if ((group.fixed || group.type !== 'Selector') && !(await this.askConfirm(
+            group.fixed ? `「${group.name}」已手动固定：${group.fixed}。整组测速可能取消固定并恢复自动选择。`
+              : '整组测速后，自动策略组可能重新选择节点。',
+            { title: '测速策略组', confirmText: '开始测速', danger: false }))) return;
+          state.recommendation = null;
           this.vpnGroupTesting = true;
           delays = (await TestVPNGroupDelay(group.name)) || {};
+          this.invalidateVPNOverviewReads();
+          if (group.type !== 'Selector') this.refreshVPNCurrentIP(true);
         }
-        state.groups = (await GetVPNLiveGroups()) || [];
+        const refreshStatus = this.refreshVPNLiveStatusAfterChange();
+        try {
+          state.groups = (await GetVPNLiveGroups()) || [];
+        } finally {
+          await refreshStatus;
+        }
         const current = state.groups.find(g => g.name === group.name);
+        if (state.recommendation?.group === group.name &&
+            !current?.nodes.some(member => member.name === state.recommendation.node.name)) {
+          state.recommendation = null;
+        }
         if (delays && current) {
+          let fastest;
           for (const member of current.nodes) {
             if (member.kind !== 'node') continue;
             const delay = Object.prototype.hasOwnProperty.call(delays, member.name) ? delays[member.name] : 0;
             member.delay = delay > 0 ? delay : -1;
+            if (member.delay > 0 && (!fastest || member.delay < fastest.delay)) fastest = member;
           }
+          if (fastest) state.recommendation = { group: current.name, node: fastest };
         }
-        this.clearVPNReads();
-        await this.loadVPNStatus({ reportError: true });
       } catch (e) {
         state.error = String(e);
       } finally {
         this.vpnGroupTesting = false;
-        state.busy = false;
+        state.busy = state.changing = false;
       }
     },
 
@@ -107,6 +162,11 @@ export function vpnLiveState(reads = createKeyedLoader()) {
     invalidateVPNOverviewReads() {
       reads.invalidate('status');
       reads.invalidate('health');
+    },
+
+    async refreshVPNLiveStatusAfterChange() {
+      const [status] = await Promise.allSettled([this.loadVPNStatus({ reportError: true }), this.loadVPNHealth()]);
+      if (status.status === 'rejected') this.showError('操作已完成，刷新 VPN 状态失败：' + status.reason);
     },
 
     async loadVPNStatus({ reportError = false } = {}) {
@@ -147,6 +207,7 @@ export function vpnLiveState(reads = createKeyedLoader()) {
         apply: rows => {
           if (!this.vpnConnectionsActive()) return;
           this.vpnConnections.rows = rows || [];
+          this.vpnConnections.updatedAt = Date.now();
           this.vpnConnections.error = '';
           this.vpnConnections.loading = false;
         },
@@ -160,10 +221,10 @@ export function vpnLiveState(reads = createKeyedLoader()) {
       return poller.refresh({ invalidate: afterWrite });
     },
 
-    setVPNConnectionSearch(text) {
+    setVPNConnectionSearch(text, { immediate = false } = {}) {
       this.vpnConnections.search = text;
       clearTimeout(filterTimer);
-      if (text) filterTimer = setTimeout(() => this.applyVPNConnectionQuery(text), 150);
+      if (text && !immediate) filterTimer = setTimeout(() => this.applyVPNConnectionQuery(text), 150);
       else this.applyVPNConnectionQuery(text);
     },
 
@@ -200,11 +261,21 @@ export function vpnLiveState(reads = createKeyedLoader()) {
 
     vpnConnectionRows() { return this.vpnConnectionView().filtered; },
 
+    vpnConnectionRoute(connection) {
+      const chains = connection.chains || [];
+      if (chains.some(isReject) || isReject(connection.rule)) return 'reject';
+      if (chains.some(isDirect) || (!chains.length && isDirect(connection.rule))) return 'direct';
+      return chains.length ? 'proxy' : 'unknown';
+    },
+
+    vpnConnectionRouteLabel(route) {
+      return { proxy: '走代理', direct: '直连', reject: '拦截', unknown: '去向未知' }[route];
+    },
+
     filterVPNConnectionRows(rows, query, route) {
       return rows.filter(c => {
         const chains = c.chains || [];
-        const direct = chains.some(name => name === 'DIRECT' || name === 'COMPATIBLE');
-        if (route === 'direct' && !direct || route === 'proxy' && (direct || !chains.length)) return false;
+        if (route && route !== this.vpnConnectionRoute(c)) return false;
         return !query || [
           c.metadata.host, c.metadata.destinationIP, c.metadata.process, c.metadata.processPath,
           c.rule, c.rulePayload, ...chains,
@@ -223,8 +294,9 @@ export function vpnLiveState(reads = createKeyedLoader()) {
       if (state.acting || (connection && !connection.id)) return;
       state.acting = true;
       try {
-        const target = connection ? '断开 ' + (connection.metadata.host || connection.metadata.destinationIP || '此连接') + '？' : '断开 Mihomo 的全部连接？';
-        if (!(await this.askConfirm(target, { title: '断开 VPN 连接', confirmText: '断开' }))) return;
+        const target = connection ? '断开 ' + (connection.metadata.host || connection.metadata.destinationIP || '此连接') + '？'
+          : '将断开整个系统正在通过内核的全部连接（包括未筛选显示的连接）。确定断开？';
+        if (!(await this.askConfirm(target, { title: '断开 VPN 连接', confirmText: '断开', danger: true }))) return;
         await CloseVPNConnections(connection?.id || '');
         this.invalidateVPNOverviewReads();
         this.showSuccess('已断开连接');
@@ -237,13 +309,17 @@ export function vpnLiveState(reads = createKeyedLoader()) {
     },
 
     async flushVPNFakeIP() {
-      if (!(await this.askConfirm('清空 Mihomo 中已有的 Fake-IP 映射？', { title: '清空 Fake-IP 缓存', confirmText: '清空' }))) return;
+      if (this.vpnConnections.flushing) return;
+      this.vpnConnections.flushing = true;
       try {
+        if (!(await this.askConfirm('清空 Mihomo 中已有的 Fake-IP 映射？', { title: '清空 Fake-IP 缓存', confirmText: '清空' }))) return;
         await FlushVPNFakeIP();
         this.invalidateVPNOverviewReads();
         this.showSuccess('已清空 Fake-IP 缓存');
       } catch (e) {
         this.showError('清空失败：' + e);
+      } finally {
+        this.vpnConnections.flushing = false;
       }
     },
 
@@ -272,14 +348,25 @@ export function vpnLiveState(reads = createKeyedLoader()) {
       if (this.vpnEndpointsLoading) return;
       this.vpnEndpointsLoading = true;
       this.vpnEndpointsError = '';
+      this.vpnEndpointsCheckedAt = 0;
       try {
         this.vpnEndpoints = (await CheckVPNEndpoints()) || [];
+        this.vpnEndpointsCheckedAt = Date.now();
       } catch (e) {
         this.vpnEndpoints = [];
         this.vpnEndpointsError = String(e);
       } finally {
         this.vpnEndpointsLoading = false;
       }
+    },
+
+    vpnEndpointSummary() {
+      if (this.vpnEndpointsLoading) return '正在检测…';
+      if (!this.vpnEndpointsCheckedAt) return '';
+      if (!this.vpnEndpoints.length) return '没有返回检测结果';
+      const failed = this.vpnEndpoints.filter(endpoint => !endpointReached(endpoint)).map(endpoint => endpoint.name);
+      const total = this.vpnEndpoints.length;
+      return `${total - failed.length}/${total} 可达` + (failed.length ? ' · 未连通：' + failed.join('、') : '');
     },
   };
 }

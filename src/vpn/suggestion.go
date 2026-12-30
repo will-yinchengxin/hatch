@@ -35,7 +35,8 @@ func (m Manager) SuggestEnhanceEdit(ctx context.Context, file, instruction, syst
 	}
 	input := map[string]any{"kind": edit.Info.Kind, "instruction": instruction, "content": edit.Content, "groups": edit.Groups, "proxies": edit.Proxies}
 	return verifyAISuggestion(ctx, systemPrompt, input, ask, func(raw string) (EnhanceEditPreview, error) {
-		return m.PreviewEnhanceEdit(file, raw)
+		preview, _, _, err := m.prepareEnhanceEdit(EnhanceEditRequest{File: file, Content: raw, ExpectedHash: edit.Info.ContentHash, ProfileUID: edit.Info.ProfileUID}, true)
+		return preview, err
 	})
 }
 

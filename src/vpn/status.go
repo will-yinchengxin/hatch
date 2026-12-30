@@ -2,10 +2,10 @@ package vpn
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/url"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -14,6 +14,7 @@ import (
 )
 
 type coreProxy struct {
+	Fixed   string   `json:"fixed,omitempty"`
 	Type    string   `json:"type"`
 	Now     string   `json:"now"`
 	All     []string `json:"all"`
@@ -84,18 +85,29 @@ func (m Manager) ReadStatus() Status {
 	return status
 }
 
-func (m Manager) readStatusSnapshot(dir string, profiles []byte) (Status, bool) {
+func (m Manager) readStatusSnapshot(dir string, profiles []byte) (Status, liveStatusResponses) {
 	status := readStatusMetadata(dir, profiles)
 	live := m.collectLiveStatus(false)
-	applyLiveStatus(&status, live, profiles)
 	applyCoreConfig(&status, dir, live.configs)
+	if !applyLiveStatus(&status, live, profiles) && live.proxiesErr == nil {
+		live.proxiesErr = errors.New("没有有效的节点列表")
+	}
+	probe := m.proxyProbe
+	if probe == nil && len(m.sockets) == 0 {
+		probe = systemProxyEnabled
+	}
+	if probe != nil {
+		if enabled, ok := probe(); ok {
+			status.SystemProxyEnabled = enabled
+		}
+	}
 	// Detect TUN virtual interface (Clash uses 198.18.0.0/15 subnet)
 	if status.TUNEnabled {
 		if iface, ip := detectTUNInterface(); iface != "" {
 			status.TUNInterface = iface + ": " + ip
 		}
 	}
-	return status, live.versionOK
+	return status, live
 }
 
 func readStatusMetadata(dir string, data []byte) Status {
@@ -142,53 +154,58 @@ func readStatusMetadata(dir string, data []byte) Status {
 	return status
 }
 
-func applyLiveStatus(status *Status, live liveStatusResponses, profiles []byte) {
-	if live.proxies == nil {
+func applyLiveStatus(status *Status, live liveStatusResponses, profiles []byte) bool {
+	ok := live.proxies != nil && readLiveProxyGroups(status, live.proxies)
+	if !ok {
 		readCachedProxyGroups(status, profiles)
-	} else {
-		readLiveProxyGroups(status, live.proxies)
 	}
 	readCoreLive(status, live.version, live.connections)
+	return ok
 }
 
-func readLiveProxyGroups(status *Status, apiData []byte) {
+func readLiveProxyGroups(status *Status, apiData []byte) bool {
 	var result coreProxiesResponse
-	if json.Unmarshal(apiData, &result) == nil {
-		groupType := map[string]string{"Selector": "select", "URLTest": "url-test", "Fallback": "fallback", "LoadBalance": "load-balance"}
-		for name, p := range result.Proxies {
-			if groupType[p.Type] == "" || name == "GLOBAL" {
-				continue
-			}
-			status.ProxyGroups = append(status.ProxyGroups, ProxyGroup{
-				Name:  name,
-				Node:  p.Now,
-				Delay: result.delayOf(p.Now),
-				Type:  groupType[p.Type],
-			})
-		}
-		// Sort: real server selections first, then meta (DIRECT/chain), alpha within each tier
-		isRealNode := func(node string) bool {
-			return result.Proxies[node].kind() == "node"
-		}
-		// Manual (select) groups come first: the first one is "the" current node.
-		sort.Slice(status.ProxyGroups, func(i, j int) bool {
-			iSel, jSel := status.ProxyGroups[i].Type == "select", status.ProxyGroups[j].Type == "select"
-			if iSel != jSel {
-				return iSel
-			}
-			iReal := isRealNode(status.ProxyGroups[i].Node)
-			jReal := isRealNode(status.ProxyGroups[j].Node)
-			if iReal != jReal {
-				return iReal
-			}
-			return status.ProxyGroups[i].Name < status.ProxyGroups[j].Name
-		})
-		if len(status.ProxyGroups) > 0 {
-			status.CurrentGroup = status.ProxyGroups[0].Name
-			status.CurrentNode = status.ProxyGroups[0].Node
-			status.NodeDelay = status.ProxyGroups[0].Delay
-		}
+	if json.Unmarshal(apiData, &result) != nil || result.Proxies == nil {
+		return false
 	}
+	groupType := map[string]string{"Selector": "select", "URLTest": "url-test", "Fallback": "fallback", "LoadBalance": "load-balance"}
+	for name, p := range result.Proxies {
+		if groupType[p.Type] == "" || name == "GLOBAL" {
+			continue
+		}
+		status.ProxyGroups = append(status.ProxyGroups, ProxyGroup{
+			Name:  name,
+			Node:  p.Now,
+			Delay: result.delayOf(p.Now),
+			Type:  groupType[p.Type],
+		})
+	}
+	// Sort: real server selections first, then meta (DIRECT/chain), alpha within each tier
+	isRealNode := func(node string) bool {
+		return result.Proxies[node].kind() == "node"
+	}
+	// Manual (select) groups come first: the first one is "the" current node.
+	sort.Slice(status.ProxyGroups, func(i, j int) bool {
+		iSel, jSel := status.ProxyGroups[i].Type == "select", status.ProxyGroups[j].Type == "select"
+		if iSel != jSel {
+			return iSel
+		}
+		iReal := isRealNode(status.ProxyGroups[i].Node)
+		jReal := isRealNode(status.ProxyGroups[j].Node)
+		if iReal != jReal {
+			return iReal
+		}
+		return status.ProxyGroups[i].Name < status.ProxyGroups[j].Name
+	})
+	if global, ok := result.Proxies["GLOBAL"]; ok && status.Mode == "global" {
+		status.CurrentGroup, status.CurrentNode = "GLOBAL", global.Now
+		status.NodeDelay = result.delayOf(global.Now)
+	} else if len(status.ProxyGroups) > 0 {
+		status.CurrentGroup = status.ProxyGroups[0].Name
+		status.CurrentNode = status.ProxyGroups[0].Node
+		status.NodeDelay = status.ProxyGroups[0].Delay
+	}
+	return true
 }
 
 func readCachedProxyGroups(status *Status, data []byte) {
@@ -229,18 +246,22 @@ func applyCoreConfig(status *Status, dir string, data []byte) {
 		var result struct {
 			Mode string `json:"mode"`
 			TUN  struct {
+				Enable              *bool    `json:"enable"`
 				RouteExcludeAddress []string `json:"route-exclude-address"`
 			} `json:"tun"`
 		}
 		if json.Unmarshal(apiData, &result) == nil {
 			status.Mode = strings.ToLower(result.Mode)
-			if len(result.TUN.RouteExcludeAddress) > 0 {
+			if result.TUN.Enable != nil {
+				status.TUNEnabled = *result.TUN.Enable
+			}
+			if result.TUN.RouteExcludeAddress != nil {
 				status.TUNExcludedCIDRs = result.TUN.RouteExcludeAddress
 			}
 		}
 	}
 	// Fallback: read excluded CIDRs from clash-verge.yaml (all known key variants)
-	if len(status.TUNExcludedCIDRs) == 0 {
+	if status.TUNExcludedCIDRs == nil {
 		if data, err := os.ReadFile(filepath.Join(dir, "clash-verge.yaml")); err == nil {
 			var cvConfig struct {
 				TUN struct {
@@ -305,32 +326,11 @@ func (m Manager) TestNodeDelay(name string) (int, error) {
 	return r.Delay, nil
 }
 
-// detectTUNInterface finds the active Clash TUN virtual network interface by scanning
-// for utun interfaces with IP in the 198.18.0.0/15 range (Clash Meta's TUN subnet).
 func detectTUNInterface() (iface, ip string) {
-	out, err := exec.Command("ifconfig").Output()
-	if err != nil {
-		return "", ""
-	}
-	lines := strings.Split(string(out), "\n")
-	currentIface := ""
-	for _, line := range lines {
-		trimmed := strings.TrimSpace(line)
-		// Interface header: "utun3: flags=..."
-		if strings.HasPrefix(line, "utun") && strings.Contains(line, ":") {
-			currentIface = strings.SplitN(line, ":", 2)[0]
-			continue
-		}
-		if currentIface != "" && strings.HasPrefix(trimmed, "inet ") {
-			fields := strings.Fields(trimmed)
-			for i, f := range fields {
-				if f == "inet" && i+1 < len(fields) {
-					ipStr := fields[i+1]
-					if strings.HasPrefix(ipStr, "198.18.") || strings.HasPrefix(ipStr, "198.19.") {
-						return currentIface, ipStr
-					}
-				}
-			}
+	addresses, _ := interfaceIPv4Addresses()
+	for _, address := range addresses {
+		if address.Kind == "clash" {
+			return address.Interface, address.IP
 		}
 	}
 	return "", ""

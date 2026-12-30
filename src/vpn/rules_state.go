@@ -10,8 +10,6 @@ import (
 
 	"hatch/core/fsutil"
 	"hatch/core/strutil"
-
-	"gopkg.in/yaml.v3"
 )
 
 // ReadRules loads the editable state for the current subscription.
@@ -26,10 +24,7 @@ func (m Manager) readRules(snapshot *ruleSnapshot) (RulesState, error) {
 	if err != nil {
 		return RulesState{}, err
 	}
-	sub, err := readSubscription(ctx.subPath)
-	if err != nil {
-		return RulesState{}, err
-	}
+	sub := ef.sub
 	runtimeDoc, runtime, runtimeGroups, err := readRuntime(ctx.runtimePath)
 	if err != nil {
 		return RulesState{}, err
@@ -38,6 +33,7 @@ func (m Manager) readRules(snapshot *ruleSnapshot) (RulesState, error) {
 	st := RulesState{
 		Draft:              ef.draft,
 		ProfileUID:         ctx.profile.UID,
+		SourceVersion:      ef.draft.SourceVersion,
 		ProfileName:        strutil.OrDefault(ctx.profile.Name, ctx.profile.File),
 		RulesFile:          filepath.Base(ctx.rulesPath),
 		MergeFile:          filepath.Base(ctx.mergePath),
@@ -93,9 +89,13 @@ func (m Manager) readRules(snapshot *ruleSnapshot) (RulesState, error) {
 		return st, nil
 	}
 	st.SubscriptionRuleCount = len(middle)
+	st.HasCatchAll = hasMatch(middle)
 	if n := len(middle); n > 0 {
 		t := strings.ToUpper(splitRule(middle[n-1])[0])
-		st.SubscriptionEndsMatch = t == "MATCH" || t == "FINAL"
+		st.SubscriptionEndsMatch = t == "MATCH"
+	}
+	if len(st.Draft.Append) > 0 && st.HasCatchAll {
+		st.Warnings = append(st.Warnings, appendWarning)
 	}
 	if override, err := m.vergeDNSOverride(); err != nil {
 		return RulesState{}, err
@@ -109,21 +109,34 @@ func (m Manager) readRules(snapshot *ruleSnapshot) (RulesState, error) {
 
 // ─── Save ────────────────────────────────────────────────────────────────────
 
+const appendWarning = "当前订阅末尾已包含兜底规则 MATCH，追加规则放在其后不会生效，建议改放前置规则"
+
+func hasMatch(rules []string) bool {
+	for _, rule := range rules {
+		kind, _, _ := strings.Cut(rule, ",")
+		if strings.EqualFold(strings.TrimSpace(kind), "MATCH") {
+			return true
+		}
+	}
+	return false
+}
+
+// Serialize local file writes and mode/node switches against a full reload.
 var rulesWriteMu sync.Mutex
 
 // SaveRules validates the draft, hot-reloads it into the running core and then
 // writes the enhancement files (with backups). When the core is not running the
 // files are still written and take effect on Clash Verge's next start.
 func (m Manager) SaveRules(d RulesDraft) (RulesSaveResult, error) {
-	defer m.beginStatusChange()()
 	rulesWriteMu.Lock()
 	defer rulesWriteMu.Unlock()
+	defer m.beginStatusChange()()
 	res := RulesSaveResult{Issues: []RuleIssue{}, Warnings: []string{}}
-	ctx, err := m.currentEnhance()
+	ctx, err := m.enhanceForProfile(d.ProfileUID)
 	if err != nil {
 		return res, err
 	}
-	old, err := readEnhanceFiles(ctx)
+	old, err := ctx.readFiles(d.SourceVersion)
 	if err != nil {
 		return res, err
 	}
@@ -133,10 +146,7 @@ func (m Manager) SaveRules(d RulesDraft) (RulesSaveResult, error) {
 		res.Message = fmt.Sprintf("有 %d 处需要修改，未保存", len(issues))
 		return res, nil
 	}
-	sub, err := readSubscription(ctx.subPath)
-	if err != nil {
-		return res, err
-	}
+	sub := old.sub
 	override, err := m.vergeDNSOverride()
 	if err != nil {
 		return res, err
@@ -149,17 +159,19 @@ func (m Manager) SaveRules(d RulesDraft) (RulesSaveResult, error) {
 		return res, errors.New("当前订阅没有关联规则增强文件：请先在 Clash Verge 中对该订阅「编辑规则」一次")
 	}
 
-	// fake-ip-filter: a list identical to the subscription's means "no override".
-	newFake := fakeIPValues(nd.FakeIPFilter)
-	writeFake := !(sub.hasFakeIP && sameStrings(newFake, sub.fakeIP)) && len(newFake) > 0
+	writeFake := shouldWriteFakeIP(old, nd, sub)
 	mergeChanged := !sameHosts(old.draft.Hosts, nd.Hosts) || !samePolicy(old.draft.DNSPolicy, nd.DNSPolicy) ||
 		writeFake != old.fakeIPSet || (writeFake && !sameFakeIP(old.draft.FakeIPFilter, nd.FakeIPFilter))
 	if mergeChanged && ctx.mergePath == "" {
 		return res, errors.New("当前订阅没有关联覆写文件：请先在 Clash Verge 中对该订阅「编辑覆写」一次")
 	}
-	tunChanged := !sameStrings(tunValues(old.draft.TunExclude), tunValues(nd.TunExclude))
+	tunChanged := tunExcludesChanged(old.draft.TunExclude, nd.TunExclude)
+	if len(nd.Append) > 0 && hasMatch(sub.rules) {
+		res.Warnings = append(res.Warnings, appendWarning)
+	}
 	if !rulesChanged && !mergeChanged && !tunChanged {
 		res.Saved = true
+		res.SourceVersion = old.draft.SourceVersion
 		res.Message = "没有需要保存的修改"
 		return res, nil
 	}
@@ -189,48 +201,45 @@ func (m Manager) SaveRules(d RulesDraft) (RulesSaveResult, error) {
 		}
 	}
 
-	// Hot reload: patch the generated runtime and hand it to the core first.
-	runtimeDoc, _, _, err := readRuntime(ctx.runtimePath)
+	raw, err := readOptional(ctx.runtimePath)
 	if err != nil {
 		return res, err
 	}
-	ep, err := m.runtimeEndpoint()
+	candidate, err := parseYAMLDoc(ctx.runtimePath, raw)
 	if err != nil {
 		return res, err
 	}
-	var previous []byte
-	if ep != nil {
-		previous, err = runtimePayload(runtimeDoc, ep.key.socket)
-		if err != nil {
-			return res, err
-		}
-	}
-	var runtimeBytes []byte
-	if runtimeDoc != nil {
-		patchRuntime(runtimeDoc.Content[0], old, nd, writeFake, sub)
-		if res.Applied, runtimeBytes, err = m.applyRuntimeAt(runtimeDoc, ep); err != nil {
-			return res, err
-		}
-	}
-
-	if !res.Applied {
-		runtimeBytes = nil
-	}
+	patchRuntime(candidate.Content[0], old, nd, writeFake, sub)
 	writes := []ruleWrite{
 		{path: ctx.rulesPath, data: rulesBytes},
 		{path: ctx.mergePath, data: mergeBytes},
 		{path: ctx.clashPath, data: clashBytes},
-		{path: ctx.runtimePath, data: runtimeBytes},
 	}
-	if err := commitRules(writes); err != nil {
-		if res.Applied {
-			if undo := ep.reloadCore(previous); undo != nil {
-				return res, errors.Join(err, fmt.Errorf("内核回滚失败: %w", undo))
-			}
-			res.Applied = false
+	check := func() error {
+		current, err := m.enhanceForProfile(ctx.profile.UID)
+		if err != nil {
+			return err
 		}
+		_, version, err := current.sources()
+		if err != nil {
+			return err
+		}
+		if old.draft.SourceVersion != version {
+			return errSourcesChanged
+		}
+		return nil
+	}
+	if err := m.commitRuntime(&res, ctx.runtimePath, raw, candidate, writes, check); err != nil {
 		return res, err
 	}
+	// Return our committed bytes only. An unrelated edit after commit must
+	// invalidate the next save, never become part of the caller's token.
+	for _, w := range writes {
+		if w.data != nil {
+			old.sources[w.path] = w.data
+		}
+	}
+	res.SourceVersion = ctx.sourceVersion(old.sources)
 	res.Saved = true
 	if res.Applied {
 		res.Message = "已保存并立即生效"
@@ -255,6 +264,10 @@ type ruleWrite struct {
 // Back up every affected file after core validation and before the first
 // replacement. A newly created file has no backup and is removed on rollback.
 func commitRules(writes []ruleWrite) error {
+	return commitRulesChecked(writes, nil)
+}
+
+func commitRulesChecked(writes []ruleWrite, check func() error) error {
 	for i, w := range writes {
 		if w.data == nil {
 			continue
@@ -264,6 +277,13 @@ func commitRules(writes []ruleWrite) error {
 			return fmt.Errorf("备份 %s: %w", w.path, err)
 		}
 		writes[i].backup = backup
+	}
+	// Backup can take long enough for Verge to switch profiles. No target
+	// has been replaced yet, so a conflict can still abort without undo.
+	if check != nil {
+		if err := check(); err != nil {
+			return fmt.Errorf("%w: %w", errCommitConflict, err)
+		}
 	}
 	for i, w := range writes {
 		if w.data == nil {
@@ -302,52 +322,6 @@ func tunValues(list []TunEntry) []string {
 		out = append(out, t.Value)
 	}
 	return out
-}
-
-// applyRuntime hands a patched runtime config to the running core (PUT
-// /configs payload, socket pinned to the live one). When the core is not
-// running the config is checked with `verge-mihomo -t` instead. It returns
-// whether the core now runs it and the bytes to store as clash-verge.yaml.
-func (m Manager) applyRuntime(runtimeDoc *yaml.Node) (bool, []byte, error) {
-	ep, err := m.runtimeEndpoint()
-	if err != nil {
-		return false, nil, err
-	}
-	return m.applyRuntimeAt(runtimeDoc, ep)
-}
-
-func runtimePayload(doc *yaml.Node, socket string) ([]byte, error) {
-	if ctl := mapGet(doc.Content[0], "external-controller-unix"); ctl != nil {
-		orig := ctl.Value
-		defer func() { ctl.Value = orig }()
-		ctl.Value = socket
-	}
-	return encodeYAMLDoc(doc)
-}
-
-func (m Manager) applyRuntimeAt(runtimeDoc *yaml.Node, ep *coreEndpoint) (bool, []byte, error) {
-	runtimeBytes, err := encodeYAMLDoc(runtimeDoc)
-	if err != nil {
-		return false, nil, err
-	}
-	if ep == nil {
-		return false, nil, m.testConfig(runtimeBytes)
-	}
-	payload, err := runtimePayload(runtimeDoc, ep.key.socket)
-	if err != nil {
-		return false, nil, err
-	}
-	switch err := ep.reloadCore(payload); {
-	case err == nil:
-		return true, runtimeBytes, nil
-	case errors.Is(err, errCoreUnreachable):
-		if err := m.testConfig(runtimeBytes); err != nil {
-			return false, nil, err
-		}
-		return false, nil, nil
-	default:
-		return false, nil, err
-	}
 }
 
 func sameNotes(a, b []RuleItem) bool {

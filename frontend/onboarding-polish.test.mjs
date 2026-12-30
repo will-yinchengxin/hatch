@@ -225,8 +225,8 @@ test('missing VPN directory is neutral, uses validation before saving, and hides
   assert.equal(vpn.vpnDirMissing, false);
   vpn.vpnHealthReport = { overall: 'error', checks: [{ id: 'app-dir', status: 'error' }] };
   vpn.vpnStatus = { coreOnline: false, total: 100, download: 95 };
-  assert.equal(vpn.vpnHealthPillText(), 'VPN 未配置');
-  assert.match(partial('shell'), /'vpn-hdr-pill-warn': !vpnDirMissing/);
+  assert.equal(vpn.vpnHealthPillText(), 'VPN 离线');
+  assert.match(partial('shell'), /'vpn-hdr-pill-warn': vpnConnState\(\)\.on && !!vpnSubscriptionAlert\(\)/);
   vpn.vpnStatus.coreOnline = true;
   assert.equal(vpn.vpnDirMissing, false);
   vpn.vpnStatus.coreOnline = false;

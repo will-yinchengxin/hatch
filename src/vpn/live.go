@@ -1,16 +1,21 @@
 package vpn
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net"
 	"net/http"
 	"net/http/httptrace"
 	"net/url"
+	"os"
+	"path/filepath"
 	"sort"
 	"strings"
 	"sync"
 	"time"
+
+	"gopkg.in/yaml.v3"
 )
 
 type LiveNode struct {
@@ -20,6 +25,7 @@ type LiveNode struct {
 }
 
 type LiveGroup struct {
+	Fixed string     `json:"fixed,omitempty"`
 	Name  string     `json:"name"`
 	Type  string     `json:"type"`
 	Now   string     `json:"now"`
@@ -27,12 +33,16 @@ type LiveGroup struct {
 }
 
 type ConnectionMetadata struct {
-	Host          string `json:"host"`
-	DestinationIP string `json:"destinationIP"`
-	SourceIP      string `json:"sourceIP"`
-	SourcePort    string `json:"sourcePort"`
-	Process       string `json:"process"`
-	ProcessPath   string `json:"processPath"`
+	DestinationPort string `json:"destinationPort,omitempty"`
+	Network         string `json:"network,omitempty"`
+	Type            string `json:"type,omitempty"`
+	DNSMode         string `json:"dnsMode,omitempty"`
+	Host            string `json:"host"`
+	DestinationIP   string `json:"destinationIP"`
+	SourceIP        string `json:"sourceIP"`
+	SourcePort      string `json:"sourcePort"`
+	Process         string `json:"process"`
+	ProcessPath     string `json:"processPath"`
 }
 
 type LiveConnection struct {
@@ -83,8 +93,53 @@ func (m Manager) SetMode(mode string) error {
 	default:
 		return fmt.Errorf("未知代理模式: %q", mode)
 	}
-	_, err := m.requestAPI(http.MethodPatch, "/configs", map[string]string{"mode": mode}, 3*time.Second)
+	return m.switchLive(http.MethodPatch, "/configs", map[string]string{"mode": mode})
+}
+
+func (m Manager) switchLive(method, path string, payload map[string]string) error {
+	rulesWriteMu.Lock()
+	defer rulesWriteMu.Unlock()
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	_, ep, err := m.requestWithEndpoint(ctx, method, path, payload)
+	if err == nil {
+		m.closeOnSwitch(ep)
+	}
 	return err
+}
+
+func (m Manager) closeOnSwitch(ep *coreEndpoint) {
+	// Isolated socket fixtures without an app directory have no Verge settings.
+	if len(m.sockets) > 0 && m.AppDir == "" {
+		return
+	}
+	dir, err := m.DataDir()
+	if err != nil {
+		return
+	}
+	data, err := os.ReadFile(filepath.Join(dir, "verge.yaml"))
+	var settings struct {
+		AutoClose bool `yaml:"auto_close_connection"`
+	}
+	if err != nil || yaml.Unmarshal(data, &settings) != nil || !settings.AutoClose {
+		return
+	}
+	// A config rewrite can point at another controller even if the original
+	// socket still accepts traffic. Recheck both before using an idle connection.
+	config, err := os.Stat(filepath.Join(dir, "clash-verge.yaml"))
+	if (err != nil && !os.IsNotExist(err)) || !sameConfig(ep.config, config) {
+		return
+	}
+	if current := trustedSocket(ep.key.socket); current == nil || !os.SameFile(current, ep.socket) {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	defer invalidateStatusSnapshots("", ep.key.socket)
+	resp, err := ep.doRequest(ctx, http.MethodDelete, "/connections", nil)
+	if err == nil {
+		_, _ = ep.readResponse(resp)
+	}
 }
 
 func (m Manager) LiveGroups() ([]LiveGroup, error) {
@@ -101,7 +156,7 @@ func (m Manager) LiveGroups() ([]LiveGroup, error) {
 		if p.All == nil {
 			continue
 		}
-		group := LiveGroup{Name: name, Type: p.Type, Now: p.Now, Nodes: []LiveNode{}}
+		group := LiveGroup{Name: name, Type: p.Type, Now: p.Now, Fixed: p.Fixed, Nodes: []LiveNode{}}
 		for _, name := range p.All {
 			node := response.Proxies[name]
 			group.Nodes = append(group.Nodes, LiveNode{
@@ -118,8 +173,7 @@ func (m Manager) SelectNode(group, node string) error {
 	if group == "" || group == "." || group == ".." || node == "" {
 		return fmt.Errorf("请选择有效的策略组和节点")
 	}
-	_, err := m.requestAPI(http.MethodPut, "/proxies/"+url.PathEscape(group), map[string]string{"name": node}, 3*time.Second)
-	return err
+	return m.switchLive(http.MethodPut, "/proxies/"+url.PathEscape(group), map[string]string{"name": node})
 }
 
 func (m Manager) TestGroupDelay(group string) (map[string]int, error) {

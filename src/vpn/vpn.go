@@ -125,6 +125,7 @@ type HealthAction struct {
 }
 
 type HealthReport struct {
+	CoreHealth HealthCheck    `json:"coreHealth"`
 	Overall    string         `json:"overall"` // ok | warn | error
 	Summary    string         `json:"summary"`
 	Checks     []HealthCheck  `json:"checks"`
@@ -142,6 +143,7 @@ type Manager struct {
 	sockets   []string // tests only: replaces core socket discovery
 	// tests only: skip `verge-mihomo -t` (fixtures have no geodata)
 	skipCoreCheck bool
+	proxyProbe    func() (enabled, ok bool) // injected macOS probe for isolated managers
 }
 
 // DefaultAppDir is the auto-detected Clash Verge Rev data dir.
@@ -157,20 +159,22 @@ func DefaultBackupDir() string {
 
 // ─── Helpers ─────────────────────────────────────────────────────────────────
 
-// DataDir returns the configured data dir when it exists, else the
-// auto-detected one; it errors when neither is present.
+// DataDir auto-detects only when the user has not selected an instance.
 func (m Manager) DataDir() (string, error) {
-	if m.AppDir != "" {
-		if _, err := os.Stat(m.AppDir); err == nil {
-			return m.AppDir, nil
+	dir := m.AppDir
+	if dir == "" {
+		base, err := os.UserConfigDir()
+		if err != nil {
+			return "", fmt.Errorf("无法定位用户配置目录: %w", err)
 		}
+		dir = filepath.Join(base, clashVergeAppID)
 	}
-	if _, err := os.UserConfigDir(); err != nil {
-		return "", fmt.Errorf("无法定位用户配置目录: %w", err)
+	fi, err := os.Stat(dir)
+	if err != nil {
+		return "", fmt.Errorf("Clash Verge Rev 数据目录不可用 %s: %w", dir, err)
 	}
-	dir := DefaultAppDir()
-	if _, err := os.Stat(dir); os.IsNotExist(err) {
-		return "", fmt.Errorf("未找到 Clash Verge Rev 数据目录: %s", dir)
+	if !fi.IsDir() {
+		return "", fmt.Errorf("Clash Verge Rev 数据目录不是文件夹: %s", dir)
 	}
 	return dir, nil
 }

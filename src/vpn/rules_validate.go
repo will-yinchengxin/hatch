@@ -71,6 +71,13 @@ func checkDomainLike(v string) error {
 
 // normalizeRule cleans user input (pasted URLs, bare IPs…) and validates it.
 func normalizeRule(r RuleItem) (RuleItem, error) {
+	kind := r.Type
+	if strings.TrimSpace(r.Raw) != "" {
+		kind = splitRule(r.Raw)[0]
+	}
+	if strings.EqualFold(strings.TrimSpace(kind), "FINAL") {
+		return r, errors.New("Mihomo 不支持 FINAL 规则，请改用 MATCH")
+	}
 	r.Note = strings.TrimSpace(strings.ReplaceAll(r.Note, "\n", " "))
 	if raw := strings.TrimSpace(r.Raw); raw != "" {
 		if strings.ContainsAny(raw, "\n\r") {
@@ -242,7 +249,7 @@ func splitList(s string) []string {
 
 // NormalizeDraft cleans every entry; issues lists the entries that are invalid.
 func NormalizeDraft(d RulesDraft) (RulesDraft, []RuleIssue) {
-	var out RulesDraft
+	out := RulesDraft{ProfileUID: d.ProfileUID, SourceVersion: d.SourceVersion}
 	var issues []RuleIssue
 	add := func(section string, i int, err error) {
 		issues = append(issues, RuleIssue{Section: section, Index: i, Message: err.Error()})

@@ -136,6 +136,11 @@ func (a *App) ApplyVPNEnhanceEdit(file, content string) (vpn.RulesSaveResult, er
 	return a.vpn().ApplyEnhanceEdit(file, content)
 }
 
+// ApplyVPNEnhanceEditChecked binds a preview to its original profile and file.
+func (a *App) ApplyVPNEnhanceEditChecked(edit vpn.EnhanceEditRequest) (vpn.RulesSaveResult, error) {
+	return a.vpn().ApplyEnhanceEditChecked(edit)
+}
+
 func (a *App) GetVPNSubscriptions() (vpn.SubscriptionsView, error) { return a.vpn().Subscriptions() }
 
 func (a *App) GetVPNSubscriptionURL(uid string) (string, error) { return a.vpn().SubscriptionURL(uid) }

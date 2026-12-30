@@ -1,5 +1,5 @@
 import {
-  ApplyVPNEnhanceEdit,
+  ApplyVPNEnhanceEditChecked,
   DeleteVPNBackup,
   ExportVPNBackup,
   GetVPNAppDir,
@@ -39,11 +39,20 @@ import { diffText, diffWindow, DIFF_PAGE_SIZE } from '../lib/diff.js';
 import { createKeyedLoader } from '../lib/ipc-guard.js';
 import { vpnLiveState } from './vpn-live.js';
 
+const advancedRuleFields = ['hosts', 'fakeIpFilter', 'dnsPolicy', 'tunExclude'];
+const emptyVPNRuleAI = () => ({ text: '', instructionVersion: 0, busy: false, error: '', preview: null });
+const ruleSections = { prepend: 'rules', append: 'rules', rules: 'rules', hosts: 'hosts', fakeip: 'fakeip', dns: 'dns', tun: 'tun' };
+
 export function vpnState() {
   const reads = createKeyedLoader();
   let overviewVersion = 0;
+  let profilesGeneration = 0;
   let ruleDiff;
   let forcedOverview;
+  let ipGeneration = 0;
+  let subscriptionsGeneration = 0;
+  let backupPreviewGeneration = 0;
+  let ruleTestGeneration = 0;
 
   return {
     ...vpnLiveState(reads),
@@ -73,14 +82,21 @@ export function vpnState() {
     vpnConfigContent: '',
     vpnConfigSnapshot: '',
     vpnConfigLoading: false,
+    vpnConfigLoaded: false,
     vpnConfigSaving: false,
     vpnConfigError: '',
     vpnBackups: [],
+    vpnBackupsLoading: false,
+    vpnBackupsError: '',
     vpnBackupDir: '',
     vpnBackupPreview: null,
+    vpnBackupPreviewPath: '',
+    vpnBackupPreviewLoading: false,
     vpnExternalZipPath: '',
     vpnBackupBusy: false,
     vpnRestoreBusy: false,
+    vpnRestoreResult: null,
+    vpnRestoreChecking: false,
     vpnStatusRefreshing: false,
     vpnDelayTesting: false,
     // 订阅 (subscriptions overview)
@@ -98,15 +114,22 @@ export function vpnState() {
     vpnRulesSaving: false,
     vpnRulesError: '',
     vpnRulesIssues: [],      // [{section, index, message}] from SaveVPNRules
+    vpnRulesSaveError: '',
+    vpnRulesConflict: false,
+    vpnRulesSaveWarnings: [],
+    vpnRulesSaved: null,
+    vpnRuleAddedHost: '',
     vpnRulesSection: 'rules', // rules | hosts | fakeip | dns | tun
+    vpnRulesAdvancedOpen: false,
     vpnRuleTypeHelpOpen: false,
     vpnAppendOpen: false,
-    vpnAI: { text: '', busy: false, error: '', preview: null },  // 一句话改规则 (SuggestVPNRuleChange)
-    vpnEnhAI: null,          // { row, sub, info, text, busy, error, preview, applying } — AI edit of one enhancement file
+    vpnAI: emptyVPNRuleAI(),
+    vpnEnhAI: null,          // AI edit of one enhancement file
     vpnBulk: { open: false, text: '', target: 'DIRECT', busy: false },
-    vpnRuleTest: { input: '', busy: false, result: null, error: '', dns: null, dnsError: '' },
+    vpnRuleTest: { input: '', busy: false, adding: false, stale: false, result: null, error: '', dns: null, dnsError: '' },
     vpnRuleTarget: 'DIRECT',
     vpnRuleSearch: '',
+    vpnAdvancedRuleSearch: '',
     vpnRuleRoute: '',
     vpnRuleDiffOpen: false,
     vpnRuleDiffLimit: DIFF_PAGE_SIZE,
@@ -127,25 +150,20 @@ export function vpnState() {
     },
 
     vpnPillTitle() {
-      if (this.vpnDirMissing) return '尚未找到 Clash Verge Rev 数据目录 — 点击配置 VPN';
-      const warning = this.vpnSubscriptionAlert();
-      if (warning) return warning + ' — 点击打开 VPN';
-      if (this.vpnHealthReport && this.vpnHealthReport.summary) {
-        return this.vpnHealthReport.summary + ' — 点击打开 VPN 体检';
-      }
       const s = this.vpnStatus;
-      if (!s) return 'VPN 状态 — 点击打开配置中心';
-      const sp = s.systemProxyEnabled ? '开' : '关';
-      const tun = s.tunEnabled ? '开' : '关';
-      const ip = (this.vpnCurrentIP && !this.vpnCurrentIP.error)
-        ? (this.vpnCurrentIP.country || this.vpnCurrentIP.ip || '—')
-        : '—';
-      return `系统代理: ${sp} · TUN: ${tun} · 出口: ${ip} — 点击打开配置中心`;
+      return [
+        this.vpnHealthPillText(),
+        s && `系统代理 ${s.systemProxyEnabled ? '已开' : '未开'} · TUN ${s.tunEnabled ? '已开' : '未开'}`,
+        this.vpnSubscriptionAlert(),
+        this.vpnHealthReport?.coreHealth?.status !== 'ok' && this.vpnHealthReport?.coreHealth?.detail,
+        '点击打开 VPN 体检',
+      ].filter(Boolean).join(' · ');
     },
 
     // ── VPN ───────────────────────────────────────────────────────────────
 
     async refreshVPNStatus() {
+      if (this.vpnStatusRefreshing) return false;
       this.refreshVPNAddresses(true);
       this.refreshVPNLocalNetwork();
       this.vpnStatusRefreshing = true;
@@ -155,8 +173,10 @@ export function vpnState() {
           this.loadVPNStatus({ reportError: true }),
           this.loadVPNHealth(),
         ]);
+        return true;
       } catch (e) {
         this.showError('刷新失败: ' + e);
+        return false;
       } finally {
         this.vpnStatusRefreshing = false;
       }
@@ -165,16 +185,63 @@ export function vpnState() {
     clearVPNReads() {
       reads.clear();
       overviewVersion++;
+      profilesGeneration++;
+      subscriptionsGeneration++;
+      this.vpnSubsLoading = false;
       this.vpnRulesLoadSeq++;
       this.vpnRulesLoading = false;
       this.vpnHealthLoading = false;
+      this.vpnBackupsLoading = false;
+      this._vpnConfigReqId++;
+      this.vpnConfigLoading = this.vpnConfigLoaded = false;
+      this.vpnConfigContent = this.vpnConfigSnapshot = this.vpnConfigError = '';
     },
 
     async loadVPNBackups() {
       if (this.rootDestroyed) return;
       reads.invalidate('backups');
-      const backups = await reads.load('backups', ListVPNBackups);
-      if (backups !== undefined) this.vpnBackups = backups || [];
+      this.vpnBackupsLoading = true;
+      this.vpnBackupsError = '';
+      try {
+        const backups = await reads.load('backups', async () => (await ListVPNBackups()) || []);
+        if (backups === undefined) return;
+        this.vpnBackups = backups;
+        this.vpnBackupsLoading = false;
+      } catch (e) {
+        this.vpnBackupsError = String(e);
+        this.vpnBackupsLoading = false;
+        throw e;
+      }
+    },
+
+    async refreshVPNOnFocus() {
+      const active = () => !this.rootDestroyed && this.tab === 'vpn' && this.modules?.vpn !== false && !this.vpnWriting;
+      const clean = () => !this.vpnDraftBusy && !this.vpnDraftLabels().length;
+      if (!active() || (!clean() && !this.vpnRulesDraft?.profileUid)) return;
+      const generation = ++profilesGeneration;
+      if (clean()) await (forcedOverview || this.forceVPNStatusSnapshot());
+      if (!active() || generation !== profilesGeneration) return;
+      const profiles = async () => {
+        const result = await GetVPNProfiles();
+        if (!active() || generation !== profilesGeneration) return;
+        const previousUid = this.vpnCurrentProfile?.uid ?? this.vpnRulesDraft?.profileUid;
+        this.vpnProfiles = result || [];
+        this.vpnCurrentProfile = this.vpnProfiles.find(p => p.isCurrent) || null;
+        const uid = this.vpnCurrentProfile?.uid;
+        const draftUid = this.vpnRulesDraft?.profileUid;
+        if (!draftUid || uid === previousUid || uid === draftUid) return;
+        const reload = clean();
+        this.vpnRulesLoadSeq++;
+        this.vpnRulesLoading = false;
+        this.invalidateVPNRuleTest();
+        this.vpnAI.preview = null;
+        this.vpnRulesConflict = true;
+        this.vpnRulesSaveError = '活跃订阅已变化。请重新读取最新规则。';
+        if (reload) await this.loadVPNRules();
+      };
+      const requests = [profiles()];
+      if (clean()) requests.push(this.loadVPNStatus(), this.loadVPNHealth(), this.loadVPNSubscriptions());
+      await Promise.allSettled(requests);
     },
 
     forceVPNStatusSnapshot() {
@@ -194,6 +261,7 @@ export function vpnState() {
     async loadVPNOverview({ force = false } = {}) {
       if (this.rootDestroyed) return;
       const version = ++overviewVersion;
+      const profilesVersion = ++profilesGeneration;
       this.refreshVPNAddresses();
       this.refreshVPNLocalNetwork();
       try {
@@ -215,8 +283,10 @@ export function vpnState() {
         }
         const profiles = profilesRes.status === 'fulfilled' ? profilesRes.value : [];
         const settings = settingsRes.status === 'fulfilled' ? settingsRes.value : null;
-        this.vpnProfiles = profiles || [];
-        this.vpnCurrentProfile = this.vpnProfiles.find(p => p.isCurrent) || null;
+        if (profilesVersion === profilesGeneration) {
+          this.vpnProfiles = profiles || [];
+          this.vpnCurrentProfile = this.vpnProfiles.find(p => p.isCurrent) || null;
+        }
         this.vpnAppDir = dirRes.status === 'fulfilled' ? (dirRes.value || '') : '';
         const settingsDirty = this.vpnSettingsDirty;
         this.vpnSettings = settings || this.vpnSettings;
@@ -324,15 +394,19 @@ export function vpnState() {
     },
 
     async refreshVPNCurrentIP(force = false) {
-      if (this.vpnIPLoading || (!force && Date.now() - this.vpnIPCheckedAt < 60_000)) return;
+      if (this.rootDestroyed || (!force && (this.vpnIPLoading || Date.now() - this.vpnIPCheckedAt < 60_000))) return;
+      const generation = ++ipGeneration;
       this.vpnIPLoading = true;
       try {
-        this.vpnCurrentIP = await GetVPNCurrentIP();
+        const result = await GetVPNCurrentIP();
+        if (generation === ipGeneration && !this.rootDestroyed) this.vpnCurrentIP = result;
       } catch (e) {
-        this.vpnCurrentIP = { error: String(e) };
+        if (generation === ipGeneration && !this.rootDestroyed) this.vpnCurrentIP = { error: String(e) };
       } finally {
-        this.vpnIPCheckedAt = Date.now();
-        this.vpnIPLoading = false;
+        if (generation === ipGeneration && !this.rootDestroyed) {
+          this.vpnIPCheckedAt = Date.now();
+          this.vpnIPLoading = false;
+        }
       }
     },
 
@@ -403,17 +477,20 @@ export function vpnState() {
     },
 
     get vpnWriting() {
-      return this.vpnConfigSaving || this.vpnRulesSaving || this.vpnSettingsSaving || this.vpnEnhAI?.applying;
+      return !!(this.vpnConfigSaving || this.vpnRulesSaving || this.vpnSettingsSaving || this.vpnEnhAI?.operation === 'apply' ||
+        this.vpnBackupBusy || this.vpnRestoreBusy || this.vpnModeChanging || this.vpnNodes.changing ||
+        this.vpnConnections.acting || this.vpnConnections.flushing);
     },
 
     get vpnDraftBusy() {
-      return this.vpnEnhAI?.busy || this.vpnAI.busy;
+      return !!(this.vpnEnhAI?.operation === 'generate' || this.vpnAI.busy || this.vpnBulk.busy || this.vpnRuleTest.adding);
     },
 
     vpnDraftLabels() {
       return [
         [this.vpnConfigDirty(), '高级配置'],
-        [this.vpnRulesDirty() || !!this.vpnAI.preview, '自定义规则'],
+        [this.vpnRulesDirty() || !!(this.vpnAI.text.trim() || this.vpnAI.preview), '自定义规则'],
+        [this.vpnBulk.text.trim(), '批量粘贴草稿'],
         [this.vpnSettingsDirty, '目录设置'],
         [this.vpnEnhanceDirty, '订阅增强草稿'],
       ].filter(([dirty]) => dirty).map(([, label]) => label);
@@ -436,12 +513,13 @@ export function vpnState() {
       this.vpnConfigContent = this.vpnConfigSnapshot;
       if (this.vpnRulesDirty()) {
         this.vpnRulesDraft = JSON.parse(this.vpnRulesSnapshot);
-        this.vpnRulesEditedDuringSave = false;
-        this.vpnRulesDraftVersion++;
+        this.vpnRulesEdited();
       }
       this.vpnRulesIssues = [];
       this.vpnRuleDiffOpen = false;
-      this.vpnAI.preview = null;
+      this.vpnAI = emptyVPNRuleAI();
+      this.vpnBulk = { open: false, text: '', target: 'DIRECT', busy: false };
+      this.vpnRuleAddedHost = '';
       this.vpnEnhAI = null;
       if (this.vpnSettingsDirty) {
         const { appDir, backupDir } = this.vpnSettings;
@@ -467,10 +545,12 @@ export function vpnState() {
     },
 
     async loadVPNConfig() {
+      if (this.vpnConfigSaving) return;
       const reqId = ++this._vpnConfigReqId;
       const file = this.vpnConfigFile;
       const isCurrent = () => reqId === this._vpnConfigReqId && file === this.vpnConfigFile;
       this.vpnConfigLoading = true;
+      this.vpnConfigLoaded = false;
       this.vpnConfigContent = '';
       this.vpnConfigSnapshot = '';
       this.vpnConfigError = '';
@@ -478,7 +558,11 @@ export function vpnState() {
         const content = file.startsWith('profile:')
           ? await GetVPNProfileContent(file.slice(8))
           : (await GetVPNConfigFile(file)).content;
-        if (isCurrent()) this.vpnConfigContent = this.vpnConfigSnapshot = content || '';
+        if (isCurrent()) {
+          if (typeof content !== 'string') throw new Error('未读到配置文件内容');
+          this.vpnConfigContent = this.vpnConfigSnapshot = content;
+          this.vpnConfigLoaded = true;
+        }
       } catch (e) {
         if (isCurrent()) this.vpnConfigError = String(e);
       } finally {
@@ -487,15 +571,17 @@ export function vpnState() {
     },
 
     async saveVPNConfig() {
-      if (this.vpnConfigSaving || this.vpnConfigLoading || !this.vpnConfigDirty()) return;
+      if (!this.vpnConfigLoaded || this.vpnConfigSaving || this.vpnConfigLoading ||
+          this.vpnSettingsSaving || this.vpnRestoreBusy || !this.vpnConfigDirty()) return;
       this.vpnConfigSaving = true;
       this.vpnConfigError = '';
       try {
         const f = this.vpnConfigFile;
-        if (f.startsWith('profile:')) await SaveVPNProfileContent(f.slice(8), this.vpnConfigContent);
-        else await SaveVPNConfigFile(f, this.vpnConfigContent);
+        const content = this.vpnConfigContent;
+        if (f.startsWith('profile:')) await SaveVPNProfileContent(f.slice(8), content);
+        else await SaveVPNConfigFile(f, content);
         this.invalidateVPNOverviewReads();
-        this.vpnConfigSnapshot = this.vpnConfigContent;
+        this.vpnConfigSnapshot = content;
         this.showSuccess('已保存 ' + f.replace(/^profile:/, ''));
 
       } catch (e) {
@@ -506,7 +592,7 @@ export function vpnState() {
     },
 
     async exportVPNBackup() {
-      if (this.vpnBackupBusy) return;
+      if (this.vpnBackupBusy || this.vpnRestoreBusy) return;
       this.vpnBackupBusy = true;
       try {
         let r;
@@ -527,27 +613,44 @@ export function vpnState() {
     },
 
     async inspectVPNBackup(zipPath) {
-      this.vpnBackupPreview = null;
+      if (this.vpnRestoreBusy || !zipPath) return;
       try {
-        this.vpnBackupPreview = await PreviewVPNBackup(zipPath);
-        document.getElementById('vpn-backup-preview')?.scrollIntoView({ block: 'nearest' });
+        if (await this.readVPNBackupPreview(zipPath)) {
+          globalThis.document?.getElementById('vpn-backup-preview')?.scrollIntoView({ block: 'nearest' });
+        }
       } catch (e) {
         this.showError('备份预览失败: ' + e);
       }
     },
 
+    async readVPNBackupPreview(zipPath) {
+      const generation = ++backupPreviewGeneration;
+      this.vpnBackupPreview = null;
+      this.vpnBackupPreviewPath = zipPath;
+      this.vpnBackupPreviewLoading = true;
+      try {
+        const preview = await PreviewVPNBackup(zipPath);
+        if (generation !== backupPreviewGeneration || this.rootDestroyed) return;
+        this.vpnBackupPreview = preview;
+        return preview;
+      } catch (e) {
+        if (generation === backupPreviewGeneration && !this.rootDestroyed) throw e;
+      } finally {
+        if (generation === backupPreviewGeneration) this.vpnBackupPreviewLoading = false;
+      }
+    },
+
     async previewAndImportVPNBackup(zipPath) {
-      if (this.vpnRestoreBusy) return;
+      if (this.vpnRestoreBusy || this.vpnBackupBusy) return;
       const target = (zipPath || '').trim();
       if (!target) {
         this.showError('请输入备份 zip 路径');
         return;
       }
       this.vpnRestoreBusy = true;
-      this.vpnBackupPreview = null;
       try {
-        const preview = await PreviewVPNBackup(target);
-        this.vpnBackupPreview = preview;
+        const preview = await this.readVPNBackupPreview(target);
+        if (!preview) return;
         const keyFiles = preview.keyFiles && preview.keyFiles.length ? preview.keyFiles.join(', ') : '未发现关键配置文件';
         const warnings = preview.warnings && preview.warnings.length ? '\n\n提醒：\n' + preview.warnings.join('\n') : '';
         if (!preview.valid) {
@@ -566,12 +669,27 @@ export function vpnState() {
     async importVPNBackup(zipPath) {
       try {
         const msg = await ImportVPNBackup(zipPath);
+        this.vpnRestoreResult = { file: this.vpnBackupBasename(zipPath), message: msg, checkedAt: 0, summary: '' };
         this.clearVPNReads();
-        this.showSuccess('恢复成功: ' + msg);
+        this.vpnSubs = null;
+        this.showSuccess('配置已恢复到磁盘，请在 Clash Verge 重载');
         await this.loadVPNOverview();
       } catch (e) {
         this.showError('恢复失败: ' + e);
         try { await this.loadVPNBackups(); } catch (_) { /* retain list */ }
+      }
+    },
+
+    async verifyVPNRestore() {
+      const restored = this.vpnRestoreResult;
+      if (!restored || this.vpnRestoreChecking || this.vpnRestoreBusy) return;
+      this.vpnRestoreChecking = true;
+      try {
+        if (!(await this.refreshVPNStatus()) || restored !== this.vpnRestoreResult) return;
+        restored.checkedAt = Date.now();
+        restored.summary = this.vpnHealthReport?.summary || '';
+      } finally {
+        this.vpnRestoreChecking = false;
       }
     },
 
@@ -580,15 +698,23 @@ export function vpnState() {
     },
 
     async deleteVPNBackup(zipPath) {
-      if (!(await this.askConfirm(`确认删除备份？\n${this.vpnBackupBasename(zipPath)}\n\n此操作不可撤销。`))) return;
+      if (this.vpnBackupBusy || this.vpnRestoreBusy) return;
+      this.vpnBackupBusy = true;
       try {
+        if (!(await this.askConfirm(`确认删除备份？\n${this.vpnBackupBasename(zipPath)}\n\n此操作不可撤销。`))) return;
         await DeleteVPNBackup(zipPath);
+        if (zipPath === this.vpnBackupPreviewPath) {
+          backupPreviewGeneration++;
+          this.vpnBackupPreview = null;
+          this.vpnBackupPreviewLoading = false;
+        }
         this.invalidateVPNOverviewReads();
-        await this.loadVPNBackups();
         this.showSuccess('已删除备份');
-
+        await this.loadVPNBackups().catch(e => this.showError('刷新 VPN 备份列表失败: ' + e));
       } catch (e) {
         this.showError('删除失败: ' + e);
+      } finally {
+        this.vpnBackupBusy = false;
       }
     },
 
@@ -619,12 +745,7 @@ export function vpnState() {
     },
 
     vpnHealthPillText() {
-      if (this.vpnDirMissing) return 'VPN 未配置';
-      if (this.vpnSubscriptionAlert()) return 'VPN 订阅提醒';
-      const overall = this.vpnHealthReport && this.vpnHealthReport.overall;
-      if (overall) return 'VPN ' + this.vpnHealthLabel(overall);
-      if (this.vpnStatus && (this.vpnStatus.systemProxyEnabled || this.vpnStatus.tunEnabled)) return 'VPN 正常';
-      return 'VPN 体检';
+      return this.vpnConnState().text;
     },
 
     async vpnHealthGo(action) {
@@ -635,16 +756,44 @@ export function vpnState() {
     },
 
     // ── VPN hero dashboard ──────────────────────────────────────────────────
+    vpnCoreOnline() {
+      const health = this.vpnHealthReport?.coreHealth;
+      if (!health?.status) return !!this.vpnStatus?.coreOnline;
+      if (health.status !== 'warn') return health.status === 'ok';
+      const core = this.vpnHealthReport.checks?.find(check => check.id === 'core');
+      return core ? core.status === 'ok' : !!(this.vpnStatus?.coreOnline && health.detail?.startsWith('/proxies '));
+    },
+
+    get vpnGlobalExitUnknown() {
+      const s = this.vpnStatus;
+      return s?.mode === 'global' && (s.currentGroup !== 'GLOBAL' || !s.currentNode);
+    },
+
     vpnConnState() {
       const s = this.vpnStatus;
-      if (!s) return { text: '读取中…', on: false, cls: '' };
-      if (!s.coreOnline) return { text: '内核未运行', on: false, cls: 'is-off' };
-      if (s.tunEnabled || s.systemProxyEnabled) return { text: '已连接', on: true, cls: 'is-on' };
-      return { text: '未接管流量', on: false, cls: 'is-warn' };
+      if (!s && !this.vpnHealthReport?.coreHealth?.status) return { text: 'VPN 状态读取中…', on: false, cls: '' };
+      if (!this.vpnCoreOnline()) return { text: 'VPN 离线', on: false, cls: 'is-off' };
+      if (!s) return { text: 'VPN 状态读取中…', on: false, cls: '' };
+      if (s.tunEnabled || s.systemProxyEnabled) {
+        return { text: s.mode === 'direct' ? 'VPN 直连中' : 'VPN 已接管', on: true, cls: 'is-on' };
+      }
+      return { text: 'VPN 未接管', on: false, cls: 'is-warn' };
     },
 
     vpnModeLabel(mode) {
-      return { rule: '规则分流', global: '全局代理', direct: '全部直连' }[mode] || mode || '';
+      return { rule: '智能分流', global: '全局代理', direct: '全部直连' }[mode] || mode || '';
+    },
+
+    vpnModeDescription() {
+      return {
+        rule: '按规则决定怎么走，通常是国内直连、海外走代理。',
+        global: '接管的流量统一交给全局出口节点。',
+        direct: '接管的流量直接上网，系统代理和 TUN 开关保持原样。',
+      }[this.vpnStatus?.mode] || '模式在 Clash Verge 内核在线时可切换。';
+    },
+
+    vpnClock(time) {
+      return new Date(time).toLocaleTimeString('zh-CN', { hour12: false });
     },
 
     vpnTunBypassText() {
@@ -683,13 +832,16 @@ export function vpnState() {
 
     async testVPNNodeDelay() {
       const s = this.vpnStatus;
-      if (!s || !s.currentGroup || this.vpnDelayTesting) return;
+      if (!s || !s.currentGroup || this.vpnGlobalExitUnknown || this.vpnDelayTesting || this.vpnModeChanging) return;
+      const { currentGroup, currentNode } = s;
       this.vpnDelayTesting = true;
       try {
-        const ms = await TestVPNNodeDelay(s.currentGroup);
-        this.invalidateVPNOverviewReads();
-        s.nodeDelay = ms;
-        if (s.proxyGroups && s.proxyGroups[0]) s.proxyGroups[0].delay = ms;
+        const ms = await TestVPNNodeDelay(currentGroup);
+        const current = this.vpnStatus;
+        if (this.rootDestroyed || this.vpnModeChanging || current?.currentGroup !== currentGroup || current.currentNode !== currentNode) return;
+        current.nodeDelay = ms;
+        const group = current.proxyGroups?.find(group => group.name === currentGroup);
+        if (group) group.delay = ms;
       } catch (e) {
         this.showError('测速失败：' + e);
       } finally {
@@ -717,14 +869,17 @@ export function vpnState() {
 
     // ── 订阅 ────────────────────────────────────────────────────────────────
     async loadVPNSubscriptions() {
+      if (this.rootDestroyed) return;
+      const generation = ++subscriptionsGeneration;
       this.vpnSubsLoading = true;
       this.vpnSubsError = '';
       try {
-        this.vpnSubs = await GetVPNSubscriptions();
+        const subs = await GetVPNSubscriptions();
+        if (generation === subscriptionsGeneration && !this.rootDestroyed) this.vpnSubs = subs;
       } catch (e) {
-        this.vpnSubsError = String(e);
+        if (generation === subscriptionsGeneration && !this.rootDestroyed) this.vpnSubsError = String(e);
       } finally {
-        this.vpnSubsLoading = false;
+        if (generation === subscriptionsGeneration && !this.rootDestroyed) this.vpnSubsLoading = false;
       }
     },
 
@@ -800,6 +955,8 @@ export function vpnState() {
       this.vpnRulesDraftVersion++;
       this.vpnRulesEditedDuringSave = false;
       this.vpnAI.preview = null;
+      this.vpnRulesSaved = null;
+      this.invalidateVPNRuleTest();
     },
 
     vpnRulesDirty() {
@@ -808,15 +965,16 @@ export function vpnState() {
 
     async loadVPNRules(force = false) {
       if (this.vpnRulesSaving) return;
-      if (this.vpnRulesDirty() || this.vpnAI.preview) {
+      if (this.vpnRulesDirty() || this.vpnAI.preview || this.vpnBulk.text.trim()) {
         if (!force) return;
         if (!(await this.askConfirm('放弃尚未保存的规则修改，重新读取？', { title: '重新读取', confirmText: '放弃修改' }))) return;
       }
       await this.fetchVPNRules();
     },
 
-    async fetchVPNRules({ afterSave = false } = {}) {
+    async fetchVPNRules({ afterSave = false, committedVersion } = {}) {
       if (this.vpnRulesSaving && !afterSave) return;
+      this.invalidateVPNRuleTest();
       const seq = ++this.vpnRulesLoadSeq;
       const version = this.vpnRulesDraftVersion;
       const snapshot = JSON.stringify(this.vpnRulesDraft);
@@ -830,14 +988,25 @@ export function vpnState() {
           if (afterSave) this.vpnRulesEditedDuringSave = true;
           return;
         }
+        if (committedVersion && (state.sourceVersion ?? state.draft?.sourceVersion) !== committedVersion) {
+          this.vpnRulesError = '规则已保存，重新读取时发现规则来源已变化。';
+          return;
+        }
         this.vpnRules = state;
         this.vpnRulesEdited();
-        this.vpnRulesDraft = this.vpnDraftShape(JSON.parse(JSON.stringify(state.draft || {})));
+        const draft = JSON.parse(JSON.stringify(state.draft || {}));
+        this.vpnRulesDraft = this.vpnDraftShape({
+          ...draft, profileUid: state.profileUid ?? draft.profileUid, sourceVersion: state.sourceVersion ?? draft.sourceVersion,
+        });
         this.vpnRulesSnapshot = JSON.stringify(this.vpnRulesDraft);
         this.vpnRulesIssues = [];
+        this.vpnRulesConflict = false;
+        this.vpnRulesSaveError = '';
+        if (!afterSave) this.vpnRulesSaveWarnings = [];
         this.vpnRuleDiffOpen = false;
         this.vpnAppendOpen = this.vpnRulesDraft.append.length > 0;
-        this.vpnBulk.target = 'DIRECT';
+        if (!afterSave) this.vpnBulk = { open: false, text: '', target: 'DIRECT', busy: false };
+        this.vpnRuleAddedHost = '';
       } catch (e) {
         if (seq === this.vpnRulesLoadSeq) this.vpnRulesError = (afterSave ? '规则已保存，重新读取失败：' : '') + String(e);
       } finally {
@@ -851,12 +1020,20 @@ export function vpnState() {
     },
 
     async saveVPNRules() {
-      if (!this.vpnRulesDraft || this.vpnRulesSaving || this.vpnRulesLoading) return;
+      if (!this.vpnRulesDraft || this.vpnRulesSaving || this.vpnRulesLoading || this.vpnRulesConflict || this.vpnBulk.busy) return;
       const submittedVersion = this.vpnRulesDraftVersion;
       const snapshot = JSON.stringify(this.vpnRulesDraft);
+      const draft = JSON.parse(snapshot);
+      const host = this.vpnRuleAddedHost && draft.prepend.some(row => this.vpnRuleProbeInput(row) === this.vpnRuleAddedHost)
+        ? this.vpnRuleAddedHost : '';
+      this.invalidateVPNRuleTest();
+      this.vpnRulesSaved = null;
+      this.vpnRulesSaveError = '';
+      this.vpnRulesSaveWarnings = [];
       this.vpnRulesSaving = true;
       try {
-        const res = await SaveVPNRules(JSON.parse(snapshot));
+        const res = await SaveVPNRules(draft);
+        this.vpnRulesSaveWarnings = res.warnings || [];
         const changed = submittedVersion !== this.vpnRulesDraftVersion || snapshot !== JSON.stringify(this.vpnRulesDraft);
         if (changed && res.issues?.length) {
           this.showError(res.message || '提交的规则未通过校验，请检查当前草稿后重试');
@@ -865,30 +1042,65 @@ export function vpnState() {
         this.vpnRulesIssues = res.issues || [];
         if (this.vpnRulesIssues.length) {
           const first = this.vpnRulesIssues[0].section;
-          this.vpnRulesSection = { prepend: 'rules', append: 'rules', hosts: 'hosts', fakeip: 'fakeip', dns: 'dns', tun: 'tun' }[first] || 'rules';
+          this.selectVPNRuleSection(first);
           if (first === 'append') this.vpnAppendOpen = true;
           this.showError(res.message || '有内容需要修改');
           return;
         }
         if (res.saved === false) {
-          this.showError(res.message || '规则未保存');
+          this.reportVPNRulesSaveError(res.message || '规则未保存');
           return;
         }
         this.invalidateVPNOverviewReads();
-        this.vpnRulesSnapshot = snapshot;
-        if (this.vpnRules) this.vpnRules.draft = JSON.parse(snapshot);
+        const savedDraft = res.sourceVersion ? { ...draft, sourceVersion: res.sourceVersion } : draft;
+        if (res.sourceVersion) {
+          this.vpnRulesDraft.sourceVersion = res.sourceVersion;
+          if (this.vpnRules) this.vpnRules.sourceVersion = res.sourceVersion;
+        }
+        this.vpnRulesSnapshot = JSON.stringify(savedDraft);
+        if (this.vpnRules) this.vpnRules.draft = savedDraft;
         this.vpnRulesEditedDuringSave = changed;
         if (!changed) {
           this.vpnRuleDiffOpen = false;
-          await this.fetchVPNRules({ afterSave: true });
+          await this.fetchVPNRules({ afterSave: true, committedVersion: res.sourceVersion });
         }
-        const warn = (res.warnings || []).length ? '（' + res.warnings.join('；') + '）' : '';
-        this.showSuccess((res.message || '已保存') + warn + (this.vpnRulesDirty() ? '，仍有新的编辑未保存' : ''));
+        const message = (res.message || '已保存') + (this.vpnRulesDirty() ? '，仍有新的编辑未保存' : '');
+        this.vpnRulesSaved = { message, host };
+        this.showSuccess(message);
       } catch (e) {
-        this.showError('保存失败：' + e);
+        this.reportVPNRulesSaveError(e);
       } finally {
         this.vpnRulesSaving = false;
       }
+    },
+
+    reportVPNRulesSaveError(error) {
+      this.vpnRulesSaveError = '保存失败：' + error;
+      this.vpnRulesConflict = /订阅已切换|已在外部被修改/.test(String(error));
+      this.showError(this.vpnRulesSaveError);
+    },
+
+    async verifyVPNRuleConnection(host) {
+      if (!host || !(await this.vpnGo('connections'))) return;
+      this.setVPNConnectionRoute('');
+      this.setVPNConnectionSearch(host, { immediate: true });
+    },
+
+    selectVPNRuleSection(section) {
+      this.vpnRulesSection = ruleSections[section] || 'rules';
+      if (this.vpnRulesSection !== 'rules') this.vpnRulesAdvancedOpen = true;
+    },
+
+    async editVPNTunExclusions() {
+      if (!(await this.vpnGo('rules'))) return;
+      this.selectVPNRuleSection('tun');
+      this.$nextTick(() => document.getElementById('vpn-rules-advanced')?.scrollIntoView({ block: 'start' }));
+    },
+
+    vpnAdvancedRulesDirty() {
+      if (!this.vpnRulesDraft || !this.vpnRulesSnapshot) return false;
+      const saved = JSON.parse(this.vpnRulesSnapshot);
+      return advancedRuleFields.some(key => JSON.stringify(this.vpnRulesDraft[key]) !== JSON.stringify(saved[key]));
     },
 
     vpnIssue(section, index) {
@@ -896,11 +1108,10 @@ export function vpnState() {
       return hit ? hit.message : '';
     },
 
-    vpnRuleSections() {
+    vpnAdvancedRuleSections() {
       const d = this.vpnRulesDraft || {};
       const issues = (secs) => this.vpnRulesIssues.some(x => secs.includes(x.section));
       return [
-        { id: 'rules', title: '分流规则', desc: '网站走代理、直连还是拦截', count: (d.prepend || []).length + (d.append || []).length, issues: issues(['prepend', 'append']) },
         { id: 'hosts', title: 'Hosts', desc: '域名固定解析到指定 IP', count: (d.hosts || []).length, issues: issues(['hosts']) },
         { id: 'fakeip', title: 'Fake-IP 过滤', desc: '内网 / 通话 / 游戏用真实 IP', count: (d.fakeIpFilter || []).length, issues: issues(['fakeip']) },
         { id: 'dns', title: 'DNS 分流', desc: '指定域名用指定 DNS', count: (d.dnsPolicy || []).length, issues: issues(['dns']) },
@@ -987,7 +1198,7 @@ export function vpnState() {
 
     vpnAddRow(section) {
       this.vpnRulesEdited();
-      this.vpnRuleSearch = '';
+      this.vpnAdvancedRuleSearch = '';
       const d = this.vpnRulesDraft;
       if (section === 'hosts') d.hosts.push({ domain: '', value: '', note: '' });
       else if (section === 'fakeip') d.fakeIpFilter.push({ value: '', note: '' });
@@ -1009,12 +1220,13 @@ export function vpnState() {
     },
 
     async vpnBulkAdd() {
-      if (!this.vpnBulk.text.trim()) return;
+      if (!this.vpnBulk.text.trim() || this.vpnBulk.busy || this.vpnRulesLoading || this.vpnRulesSaving) return;
+      const { text, target } = this.vpnBulk;
       const loadSeq = this.vpnRulesLoadSeq;
       this.vpnBulk.busy = true;
       try {
-        const rules = await ParseVPNRuleLines(this.vpnBulk.text, this.vpnBulk.target);
-        if (this.vpnRulesLoading || loadSeq !== this.vpnRulesLoadSeq) return;
+        const rules = await ParseVPNRuleLines(text, target);
+        if (this.vpnRulesLoading || loadSeq !== this.vpnRulesLoadSeq || text !== this.vpnBulk.text || target !== this.vpnBulk.target) return;
         const n = this.vpnMergeDraft({ prepend: rules || [] });
         this.vpnBulk = { open: false, text: '', target: this.vpnBulk.target, busy: false };
         this.showSuccess(`已添加 ${n} 条规则，确认无误后点「保存并生效」`);
@@ -1069,6 +1281,7 @@ export function vpnState() {
     vpnDraftShape(d) {
       d = d || {};
       return {
+        profileUid: d.profileUid, sourceVersion: d.sourceVersion,
         prepend: d.prepend || [], append: d.append || [], hosts: d.hosts || [],
         fakeIpFilter: d.fakeIpFilter || [], dnsPolicy: d.dnsPolicy || [], tunExclude: d.tunExclude || [],
       };
@@ -1099,18 +1312,33 @@ export function vpnState() {
       return ['让 notion.so 和 figma.com 走代理', '公司 corp.example.com 直连，用 10.0.0.53 解析', '屏蔽 doubleclick.net', '让 192.168.50.0/24 不经过 VPN'];
     },
 
+    setVPNRuleAIInstruction(text) {
+      const st = this.vpnAI;
+      if (st.text === text) return;
+      st.text = text;
+      st.instructionVersion++;
+      st.preview = null;
+      st.error = '';
+    },
+
     async runVPNRuleAI() {
       const st = this.vpnAI;
-      if (!this.aiReady || !st.text.trim() || st.busy) return;
+      if (!this.aiReady || !st.text.trim() || st.busy || this.vpnRulesConflict) return;
+      const { text, instructionVersion } = st;
+      const version = this.vpnRulesDraftVersion;
+      const current = () => !this.rootDestroyed && this.vpnAI === st && st.text === text && st.instructionVersion === instructionVersion &&
+        version === this.vpnRulesDraftVersion && !this.vpnRulesLoading && !this.vpnRulesConflict;
       st.busy = true;
       st.error = '';
       st.preview = null;
       try {
-        const version = this.vpnRulesDraftVersion;
-        const preview = await SuggestVPNRuleChange(st.text, this.vpnRulesDraft);
-        if (!this.vpnRulesLoading && version === this.vpnRulesDraftVersion) st.preview = preview;
+        const preview = await SuggestVPNRuleChange(text, this.vpnRulesDraft);
+        if (current()) {
+          st.preview = preview;
+          st.previewInstruction = text;
+        }
       } catch (e) {
-        st.error = 'AI 没能给出有效修改：' + e;
+        if (current()) st.error = 'AI 没能给出有效修改：' + e;
       } finally {
         st.busy = false;
       }
@@ -1118,12 +1346,13 @@ export function vpnState() {
 
     async applyVPNRuleAI(saveNow) {
       const p = this.vpnAI.preview;
-      if (!p || this.vpnRulesLoading || this.vpnRulesSaving) return;
+      if (!p || this.vpnAI.previewInstruction !== this.vpnAI.text || this.vpnRulesLoading ||
+          this.vpnRulesSaving || this.vpnRulesConflict || (saveNow && this.vpnBulk.busy)) return;
       this.vpnRulesEdited();
-      this.vpnRulesDraft = this.vpnDraftShape(p.draft);
-      const first = (p.changes[0] || {}).section || 'rules';
-      this.vpnRulesSection = first;
-      this.vpnAI = { text: '', busy: false, error: '', preview: null };
+      const { profileUid, sourceVersion } = this.vpnRulesDraft;
+      this.vpnRulesDraft = this.vpnDraftShape({ ...p.draft, profileUid, sourceVersion });
+      this.selectVPNRuleSection(p.changes[0]?.section);
+      this.vpnAI = emptyVPNRuleAI();
       if (saveNow) await this.saveVPNRules();
       else this.showSuccess('已放进下方列表，确认无误后点「保存并生效」');
     },
@@ -1137,17 +1366,19 @@ export function vpnState() {
 
     // ── AI 修改增强文件（订阅页） ──
     async openVPNEnhanceAI(row, sub) {
-      this.vpnEnhAI = { row, sub, info: null, text: '', busy: false, error: '', preview: null, applying: false };
+      if (this.vpnEnhAI) return;
+      this.vpnEnhAI = { row, sub, info: null, text: '', operation: '', error: '', preview: null, instructionVersion: 0 };
+      const state = this.vpnEnhAI;
       try {
         const info = await GetVPNEnhanceInfo(row.file);
-        if (this.vpnEnhAI && this.vpnEnhAI.row === row) this.vpnEnhAI.info = info;
+        if (this.vpnEnhAI === state) state.info = info;
       } catch (e) {
-        if (this.vpnEnhAI) this.vpnEnhAI.error = String(e);
+        if (this.vpnEnhAI === state) state.error = String(e);
       }
     },
 
     async closeVPNEnhanceAI() {
-      if (this.vpnEnhAI?.busy || this.vpnEnhAI?.applying) return false;
+      if (this.vpnEnhAI?.operation) return false;
       if (this.vpnEnhanceDirty && !(await this.confirmDiscard('订阅增强草稿'))) return false;
       this.vpnEnhAI = null;
       return true;
@@ -1162,19 +1393,34 @@ export function vpnState() {
       return '未在使用的订阅「' + (st.sub ? st.sub.name : '') + '」，切换到它后生效';
     },
 
+    setVPNEnhanceInstruction(text) {
+      const state = this.vpnEnhAI;
+      if (!state || state.operation === 'apply' || state.text === text) return;
+      state.text = text;
+      state.instructionVersion++;
+      state.preview = null;
+      state.error = '';
+    },
+
     async runVPNEnhanceAI() {
       const st = this.vpnEnhAI;
-      if (!st || !st.text.trim() || st.busy) return;
-      st.busy = true;
+      if (!st || !st.text.trim() || st.operation) return;
+      const { text, instructionVersion } = st;
+      const current = () => this.vpnEnhAI === st && st.text === text && st.instructionVersion === instructionVersion;
+      st.operation = 'generate';
       st.error = '';
       st.preview = null;
       st.diffLimit = DIFF_PAGE_SIZE;
       try {
-        st.preview = await SuggestVPNEnhanceEdit(st.row.file, st.text);
+        const preview = await SuggestVPNEnhanceEdit(st.row.file, text.trim());
+        if (!current()) return;
+        if (!preview?.contentHash) throw new Error('预览缺少文件版本，请重新生成');
+        st.preview = preview;
+        st.previewInstruction = text;
       } catch (e) {
-        st.error = 'AI 没能给出有效修改：' + e;
+        if (current()) st.error = 'AI 没能给出有效修改：' + e;
       } finally {
-        st.busy = false;
+        st.operation = '';
       }
     },
 
@@ -1185,31 +1431,31 @@ export function vpnState() {
 
     async applyVPNEnhanceAI() {
       const st = this.vpnEnhAI;
-      if (!st || !st.preview) return;
-      st.applying = true;
+      if (!st?.preview?.contentHash || st.operation || st.previewInstruction !== st.text) return;
+      const { content, contentHash, profileUid } = st.preview;
+      st.operation = 'apply';
       st.error = '';
       try {
-        const res = await ApplyVPNEnhanceEdit(st.row.file, st.preview.content);
-        this.vpnEnhAI = null;
+        const res = await ApplyVPNEnhanceEditChecked({ file: st.row.file, content, expectedHash: contentHash, profileUid });
         this.showSuccess(res.message || '已保存');
-        await this.loadVPNSubscriptions();
+        if (res.warnings?.length) this.showWarning(res.warnings.join('；'));
         this.clearVPNReads();
-        if (this.vpnRules && !this.vpnRulesDirty()) this.fetchVPNRules();
-        this.refreshVPNStatus();
+        await Promise.all([this.loadVPNSubscriptions(), this.refreshVPNStatus()]);
+        this.vpnEnhAI = null;
       } catch (e) {
-        st.error = '应用失败：' + e;
+        st.preview = null;
+        st.error = '应用失败，请重新生成预览：' + e;
       } finally {
-        if (this.vpnEnhAI) this.vpnEnhAI.applying = false;
+        st.operation = '';
       }
     },
 
     get vpnRuleFiltering() {
-      return this.vpnRulesSection !== 'tun' &&
-        !!(this.vpnRuleSearch.trim() || (this.vpnRulesSection === 'rules' && this.vpnRuleRoute));
+      return !!(this.vpnRuleSearch.trim() || this.vpnRuleRoute);
     },
 
     get vpnAppendFilterCount() {
-      if (this.vpnRulesSection !== 'rules' || !this.vpnRuleFiltering || !this.vpnRulesDraft) return 0;
+      if (!this.vpnRuleFiltering || !this.vpnRulesDraft) return 0;
       return this.vpnRulesDraft.append.filter(row => this.vpnRuleRowVisible(row, true)).length;
     },
 
@@ -1219,20 +1465,18 @@ export function vpnState() {
 
     get vpnRulesNoMatches() {
       const draft = this.vpnRulesDraft;
-      if (!draft || !this.vpnRuleFiltering) return false;
-      switch (this.vpnRulesSection) {
-        case 'rules':
-          return !draft.prepend.some(row => this.vpnRuleRowVisible(row, true)) &&
-            this.vpnAppendFilterCount === 0;
-        case 'hosts': return !draft.hosts.some(row => this.vpnRuleRowVisible(row));
-        case 'fakeip': return !draft.fakeIpFilter.some(row => this.vpnRuleRowVisible(row));
-        case 'dns': return !draft.dnsPolicy.some(row => this.vpnRuleRowVisible(row));
-        default: return false;
-      }
+      return !!draft && this.vpnRuleFiltering && this.vpnAppendFilterCount === 0 &&
+        !draft.prepend.some(row => this.vpnRuleRowVisible(row, true));
+    },
+
+    get vpnAdvancedRulesNoMatches() {
+      const field = { rules: 'hosts', hosts: 'hosts', fakeip: 'fakeIpFilter', dns: 'dnsPolicy' }[this.vpnRulesSection];
+      const rows = this.vpnRulesDraft?.[field];
+      return !!(rows && this.vpnAdvancedRuleSearch.trim()) && !rows.some(row => this.vpnRuleRowVisible(row));
     },
 
     vpnRuleRowVisible(row, isRule = false) {
-      const query = this.vpnRuleSearch.trim().toLowerCase();
+      const query = (isRule ? this.vpnRuleSearch : this.vpnAdvancedRuleSearch).trim().toLowerCase();
       if (query && !Object.values(row).some(value => typeof value === 'string' && value.toLowerCase().includes(query))) return false;
       if (!isRule || !this.vpnRuleRoute) return true;
       const rawTarget = row.raw?.match(/,([^,]+?)(?:,no-resolve)?$/i)?.[1]?.trim();
@@ -1250,7 +1494,7 @@ export function vpnState() {
     },
 
     async quickVPNRuleTest(rule) {
-      this.vpnRuleTest.input = this.vpnRuleProbeInput(rule);
+      this.setVPNRuleTestInput(this.vpnRuleProbeInput(rule));
       document.getElementById('vpn-rule-tester')?.scrollIntoView({ block: 'start' });
       await this.runVPNRuleTest();
     },
@@ -1258,18 +1502,21 @@ export function vpnState() {
     async startVPNConnectionRule(connection) {
       const input = connection.metadata.host || connection.metadata.destinationIP;
       if (!(await this.vpnGo('rules')) || !this.vpnRulesDraft) return;
-      this.vpnRuleTest.input = input;
+      this.setVPNRuleTestInput(input);
       this.$nextTick(() => document.getElementById('vpn-rule-tester')?.scrollIntoView({ block: 'start' }));
       await this.runVPNRuleTest();
     },
 
     async addVPNTestRule(target = this.vpnRuleTarget) {
-      const result = this.vpnRuleTest.result;
-      if (!result?.host || !this.vpnRulesDraft || this.vpnRulesSaving) return;
+      const test = this.vpnRuleTest;
+      const result = test.result;
+      if (!result?.host || test.adding || !this.vpnRulesDraft || this.vpnRulesSaving || this.vpnRulesLoading) return;
       const draft = this.vpnRulesDraft;
+      const generation = ruleTestGeneration;
+      test.adding = true;
       try {
         const [row] = await ParseVPNRuleLines(result.host, target);
-        if (!row || draft !== this.vpnRulesDraft || this.vpnRulesSaving || this.vpnRulesLoading) return;
+        if (!row || generation !== ruleTestGeneration || draft !== this.vpnRulesDraft || this.vpnRulesSaving || this.vpnRulesLoading) return;
         this.vpnRulesEdited();
         if (row.type === 'DOMAIN-SUFFIX') row.type = 'DOMAIN';
         row.target = target;
@@ -1279,10 +1526,13 @@ export function vpnState() {
         list.unshift(row);
         this.vpnRuleSearch = '';
         this.vpnRuleRoute = '';
-        this.vpnRulesSection = 'rules';
+        this.selectVPNRuleSection('rules');
+        this.vpnRuleAddedHost = result.host;
         this.showSuccess('已放到草稿首位');
       } catch (e) {
         this.showError('添加规则失败：' + e);
+      } finally {
+        test.adding = false;
       }
     },
 
@@ -1335,26 +1585,50 @@ export function vpnState() {
     },
 
     // ── Rule tester ──
+    invalidateVPNRuleTest() {
+      const t = this.vpnRuleTest;
+      ruleTestGeneration++;
+      if (t.busy || t.result || t.error) t.stale = true;
+      t.busy = false;
+      t.result = t.dns = null;
+      t.error = t.dnsError = '';
+    },
+
+    setVPNRuleTestInput(input) {
+      if (input === this.vpnRuleTest.input) return;
+      this.vpnRuleTest.input = input;
+      this.invalidateVPNRuleTest();
+    },
+
     async runVPNRuleTest() {
       const t = this.vpnRuleTest;
-      if (!t.input.trim() || t.busy) return;
+      if (!t.input.trim() || t.busy || t.adding || this.vpnRulesLoading || this.vpnRulesSaving || this.vpnRulesConflict) return;
       const input = t.input.trim();
+      const generation = ++ruleTestGeneration;
+      const current = () => generation === ruleTestGeneration && input === t.input.trim() && !this.rootDestroyed;
       t.busy = true;
+      t.stale = false;
       t.error = '';
       t.result = null;
       t.dns = null;
       t.dnsError = '';
       try {
-        t.result = await TestVPNRule(input, this.vpnRulesDraft);
+        const result = await TestVPNRule(input, this.vpnRulesDraft);
+        if (!current()) return;
+        t.result = result;
         this.vpnRuleTarget = 'DIRECT';
-        if (t.result.host && t.result.host !== t.result.ip && !t.result.host.includes(':')) {
-          try { t.dns = await LookupVPNDNS(t.result.host); }
-          catch (e) { t.dnsError = String(e); }
+        if (result.host && result.host !== result.ip && !result.host.includes(':')) {
+          try {
+            const dns = await LookupVPNDNS(result.host);
+            if (current()) t.dns = dns;
+          } catch (e) {
+            if (current()) t.dnsError = String(e);
+          }
         }
       } catch (e) {
-        t.error = String(e);
+        if (current()) t.error = String(e);
       } finally {
-        t.busy = false;
+        if (generation === ruleTestGeneration) t.busy = false;
       }
     },
 
@@ -1372,13 +1646,17 @@ export function vpnState() {
       return `命中订阅自带的第 ${r.position} 条规则`;
     },
 
+    vpnTestUncertainty(result) {
+      const uncertain = Array.isArray(result.uncertain) ? result.uncertain.length : result.uncertain;
+      return uncertain || result.uncertainCount ? result.note || '实际连接可能命中需要实时判断的规则。' : '';
+    },
+
     vpnTestNotes(r) {
       const notes = [];
       if (r.hostsValue) notes.push(`Hosts：${r.host} 固定解析到 ${r.hostsValue}`);
       if (r.fakeIpBypass) notes.push(`Fake-IP 过滤命中「${r.fakeIpBypass}」，会解析出真实 IP`);
       if (r.dnsServer) notes.push(`DNS 分流：由 ${r.dnsServer} 解析`);
       if (r.tunBypass) notes.push(`该 IP 在 TUN 排除网段 ${r.tunBypass} 内：TUN 模式下完全不经过 Clash，以上规则对它不生效`);
-      if (r.uncertainCount) notes.push(`在它之前有 ${r.uncertainCount} 条规则要在真实连接时才能判断（如 ${r.uncertain[0]}），实际可能先命中它们`);
       return notes;
     },
   };

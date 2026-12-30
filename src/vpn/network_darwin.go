@@ -286,3 +286,52 @@ func isPublicIPv4(ip netip.Addr) bool {
 	return ip.Is4() && ip.IsGlobalUnicast() && !ip.IsPrivate() &&
 		!clashTUNRange.Contains(ip) && !sharedIPRange.Contains(ip)
 }
+
+// scutil reports effective system settings. An empty dictionary is a valid
+// disabled state; nested per-interface overrides are not global switches.
+func systemProxyEnabled() (bool, bool) {
+	ctx, cancel := context.WithTimeout(context.Background(), 1500*time.Millisecond)
+	defer cancel()
+	data, err := exec.CommandContext(ctx, "/usr/sbin/scutil", "--proxy").Output()
+	if err != nil {
+		return false, false
+	}
+	return parseSystemProxy(string(data))
+}
+
+func parseSystemProxy(output string) (enabled, ok bool) {
+	body, ok := strings.CutPrefix(strings.TrimSpace(output), "<dictionary> {")
+	if !ok {
+		return false, false
+	}
+	depth := 1
+	for _, line := range strings.Split(body, "\n") {
+		line = strings.TrimSpace(line)
+		if line == "}" {
+			depth--
+			if depth == 0 {
+				return enabled, true
+			}
+			continue
+		}
+		if strings.HasSuffix(line, "{") {
+			depth++
+			continue
+		}
+		if depth != 1 {
+			continue
+		}
+		key, value, _ := strings.Cut(line, ":")
+		switch strings.TrimSpace(key) {
+		case "HTTPEnable", "HTTPSEnable", "SOCKSEnable":
+			switch strings.TrimSpace(value) {
+			case "1":
+				enabled = true
+			case "0":
+			default:
+				return false, false
+			}
+		}
+	}
+	return false, false
+}

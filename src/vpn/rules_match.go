@@ -1,6 +1,7 @@
 package vpn
 
 import (
+	"fmt"
 	"net"
 	"regexp"
 	"strconv"
@@ -29,6 +30,7 @@ type RuleMatch struct {
 	Source         string   `json:"source"`   // custom | subscription | append
 	Position       int      `json:"position"` // 1-based within Source
 	Uncertain      []string `json:"uncertain"`
+	Note           string   `json:"note,omitempty"`
 	UncertainCount int      `json:"uncertainCount"`
 }
 
@@ -43,10 +45,7 @@ func (m Manager) TestRule(input string, d RulesDraft) (RuleMatch, error) {
 	if err != nil {
 		return RuleMatch{}, err
 	}
-	sub, err := readSubscription(ctx.subPath)
-	if err != nil {
-		return RuleMatch{}, err
-	}
+	sub := old.sub
 	_, runtime, _, err := readRuntime(ctx.runtimePath)
 	if err != nil {
 		return RuleMatch{}, err
@@ -178,6 +177,9 @@ func (snapshot ruleSnapshot) match(input string) RuleMatch {
 			break
 		}
 	}
+	if res.UncertainCount > 0 {
+		res.Note = fmt.Sprintf("匹配过程跳过了 %d 条需由运行内核实时判定的规则，预测仅供参考", res.UncertainCount)
+	}
 	return res
 }
 
@@ -193,7 +195,7 @@ func firstOf(list []string) string {
 func evalRule(rule, host string, ip net.IP, port string) (bool, bool) {
 	parts := splitRule(rule)
 	t := strings.ToUpper(parts[0])
-	if t == "MATCH" || t == "FINAL" {
+	if t == "MATCH" {
 		return true, true
 	}
 	if len(parts) < 3 {
@@ -219,7 +221,7 @@ func evalRule(rule, host string, ip net.IP, port string) (bool, bool) {
 		return !isIPInput && re.MatchString(host), true
 	case "DOMAIN-WILDCARD":
 		return !isIPInput && matchDomainPattern(v, host), true
-	case "IP-CIDR", "IP-CIDR6", "IP-SUFFIX":
+	case "IP-CIDR", "IP-CIDR6":
 		if ip == nil {
 			return false, noResolve
 		}

@@ -3489,6 +3489,10 @@ export namespace vpn {
 	    }
 	}
 	export class ConnectionMetadata {
+	    destinationPort?: string;
+	    network?: string;
+	    type?: string;
+	    dnsMode?: string;
 	    host: string;
 	    destinationIP: string;
 	    sourceIP: string;
@@ -3502,6 +3506,10 @@ export namespace vpn {
 	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.destinationPort = source["destinationPort"];
+	        this.network = source["network"];
+	        this.type = source["type"];
+	        this.dnsMode = source["dnsMode"];
 	        this.host = source["host"];
 	        this.destinationIP = source["destinationIP"];
 	        this.sourceIP = source["sourceIP"];
@@ -3645,6 +3653,8 @@ export namespace vpn {
 	    }
 	}
 	export class EnhanceEditPreview {
+	    profileUid?: string;
+	    contentHash?: string;
 	    file: string;
 	    kind: string;
 	    content: string;
@@ -3659,6 +3669,8 @@ export namespace vpn {
 	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.profileUid = source["profileUid"];
+	        this.contentHash = source["contentHash"];
 	        this.file = source["file"];
 	        this.kind = source["kind"];
 	        this.content = source["content"];
@@ -3686,7 +3698,27 @@ export namespace vpn {
 		    return a;
 		}
 	}
+	export class EnhanceEditRequest {
+	    file: string;
+	    content: string;
+	    expectedHash: string;
+	    profileUid?: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new EnhanceEditRequest(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.file = source["file"];
+	        this.content = source["content"];
+	        this.expectedHash = source["expectedHash"];
+	        this.profileUid = source["profileUid"];
+	    }
+	}
 	export class EnhanceInfo {
+	    profileUid?: string;
+	    contentHash?: string;
 	    file: string;
 	    kind: string;
 	    scope: string;
@@ -3701,6 +3733,8 @@ export namespace vpn {
 	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.profileUid = source["profileUid"];
+	        this.contentHash = source["contentHash"];
 	        this.file = source["file"];
 	        this.kind = source["kind"];
 	        this.scope = source["scope"];
@@ -3801,6 +3835,7 @@ export namespace vpn {
 	    }
 	}
 	export class HealthReport {
+	    coreHealth: HealthCheck;
 	    overall: string;
 	    summary: string;
 	    checks: HealthCheck[];
@@ -3813,6 +3848,7 @@ export namespace vpn {
 	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.coreHealth = this.convertValues(source["coreHealth"], HealthCheck);
 	        this.overall = source["overall"];
 	        this.summary = source["summary"];
 	        this.checks = this.convertValues(source["checks"], HealthCheck);
@@ -3915,6 +3951,7 @@ export namespace vpn {
 	    }
 	}
 	export class LiveGroup {
+	    fixed?: string;
 	    name: string;
 	    type: string;
 	    now: string;
@@ -3926,6 +3963,7 @@ export namespace vpn {
 	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.fixed = source["fixed"];
 	        this.name = source["name"];
 	        this.type = source["type"];
 	        this.now = source["now"];
@@ -4113,6 +4151,8 @@ export namespace vpn {
 	    }
 	}
 	export class RuleTestResult {
+	    uncertain?: boolean;
+	    note?: string;
 	    input: string;
 	    expect: string;
 	    actual: string;
@@ -4125,6 +4165,8 @@ export namespace vpn {
 	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.uncertain = source["uncertain"];
+	        this.note = source["note"];
 	        this.input = source["input"];
 	        this.expect = source["expect"];
 	        this.actual = source["actual"];
@@ -4183,6 +4225,8 @@ export namespace vpn {
 	    }
 	}
 	export class RulesDraft {
+	    profileUid?: string;
+	    sourceVersion?: string;
 	    prepend: RuleItem[];
 	    append: RuleItem[];
 	    hosts: HostEntry[];
@@ -4196,6 +4240,8 @@ export namespace vpn {
 	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.profileUid = source["profileUid"];
+	        this.sourceVersion = source["sourceVersion"];
 	        this.prepend = this.convertValues(source["prepend"], RuleItem);
 	        this.append = this.convertValues(source["append"], RuleItem);
 	        this.hosts = this.convertValues(source["hosts"], HostEntry);
@@ -4291,6 +4337,7 @@ export namespace vpn {
 	    source: string;
 	    position: number;
 	    uncertain: string[];
+	    note?: string;
 	    uncertainCount: number;
 	
 	    static createFrom(source: any = {}) {
@@ -4313,6 +4360,7 @@ export namespace vpn {
 	        this.source = source["source"];
 	        this.position = source["position"];
 	        this.uncertain = source["uncertain"];
+	        this.note = source["note"];
 	        this.uncertainCount = source["uncertainCount"];
 	    }
 	}
@@ -4341,6 +4389,7 @@ export namespace vpn {
 	}
 	
 	export class RulesSaveResult {
+	    sourceVersion?: string;
 	    saved: boolean;
 	    applied: boolean;
 	    message: string;
@@ -4353,6 +4402,7 @@ export namespace vpn {
 	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.sourceVersion = source["sourceVersion"];
 	        this.saved = source["saved"];
 	        this.applied = source["applied"];
 	        this.message = source["message"];
@@ -4380,13 +4430,15 @@ export namespace vpn {
 	}
 	export class RulesState {
 	    draft: RulesDraft;
-	    profileUid: string;
+	    profileUid?: string;
+	    sourceVersion?: string;
 	    profileName: string;
 	    rulesFile: string;
 	    mergeFile: string;
 	    groups: string[];
 	    ruleTypes: RuleTypeInfo[];
 	    subscriptionRuleCount: number;
+	    hasCatchAll: boolean;
 	    subscriptionEndsMatch: boolean;
 	    subscriptionFakeIp: string[];
 	    fakeIpOverridden: boolean;
@@ -4404,12 +4456,14 @@ export namespace vpn {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.draft = this.convertValues(source["draft"], RulesDraft);
 	        this.profileUid = source["profileUid"];
+	        this.sourceVersion = source["sourceVersion"];
 	        this.profileName = source["profileName"];
 	        this.rulesFile = source["rulesFile"];
 	        this.mergeFile = source["mergeFile"];
 	        this.groups = source["groups"];
 	        this.ruleTypes = this.convertValues(source["ruleTypes"], RuleTypeInfo);
 	        this.subscriptionRuleCount = source["subscriptionRuleCount"];
+	        this.hasCatchAll = source["hasCatchAll"];
 	        this.subscriptionEndsMatch = source["subscriptionEndsMatch"];
 	        this.subscriptionFakeIp = source["subscriptionFakeIp"];
 	        this.fakeIpOverridden = source["fakeIpOverridden"];

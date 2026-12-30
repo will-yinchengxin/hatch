@@ -35,6 +35,8 @@ export function ApplyRetention():Promise<void>;
 
 export function ApplyVPNEnhanceEdit(arg1:string,arg2:string):Promise<vpn.RulesSaveResult>;
 
+export function ApplyVPNEnhanceEditChecked(arg1:vpn.EnhanceEditRequest):Promise<vpn.RulesSaveResult>;
+
 export function ApplyZshrcOrganization(arg1:string):Promise<app.ZshrcApplyResult>;
 
 export function CancelHostStorageScan():Promise<void>;

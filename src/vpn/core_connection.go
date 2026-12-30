@@ -68,7 +68,7 @@ func trustedSocketDir(dir string, isParent bool, mode os.FileMode, uid, gid uint
 
 func trustedSocket(path string) os.FileInfo {
 	parent := filepath.Dir(path)
-	if filepath.Clean(path) != path || fsutil.CheckDirPath(parent) != nil {
+	if !filepath.IsAbs(path) || filepath.Clean(path) != path || fsutil.CheckDirPath(parent) != nil {
 		return nil
 	}
 	for dir := parent; dir != "/"; dir = filepath.Dir(dir) {
@@ -117,21 +117,42 @@ func dialCore(ctx context.Context, path string, expected os.FileInfo) (net.Conn,
 	return conn, nil
 }
 
+func (m Manager) socketCandidates(configured string) []string {
+	if len(m.sockets) > 0 {
+		return m.sockets
+	}
+	var candidates []string
+	if configured != "" {
+		candidates = append(candidates, configured)
+	}
+	if m.AppDir == "" {
+		candidates = append(candidates, fmt.Sprintf("/var/run/clash-verge-service/users/%d/verge-mihomo.sock", os.Getuid()), "/tmp/verge/verge-mihomo.sock")
+	}
+	return candidates
+}
+
 // Each configuration owns one active (socket, secret) pair. Keep discovery
 // single-flight so concurrent status requests don't each dial a probe socket.
 func (m Manager) coreEndpoint(ctx context.Context, failed *coreEndpoint) (*coreEndpoint, error) {
 	var configPath, slot string
 	var fi os.FileInfo
-	if len(m.sockets) > 0 {
-		slot = "test:" + m.AppDir + "\x00" + strings.Join(m.sockets, "\x00")
-		if m.AppDir != "" {
-			configPath = filepath.Join(m.AppDir, "clash-verge.yaml")
+	if m.AppDir != "" || len(m.sockets) == 0 {
+		dir, err := m.DataDir()
+		if err != nil && m.AppDir != "" {
+			return nil, err
 		}
-	} else {
-		if dir, _ := m.DataDir(); dir != "" {
+		if dir != "" {
 			configPath = filepath.Join(dir, "clash-verge.yaml")
 		}
-		slot = configPath
+	}
+	slot = configPath
+	// Auto discovery and an explicitly pinned instance can refer to the same
+	// directory but must never share a cached fallback socket.
+	if m.AppDir != "" {
+		slot = "explicit:" + configPath
+	}
+	if len(m.sockets) > 0 {
+		slot = "test:" + m.AppDir + "\x00" + strings.Join(m.sockets, "\x00")
 	}
 	if configPath != "" {
 		fi, _ = os.Stat(configPath)
@@ -158,13 +179,7 @@ func (m Manager) coreEndpoint(ctx context.Context, failed *coreEndpoint) (*coreE
 			}
 		}
 	}
-	candidates := m.sockets
-	if len(candidates) == 0 {
-		if cfg.Socket != "" {
-			candidates = append(candidates, cfg.Socket)
-		}
-		candidates = append(candidates, fmt.Sprintf("/var/run/clash-verge-service/users/%d/verge-mihomo.sock", os.Getuid()), "/tmp/verge/verge-mihomo.sock")
-	}
+	candidates := m.socketCandidates(cfg.Socket)
 	var path string
 	var socket os.FileInfo
 	discoveryErr := errCoreUnreachable
@@ -178,7 +193,7 @@ func (m Manager) coreEndpoint(ctx context.Context, failed *coreEndpoint) (*coreE
 			}
 			continue
 		}
-		if len(candidates) > 1 {
+		if len(candidates) > 1 || len(m.sockets) == 0 {
 			c, err := dialCore(ctx, candidate, checked)
 			if err != nil {
 				var op *net.OpError
@@ -237,6 +252,13 @@ func (m Manager) requestAPI(method, path string, payload map[string]string, time
 }
 
 func (m Manager) requestContext(ctx context.Context, method, path string, payload map[string]string) ([]byte, error) {
+	data, _, err := m.requestWithEndpoint(ctx, method, path, payload)
+	return data, err
+}
+
+// Return the endpoint that actually completed the request, including after
+// a safe dial retry. Follow-up mutations must not rediscover the controller.
+func (m Manager) requestWithEndpoint(ctx context.Context, method, path string, payload map[string]string) ([]byte, *coreEndpoint, error) {
 	if method != http.MethodGet {
 		defer m.beginStatusChange()()
 	}
@@ -245,7 +267,7 @@ func (m Manager) requestContext(ctx context.Context, method, path string, payloa
 		var err error
 		data, err = json.Marshal(payload)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 	}
 	var endpoint *coreEndpoint
@@ -254,7 +276,7 @@ func (m Manager) requestContext(ctx context.Context, method, path string, payloa
 		var err error
 		endpoint, err = m.coreEndpoint(ctx, endpoint)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		if method != http.MethodGet {
 			invalidateStatusSnapshots("", endpoint.key.socket)
@@ -269,10 +291,11 @@ func (m Manager) requestContext(ctx context.Context, method, path string, payloa
 		retry := method == http.MethodGet || errors.As(err, &op) && op.Op == "dial"
 		if attempt > 0 || ctx.Err() != nil || !retry {
 			endpoint.invalidate()
-			return nil, err
+			return nil, nil, err
 		}
 	}
-	return endpoint.readResponse(resp)
+	result, err := endpoint.readResponse(resp)
+	return result, endpoint, err
 }
 
 func (ep *coreEndpoint) doRequest(ctx context.Context, method, path string, data []byte) (*http.Response, error) {
@@ -321,6 +344,9 @@ func (e coreAPIError) Error() string {
 func (m Manager) httpPort() int {
 	dir, err := m.DataDir()
 	if err != nil {
+		if m.AppDir != "" {
+			return 0
+		}
 		return 7890
 	}
 
@@ -338,6 +364,9 @@ func (m Manager) httpPort() int {
 				return port
 			}
 		}
+	}
+	if m.AppDir != "" {
+		return 0
 	}
 	return 7890
 }
@@ -362,6 +391,9 @@ func readProxyPort(path string) int {
 // routing through Clash's HTTP proxy so the result reflects the actual VPN exit.
 func (m Manager) CurrentIP() CurrentIP {
 	port := m.httpPort()
+	if port == 0 {
+		return CurrentIP{Error: fmt.Sprintf("指定的 Clash Verge Rev 数据目录不可用或未配置有效 HTTP 代理端口: %s", m.AppDir)}
+	}
 	proxyURL, _ := url.Parse(fmt.Sprintf("http://127.0.0.1:%d", port))
 
 	// Primary: route through Clash HTTP proxy (reflects true exit IP)

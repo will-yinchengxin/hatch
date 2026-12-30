@@ -2,6 +2,7 @@ package vpn
 
 import (
 	"archive/zip"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -152,11 +153,16 @@ func (m Manager) PreviewBackup(zipPath string) (BackupPreview, error) {
 
 // ImportVPNBackup restores Clash Verge Rev configs from a backup zip.
 func (m Manager) ImportBackup(zipPath string) (string, error) {
+	rulesWriteMu.Lock()
+	defer rulesWriteMu.Unlock()
 	defer m.beginStatusChange()()
 	clashDir, err := m.DataDir()
 	canBackupCurrent := err == nil
 	backupNote := ""
 	if err != nil {
+		if m.AppDir != "" || !errors.Is(err, os.ErrNotExist) {
+			return "", err
+		}
 		clashDir = DefaultAppDir()
 		if mkErr := os.MkdirAll(clashDir, 0o755); mkErr != nil {
 			return "", fmt.Errorf("无法创建目标目录: %w", mkErr)

@@ -231,7 +231,10 @@ window.hatchApp = function () {
     // kept on window so HMR re-inits replace it instead of stacking listeners.
     setupModuleReload() {
       if (window.__hatchModuleReload) window.removeEventListener('focus', window.__hatchModuleReload);
-      window.__hatchModuleReload = () => this.loadModules();
+      window.__hatchModuleReload = async () => {
+        await this.loadModules();
+        await this.refreshVPNOnFocus();
+      };
       window.addEventListener('focus', window.__hatchModuleReload);
       window.__hatchVisibility = () => {
         this.syncServicePolling(!document.hidden);

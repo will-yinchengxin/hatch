@@ -45,11 +45,13 @@ type RuleChange struct {
 }
 
 type RuleTestResult struct {
-	Input  string `json:"input"`
-	Expect string `json:"expect"`
-	Actual string `json:"actual"`
-	Rule   string `json:"rule"`
-	Pass   bool   `json:"pass"`
+	Uncertain bool   `json:"uncertain,omitempty"`
+	Note      string `json:"note,omitempty"`
+	Input     string `json:"input"`
+	Expect    string `json:"expect"`
+	Actual    string `json:"actual"`
+	Rule      string `json:"rule"`
+	Pass      bool   `json:"pass"`
 }
 
 type RuleAIPreview struct {
@@ -299,10 +301,7 @@ func (m Manager) loadRuleVerificationSources() (ruleVerificationSources, error) 
 	if err != nil {
 		return ruleVerificationSources{}, err
 	}
-	sub, err := readSubscription(ctx.subPath)
-	if err != nil {
-		return ruleVerificationSources{}, err
-	}
+	sub := old.sub
 	runtimeDoc, runtime, _, err := readRuntime(ctx.runtimePath)
 	if err != nil {
 		return ruleVerificationSources{}, err
@@ -321,7 +320,7 @@ func verifyRuleMatches(nd RulesDraft, s RuleSuggestion, middle []string, p *Rule
 			continue
 		}
 		r := matchRules(t.Input, nd, middle)
-		res := RuleTestResult{Input: t.Input, Expect: t.Expect, Actual: r.Target, Rule: r.Rule}
+		res := RuleTestResult{Input: t.Input, Expect: t.Expect, Actual: r.Target, Rule: r.Rule, Uncertain: r.UncertainCount > 0, Note: r.Note}
 		res.Pass = testExpectMet(t.Expect, r, nd)
 		if !res.Pass {
 			failed = append(failed, fmt.Sprintf("%s 期望 %s，实际 %s（%s）", t.Input, t.Expect, strutil.OrDefault(r.Target, "未命中"), r.Rule))
@@ -337,8 +336,7 @@ func verifyRuleMatches(nd RulesDraft, s RuleSuggestion, middle []string, p *Rule
 func (m Manager) verifyRuleRuntime(nd RulesDraft, sources ruleVerificationSources) error {
 	old, sub, runtimeDoc := sources.old, sources.sub, sources.runtimeDoc
 	if runtimeDoc != nil {
-		newFake := fakeIPValues(nd.FakeIPFilter)
-		writeFake := !(sub.hasFakeIP && sameStrings(newFake, sub.fakeIP)) && len(newFake) > 0
+		writeFake := shouldWriteFakeIP(old, nd, sub)
 		patchRuntime(runtimeDoc.Content[0], old, nd, writeFake, sub)
 		data, err := encodeYAMLDoc(runtimeDoc)
 		if err != nil {

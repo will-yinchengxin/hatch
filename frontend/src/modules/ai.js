@@ -151,10 +151,42 @@ export function aiState() {
     },
 
     get quickAIActiveLabel() {
+      const status = this.quickAIStatusBadge;
+      if (!status) return '✦ AI';
+      if (status.tone !== 'ready') return `✦ AI · ${status.text}`;
       const p = this.activeProvider;
-      if (!p) return '';
-      const label = p.name || '未命名';
-      return p.model ? `✦ ${label} · ${p.model}` : `✦ ${label}`;
+      return `✦ AI · ${p.model || p.name || '未命名'}`;
+    },
+
+    get quickAIStatusBadge() {
+      if (this.providersStatus !== 'loaded') return null;
+      if (!this.aiForm.enabled) return { text: '已停用', tone: 'paused' };
+      if (!this.activeProvider) return { text: '未配置', tone: 'empty' };
+      return this.aiReady ? { text: '已就绪', tone: 'ready' } : { text: '待完善', tone: 'empty' };
+    },
+
+    get quickAITitle() {
+      const status = this.quickAIStatusBadge;
+      if (status?.tone === 'paused') return 'Hatch 内置 AI 已停用 — 点击切换模型或前往开启';
+      if (status?.text === '待完善') return 'Hatch 内置 AI 待完善 — 点击补全服务地址、API 密钥和模型';
+      if (status?.tone === 'empty') return '未配置 Hatch 内置 AI 模型 — 点击前往配置';
+      const p = this.activeProvider;
+      const model = p ? `（${p.name || '未命名'}${p.model ? ` · ${p.model}` : ''}）` : '';
+      return `Hatch 内置 AI${model} — 为脚本、VPN 规则、主机诊断、单词补全等内置能力提供模型。点击查看能力与模型设置。`;
+    },
+
+    get quickAICapabilities() {
+      return [
+        { tab: 'scripts', label: '工作台', description: '脚本起草改写、元信息补全' },
+        { tab: 'ai', sub: 'prompts', label: 'AI 中心', description: '提示词生成、Skill 与 Hook 优化' },
+        { tab: 'vpn', sub: 'rules', label: 'VPN', description: '一句话改分流规则、增强文件修改' },
+        { tab: 'host', sub: 'overview', label: '主机', description: '系统状态智能诊断' },
+        { tab: 'memo', sub: 'words', label: '备忘录', description: '单词释义、搭配与例句补全' },
+      ].filter(({ tab }) => this.moduleOn(tab) && (tab !== 'host' || this.moduleOn('ai')));
+    },
+
+    async openQuickAICapability(cap) {
+      if (await this.openTab(cap.tab, cap.sub)) this.closeQuickAI();
     },
 
     async toggleQuickAI() {

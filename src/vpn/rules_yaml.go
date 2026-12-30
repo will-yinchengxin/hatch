@@ -3,6 +3,7 @@ package vpn
 import (
 	"bytes"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 
@@ -11,23 +12,31 @@ import (
 
 // ─── YAML node helpers ───────────────────────────────────────────────────────
 
-// loadYAMLDoc parses path into a document whose first child is a mapping
-// (created when the file is missing, empty or comment-only).
-func loadYAMLDoc(path string) (*yaml.Node, error) {
+// Optional source files may be created on first edit. Keep their original
+// bytes for optimistic locking, including formatting and comments.
+func readOptional(path string) ([]byte, error) {
+	if path == "" {
+		return nil, nil
+	}
+	data, err := os.ReadFile(path)
+	if os.IsNotExist(err) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("读取 %s 失败: %w", filepath.Base(path), err)
+	}
+	return data, nil
+}
+
+func parseYAMLDoc(path string, data []byte) (*yaml.Node, error) {
 	doc := &yaml.Node{Kind: yaml.DocumentNode}
-	if path != "" {
-		data, err := os.ReadFile(path)
-		if err != nil && !os.IsNotExist(err) {
-			return nil, fmt.Errorf("读取 %s 失败: %w", filepath.Base(path), err)
+	if len(bytes.TrimSpace(data)) > 0 {
+		dec := yaml.NewDecoder(bytes.NewReader(data))
+		if err := dec.Decode(doc); err != nil && err != io.EOF {
+			return nil, fmt.Errorf("%s 不是有效的 YAML: %w", filepath.Base(path), err)
 		}
-		if len(bytes.TrimSpace(data)) > 0 {
-			var parsed yaml.Node
-			if err := yaml.Unmarshal(data, &parsed); err != nil {
-				return nil, fmt.Errorf("%s 不是有效的 YAML: %w", filepath.Base(path), err)
-			}
-			if parsed.Kind == yaml.DocumentNode {
-				doc = &parsed
-			}
+		if err := dec.Decode(new(yaml.Node)); err != io.EOF {
+			return nil, fmt.Errorf("%s 只能包含一个有效的 YAML 文档", filepath.Base(path))
 		}
 	}
 	if len(doc.Content) == 0 || doc.Content[0].Kind != yaml.MappingNode {
@@ -193,11 +202,72 @@ func applyMergeDoc(doc *yaml.Node, d RulesDraft, writeFake bool) {
 	}
 }
 
+func tunExcludesChanged(old, next []TunEntry) bool {
+	if len(old) != len(next) {
+		return true
+	}
+	for i, v := range old {
+		cidr, _, err := normalizeCIDR(v.Value)
+		if err != nil || cidr != next[i].Value {
+			return true
+		}
+	}
+	return false
+}
+
+func shouldWriteFakeIP(old enhanceFiles, nd RulesDraft, sub subscriptionInfo) bool {
+	// Preserve existing explicit overrides (including []) on unrelated edits.
+	if old.fakeIPSet && sameFakeIP(old.draft.FakeIPFilter, nd.FakeIPFilter) {
+		return true
+	}
+	values := fakeIPValues(nd.FakeIPFilter)
+	return len(values) > 0 && !sameStrings(values, sub.fakeIP)
+}
+
+// The UI starts from the subscription list when no merge override exists.
+// Only replace that layer. An unchanged list must not touch global filters.
+func patchFakeIP(dns *yaml.Node, old enhanceFiles, nd RulesDraft, writeFake bool, sub subscriptionInfo) {
+	before, after := sub.fakeIP, sub.fakeIP
+	if old.fakeIPSet {
+		before = fakeIPValues(old.draft.FakeIPFilter)
+	}
+	if writeFake {
+		after = fakeIPValues(nd.FakeIPFilter)
+	}
+	if sameStrings(before, after) {
+		return
+	}
+	owned := map[string]bool{}
+	for _, v := range before {
+		owned[v] = true
+	}
+	seen := map[string]bool{}
+	var merged []string
+	for _, v := range scalarList(mapGet(dns, "fake-ip-filter")) {
+		if !owned[v] {
+			merged = append(merged, v)
+			seen[v] = true
+		}
+	}
+	for _, v := range after {
+		if !seen[v] {
+			merged = append(merged, v)
+			seen[v] = true
+		}
+	}
+	if len(merged) == 0 && !sub.hasFakeIP {
+		mapDel(dns, "fake-ip-filter")
+		return
+	}
+	mapSet(dns, "fake-ip-filter", seqNode(merged, nil))
+}
+
 // patchRuntime rewrites the generated runtime config the way Clash Verge would
 // after the enhancement files change: swap the custom rule blocks, re-merge
 // hosts / nameserver-policy keys and replace (or restore) fake-ip-filter.
 func patchRuntime(root *yaml.Node, old enhanceFiles, nd RulesDraft, writeFake bool, sub subscriptionInfo) {
-	if tun := mapGet(root, "tun"); tun != nil && tun.Kind == yaml.MappingNode {
+	if tunExcludesChanged(old.draft.TunExclude, nd.TunExclude) {
+		tun := mapOf(root, "tun")
 		if len(nd.TunExclude) == 0 {
 			mapDel(tun, "route-exclude-address")
 		} else {
@@ -227,19 +297,12 @@ func patchRuntime(root *yaml.Node, old enhanceFiles, nd RulesDraft, writeFake bo
 
 	dns := mapGet(root, "dns")
 	if dns == nil || dns.Kind != yaml.MappingNode {
-		if !writeFake && len(nd.DNSPolicy) == 0 {
+		if !writeFake && !(old.fakeIPSet && sub.hasFakeIP) && len(nd.DNSPolicy) == 0 {
 			return
 		}
 		dns = mapOf(root, "dns")
 	}
-	switch {
-	case writeFake:
-		mapSet(dns, "fake-ip-filter", seqNode(fakeIPValues(nd.FakeIPFilter), nil))
-	case sub.hasFakeIP:
-		mapSet(dns, "fake-ip-filter", seqNode(sub.fakeIP, nil))
-	default:
-		mapDel(dns, "fake-ip-filter")
-	}
+	patchFakeIP(dns, old, nd, writeFake, sub)
 	pol := mapGet(dns, "nameserver-policy")
 	if pol == nil || pol.Kind != yaml.MappingNode {
 		pol = &yaml.Node{Kind: yaml.MappingNode, Tag: "!!map"}

@@ -442,10 +442,9 @@ func TestRuleRuntimeFailureRestoresCore(t *testing.T) {
 			}
 			if calls.Add(1) == 1 {
 				path := runtimePath.Load().(string)
-				if err := os.Remove(path); err != nil {
-					t.Error(err)
-				}
-				if err := os.Symlink("missing", path); err != nil {
+				// Fail the runtime backup without changing the source identity.
+				// Replacing the runtime with a dangling link is external drift.
+				if err := os.Chmod(filepath.Dir(path), 0500); err != nil {
 					t.Error(err)
 				}
 			} else if strings.Contains(req.Payload, "replacement.test") {
@@ -456,6 +455,11 @@ func TestRuleRuntimeFailureRestoresCore(t *testing.T) {
 	})
 	m, dir := setupClashDir(t, socket)
 	runtimePath.Store(filepath.Join(dir, "clash-verge.yaml"))
+	t.Cleanup(func() {
+		if err := os.Chmod(dir, 0700); err != nil {
+			t.Error(err)
+		}
+	})
 	st, err := m.ReadRules()
 	if err != nil {
 		t.Fatal(err)

@@ -1,6 +1,7 @@
 package vpn
 
 import (
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -14,19 +15,21 @@ import (
 func (m Manager) CheckHealth() HealthReport {
 	dir, check, summary := m.checkHealthDirectory()
 	if summary != "" {
-		return HealthReport{Overall: "error", Summary: summary, Checks: []HealthCheck{check},
+		return HealthReport{Overall: "error", Summary: summary, CoreHealth: HealthCheck{ID: "core-api", Label: "内核接口", Status: "error", Detail: summary}, Checks: []HealthCheck{check},
 			Actions: []HealthAction{{Label: "检查目录设置", Tab: "overview", Anchor: "vpn-directory-settings"}}}
 	}
 	data, readErr := os.ReadFile(filepath.Join(dir, "profiles.yaml"))
 	profiles, profilesErr := parseProfiles(data, readErr)
-	status, coreOK := m.readStatusSnapshot(dir, data)
-	checks := []HealthCheck{check, checkHealthProfile(profiles, profilesErr), checkHealthMode(status), checkHealthCore(coreOK), checkHealthNode(status)}
+	status, live := m.readStatusSnapshot(dir, data)
+	core, node, api := checkCoreAPI(status, live)
+	checks := []HealthCheck{check, checkHealthProfile(profiles, profilesErr), checkHealthMode(status), core, node}
 	if status.ExpireAt > 0 {
 		checks = append(checks, checkHealthExpiry(time.Now(), status.ExpireAt))
 	}
 	backups := m.ListBackups()
 	checks = append(checks, checkHealthBackup(backups))
 	report := summarizeHealth(checks)
+	report.CoreHealth = api
 	if len(backups) == 0 {
 		report.Actions = []HealthAction{{Label: "创建备份", Tab: "backup"}}
 	} else {
@@ -124,22 +127,37 @@ func checkHealthMode(status Status) HealthCheck {
 	}
 }
 
-func checkHealthCore(coreOK bool) HealthCheck {
-	if !coreOK {
-		return HealthCheck{
-			ID:         "core",
-			Label:      "Clash 核心连接",
-			Status:     "warn",
-			Detail:     "无法连接 Clash 核心 API。",
-			Suggestion: "如果 Clash 正在运行，请等待几秒后重新体检；节点信息可能只能显示缓存值。",
+// Keep the connection and live-node rows distinct for existing clients.
+// CoreHealth summarizes all three endpoints, even when a cached node exists.
+func checkCoreAPI(status Status, live liveStatusResponses) (HealthCheck, HealthCheck, HealthCheck) {
+	core := HealthCheck{ID: "core", Label: "Clash 核心连接", Status: "ok", Detail: "可读取内核版本和配置。"}
+	node := checkHealthNode(status)
+	api := HealthCheck{ID: "core-api", Label: "内核接口", Status: "ok", Detail: "可读取内核版本、配置和实时节点。"}
+	var problems []string
+	failure := func(path string, err error) string {
+		if err != nil {
+			return fmt.Sprintf("%s 读取失败：%v", path, err)
 		}
+		return path + " 返回的数据无效"
 	}
-	return HealthCheck{
-		ID:     "core",
-		Label:  "Clash 核心连接",
-		Status: "ok",
-		Detail: "可读取实时节点和配置。",
+	if live.versionErr != nil || !status.CoreOnline {
+		problems = append(problems, failure("/version", live.versionErr))
 	}
+	var cfg map[string]json.RawMessage
+	if live.configsErr != nil || json.Unmarshal(live.configs, &cfg) != nil || len(cfg) == 0 {
+		problems = append(problems, failure("/configs", live.configsErr))
+	}
+	if len(problems) > 0 {
+		core.Status, core.Detail, core.Suggestion = "warn", strings.Join(problems, "；"), "请检查 Clash Verge Rev 内核状态后重新体检。"
+	}
+	if live.proxiesErr != nil {
+		node.Status, node.Detail, node.Suggestion = "warn", failure("/proxies", live.proxiesErr), "无法确认实时节点，请检查内核连接后重新体检。"
+		problems = append(problems, node.Detail)
+	}
+	if len(problems) > 0 {
+		api.Status, api.Detail = "warn", strings.Join(problems, "；")
+	}
+	return core, node, api
 }
 
 func checkHealthNode(status Status) HealthCheck {

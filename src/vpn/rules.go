@@ -46,12 +46,14 @@ type DNSPolicyEntry struct {
 
 // RulesDraft is everything the custom-rules page edits.
 type RulesDraft struct {
-	Prepend      []RuleItem       `json:"prepend"`
-	Append       []RuleItem       `json:"append"`
-	Hosts        []HostEntry      `json:"hosts"`
-	FakeIPFilter []FakeIPEntry    `json:"fakeIpFilter"`
-	DNSPolicy    []DNSPolicyEntry `json:"dnsPolicy"`
-	TunExclude   []TunEntry       `json:"tunExclude"` // global: Clash Verge config.yaml tun.route-exclude-address
+	ProfileUID    string           `json:"profileUid,omitempty"`
+	SourceVersion string           `json:"sourceVersion,omitempty"`
+	Prepend       []RuleItem       `json:"prepend"`
+	Append        []RuleItem       `json:"append"`
+	Hosts         []HostEntry      `json:"hosts"`
+	FakeIPFilter  []FakeIPEntry    `json:"fakeIpFilter"`
+	DNSPolicy     []DNSPolicyEntry `json:"dnsPolicy"`
+	TunExclude    []TunEntry       `json:"tunExclude"` // global: Clash Verge config.yaml tun.route-exclude-address
 }
 
 // TunEntry is one CIDR whose traffic bypasses the TUN device entirely.
@@ -70,13 +72,15 @@ type RuleTypeInfo struct {
 
 type RulesState struct {
 	Draft                 RulesDraft     `json:"draft"`
-	ProfileUID            string         `json:"profileUid"`
+	ProfileUID            string         `json:"profileUid,omitempty"`
+	SourceVersion         string         `json:"sourceVersion,omitempty"`
 	ProfileName           string         `json:"profileName"`
 	RulesFile             string         `json:"rulesFile"`
 	MergeFile             string         `json:"mergeFile"`
 	Groups                []string       `json:"groups"`
 	RuleTypes             []RuleTypeInfo `json:"ruleTypes"`
 	SubscriptionRuleCount int            `json:"subscriptionRuleCount"`
+	HasCatchAll           bool           `json:"hasCatchAll"`
 	SubscriptionEndsMatch bool           `json:"subscriptionEndsMatch"`
 	SubscriptionFakeIP    []string       `json:"subscriptionFakeIp"`
 	FakeIPOverridden      bool           `json:"fakeIpOverridden"`
@@ -95,11 +99,12 @@ type RuleIssue struct {
 }
 
 type RulesSaveResult struct {
-	Saved    bool        `json:"saved"`
-	Applied  bool        `json:"applied"` // hot-reloaded into the running core
-	Message  string      `json:"message"`
-	Issues   []RuleIssue `json:"issues"`
-	Warnings []string    `json:"warnings"`
+	SourceVersion string      `json:"sourceVersion,omitempty"`
+	Saved         bool        `json:"saved"`
+	Applied       bool        `json:"applied"` // hot-reloaded into the running core
+	Message       string      `json:"message"`
+	Issues        []RuleIssue `json:"issues"`
+	Warnings      []string    `json:"warnings"`
 }
 
 // ruleTypes is the catalog shown in the editor; order = dropdown order.

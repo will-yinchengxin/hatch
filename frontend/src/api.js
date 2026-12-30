@@ -6,5 +6,6 @@ export {
   CreateSampleScript, PreviewSchedule,
   SetAIEnabled, SaveAITraceRetainDays, GetAITraceDetail, GetAITraceSummaries, GetHostProcessesTop,
   ImportAndAttachMemoFile, GetMemoAttachmentThumbnail, GetRunLogChunk, ProbeMCPBatch,
+  ApplyVPNEnhanceEditChecked,
 } from '../wailsjs/go/app/App.js';
 export { BrowserOpenURL, EventsEmit, EventsOn, EventsOff } from '../wailsjs/runtime/runtime.js';

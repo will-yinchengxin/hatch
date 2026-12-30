@@ -34,6 +34,10 @@ export function ApplyVPNEnhanceEdit(arg1, arg2) {
   return window['go']['app']['App']['ApplyVPNEnhanceEdit'](arg1, arg2);
 }
 
+export function ApplyVPNEnhanceEditChecked(arg1) {
+  return window['go']['app']['App']['ApplyVPNEnhanceEditChecked'](arg1);
+}
+
 export function ApplyZshrcOrganization(arg1) {
   return window['go']['app']['App']['ApplyZshrcOrganization'](arg1);
 }

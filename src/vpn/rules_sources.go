@@ -1,6 +1,7 @@
 package vpn
 
 import (
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"os"
@@ -82,13 +83,23 @@ type enhanceCtx struct {
 }
 
 func (m Manager) currentEnhance() (enhanceCtx, error) {
+	return m.enhanceForProfile("")
+}
+
+func (m Manager) enhanceForProfile(expected string) (enhanceCtx, error) {
 	dir, meta, err := m.readProfilesMeta()
 	if err != nil {
 		return enhanceCtx{}, err
 	}
+	if expected != "" && meta.Current != expected {
+		return enhanceCtx{}, errProfileChanged
+	}
 	cur, ok := meta.find(meta.Current)
 	if !ok || meta.Current == "" {
 		return enhanceCtx{}, errors.New("当前没有激活的订阅，请先在 Clash Verge 中选择一个订阅")
+	}
+	if cur.File == "" || !safeProfilePath(cur.File) {
+		return enhanceCtx{}, errors.New("当前订阅文件名无效")
 	}
 	ctx := enhanceCtx{
 		dir:         dir,
@@ -98,7 +109,7 @@ func (m Manager) currentEnhance() (enhanceCtx, error) {
 		clashPath:   filepath.Join(dir, "config.yaml"),
 	}
 	resolve := func(uid string) string {
-		if it, ok := meta.find(uid); ok && it.File != "" && safeProfilePath(it.File) {
+		if it, ok := meta.find(uid); uid != "" && ok && it.File != "" && safeProfilePath(it.File) {
 			return filepath.Join(dir, "profiles", it.File)
 		}
 		return ""
@@ -110,6 +121,8 @@ func (m Manager) currentEnhance() (enhanceCtx, error) {
 
 // enhanceFiles is what the two enhancement files currently say.
 type enhanceFiles struct {
+	sources                      map[string][]byte
+	sub                          subscriptionInfo
 	rulesDoc, mergeDoc, clashDoc *yaml.Node
 	draft                        RulesDraft
 	fakeIPSet                    bool // merge file sets dns.fake-ip-filter (replacing the subscription list)
@@ -139,19 +152,70 @@ func scalarList(n *yaml.Node) []string {
 	return out
 }
 
+var (
+	errProfileChanged = errors.New("当前活跃订阅已切换，为避免覆盖新订阅已中止保存，请重新读取规则后再编辑")
+	errSourcesChanged = errors.New("规则或配置文件已在外部被修改，请重新读取后再保存")
+)
+
+func (ctx enhanceCtx) sourcePaths() []string {
+	return []string{ctx.rulesPath, ctx.mergePath, ctx.clashPath, ctx.subPath}
+}
+
+// Use the same bytes for parsing and hashing, including subscription defaults.
+func (ctx enhanceCtx) sources() (map[string][]byte, string, error) {
+	contents := make(map[string][]byte)
+	for _, path := range ctx.sourcePaths() {
+		data, err := readOptional(path)
+		if err != nil {
+			return nil, "", err
+		}
+		contents[path] = data
+	}
+	return contents, ctx.sourceVersion(contents), nil
+}
+
+func (ctx enhanceCtx) sourceVersion(contents map[string][]byte) string {
+	h := sha256.New()
+	fmt.Fprintf(h, "%q %q %q", ctx.profile.UID, ctx.profile.Option.Rules, ctx.profile.Option.Merge)
+	for _, path := range ctx.sourcePaths() {
+		data := contents[path]
+		fmt.Fprintf(h, " %q %t %d:", path, data != nil, len(data))
+		h.Write(data)
+	}
+	return fmt.Sprintf("%x", h.Sum(nil))
+}
+
 func readEnhanceFiles(ctx enhanceCtx) (enhanceFiles, error) {
+	return ctx.readFiles("")
+}
+
+func (ctx enhanceCtx) readFiles(expected string) (enhanceFiles, error) {
 	ef := enhanceFiles{draft: RulesDraft{
 		Prepend: []RuleItem{}, Append: []RuleItem{}, Hosts: []HostEntry{},
 		FakeIPFilter: []FakeIPEntry{}, DNSPolicy: []DNSPolicyEntry{}, TunExclude: []TunEntry{},
 	}}
-	var err error
-	if ef.rulesDoc, err = loadYAMLDoc(ctx.rulesPath); err != nil {
+	data, version, err := ctx.sources()
+	if err != nil {
 		return ef, err
 	}
-	if ef.mergeDoc, err = loadYAMLDoc(ctx.mergePath); err != nil {
+	if expected != "" && expected != version {
+		return ef, errSourcesChanged
+	}
+	ef.sources = data
+	if data[ctx.subPath] == nil {
+		return ef, fmt.Errorf("读取订阅 %s: %w", ctx.profile.File, os.ErrNotExist)
+	}
+	if ef.sub, err = parseSubscription(data[ctx.subPath]); err != nil {
 		return ef, err
 	}
-	if ef.clashDoc, err = loadYAMLDoc(ctx.clashPath); err != nil {
+	ef.draft.ProfileUID, ef.draft.SourceVersion = ctx.profile.UID, version
+	if ef.rulesDoc, err = parseYAMLDoc(ctx.rulesPath, data[ctx.rulesPath]); err != nil {
+		return ef, err
+	}
+	if ef.mergeDoc, err = parseYAMLDoc(ctx.mergePath, data[ctx.mergePath]); err != nil {
+		return ef, err
+	}
+	if ef.clashDoc, err = parseYAMLDoc(ctx.clashPath, data[ctx.clashPath]); err != nil {
 		return ef, err
 	}
 	for _, v := range scalarList(mapGet(mapGet(ef.clashDoc.Content[0], "tun"), "route-exclude-address")) {
@@ -219,12 +283,8 @@ type subscriptionInfo struct {
 	hasFakeIP bool
 }
 
-func readSubscription(path string) (subscriptionInfo, error) {
+func parseSubscription(data []byte) (subscriptionInfo, error) {
 	var info subscriptionInfo
-	data, err := os.ReadFile(path)
-	if err != nil {
-		return info, fmt.Errorf("读取订阅: %w", err)
-	}
 	var raw struct {
 		Rules       []string `yaml:"rules"`
 		ProxyGroups []struct {
@@ -256,7 +316,11 @@ func readSubscription(path string) (subscriptionInfo, error) {
 
 // runtimeRules returns the rules list of the generated clash-verge.yaml.
 func readRuntime(path string) (*yaml.Node, []string, []string, error) {
-	doc, err := loadYAMLDoc(path)
+	data, err := readOptional(path)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	doc, err := parseYAMLDoc(path, data)
 	if err != nil {
 		return nil, nil, nil, err
 	}
