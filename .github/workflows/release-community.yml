@@ -1,0 +1,31 @@
+name: Add Hatch Discord link to release notes
+
+on:
+  release:
+    types: [published]
+
+permissions:
+  contents: write
+
+jobs:
+  community:
+    if: github.repository == 'will-yinchengxin/hatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: Append the community invitation if missing
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_ID: ${{ github.event.release.id }}
+          INVITE: https://discord.gg/gyRUaqYTyt
+        run: |
+          endpoint="repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID"
+          patch=$(gh api "$endpoint" | jq -c --arg invite "$INVITE" '
+            (.body // "") as $body
+            | select($body | contains($invite) | not)
+            | {body: ($body + (if $body == "" then "" else "\n\n" end)
+              + "[加入 Hatch Discord 社区](\($invite)) · 交流脚本、分享预设、反馈问题。")}')
+          if [[ -n "$patch" ]]; then
+            gh api --method PATCH "$endpoint" --input - --silent <<< "$patch"
+          fi

@@ -1,5 +1,6 @@
 import {
   AddDirectory,
+  BrowserOpenURL,
   CheckZshrc,
   CleanupDataDir,
   CreateSampleScript,
@@ -66,6 +67,10 @@ export function settingsState() {
     quitBusy: false,
     startupStatus: null,
     onboarding: { open: false, dismissed: false, busy: false, pending: null },
+
+    openDiscordCommunity() {
+      BrowserOpenURL('https://discord.gg/gyRUaqYTyt');
+    },
 
     async loadModules({ init = false } = {}) {
       if (this.modulesSaving) return;

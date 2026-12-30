@@ -64,6 +64,23 @@ async function rootState(t) {
   return root;
 }
 
+test('About opens the same Discord invitation as Help, README and release notes only on click', async t => {
+  setup(t);
+  const urls = [];
+  window.runtime.BrowserOpenURL = url => urls.push(url);
+  const root = await rootState(t);
+  const html = await readFile(new URL('./partials/settings.html', import.meta.url), 'utf8');
+  assert.match(html, /关于 Hatch[\s\S]*?@click="openDiscordCommunity\(\)"[\s\S]*?加入 Discord 社区/);
+  assert.deepEqual(urls, []);
+  root.openDiscordCommunity();
+  assert.equal(urls.length, 1);
+  assert.match(urls[0], /^https:\/\/discord\.gg\/[a-zA-Z0-9]+$/);
+  for (const file of ['../src/app/run.go', '../README.md', '../.github/workflows/release-community.yml']) {
+    const source = await readFile(new URL(file, import.meta.url), 'utf8');
+    assert.ok(source.includes(urls[0]), file);
+  }
+});
+
 test('settings refresh works with AI hidden and protects both data drafts', async t => {
   const calls = [];
   let activity = idle;

@@ -13,12 +13,13 @@
 ![Pico CSS](https://img.shields.io/badge/Pico%20CSS-v2-13795B)
 ![Vite](https://img.shields.io/badge/Vite-v8-646CFF?logo=vite&logoColor=white)
 [![License: MITNC-1.0](https://img.shields.io/badge/License-MITNC--1.0-red.svg)](LICENSE)
+[![加入 Hatch Discord 社区](https://img.shields.io/badge/Discord-加入社区-5865F2?logo=discord&logoColor=white)](https://discord.gg/gyRUaqYTyt)
 
 </div>
 
 Hatch 是一款面向 Apple Silicon Mac 的桌面工具。在任意页面按 `⌘K`，就能查找并运行脚本或预设、跳转页面和执行常用操作。你也可以在同一个窗口管理 AI 编码助手、维护 Clash Verge Rev、查看主机状态和记录待办。
 
-[快速开始](#快速开始) · [功能模块](#功能模块) · [模块开关](#模块开关)
+[快速开始](#快速开始) · [功能模块](#功能模块) · [模块开关](#模块开关) · [加入 Discord](https://discord.gg/gyRUaqYTyt)
 
 ![工作台按目录和收藏分组展示脚本，右侧可选择参数预设并查看运行日志](docs/screenshots/workbench.png)
 
@@ -138,7 +139,9 @@ make open       # 直接运行构建产物
 
 ## 🤝 参与贡献
 
-欢迎提交 Issue 和 Pull Request。
+欢迎[加入 Hatch Discord 社区](https://discord.gg/gyRUaqYTyt)，用中文或英文交流。到 **#🧰workflows** 分享脚本和参数预设，到 **#🛟help** 咨询使用问题。贴截图或日志前，请先隐去密钥和私人路径。
+
+如果你从当前源码构建了 Hatch，也可以通过「帮助 → 加入 Hatch Discord 社区」或「设置 → 快捷键与关于」进入社区。欢迎在 GitHub 提交 Issue 和 Pull Request。
 
 - 后端逻辑放在对应的模块包（`core` / `workbench` / `ai` / `vpn` / `memo` / `hostmonitor`），`src/app` 只做 Wails 绑定；模块包不依赖 Wails 和 `app`。
 - 前端使用 Alpine.js + Pico CSS，不引入 Tailwind，新样式写进 `frontend/src/styles/` 的对应文件，避免内联 `style`。

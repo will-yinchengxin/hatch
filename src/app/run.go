@@ -5,6 +5,7 @@ import (
 	"io/fs"
 
 	"github.com/wailsapp/wails/v2"
+	"github.com/wailsapp/wails/v2/pkg/menu"
 	"github.com/wailsapp/wails/v2/pkg/options"
 	"github.com/wailsapp/wails/v2/pkg/options/assetserver"
 	"github.com/wailsapp/wails/v2/pkg/options/mac"
@@ -17,10 +18,18 @@ import (
 func Run(assets fs.FS) error {
 	app := NewApp()
 	app.startupPending = true
+	// A custom menu replaces the macOS defaults, including the Edit shortcuts.
+	appMenu := menu.NewMenuFromItems(menu.AppMenu(), menu.EditMenu(), menu.WindowMenu())
+	appMenu.AddSubmenu("帮助").AddText("加入 Hatch Discord 社区", nil, func(*menu.CallbackData) {
+		if ctx := app.runtimeContext(); ctx != nil && ctx.Err() == nil {
+			wailsRuntime.BrowserOpenURL(ctx, "https://discord.gg/gyRUaqYTyt")
+		}
+	})
 	guard := &closeGuard{emit: wailsRuntime.EventsEmit}
 	const readyEvent, replyEvent = "app:close-guard-ready", "app:close-guard-reply"
 	return wails.Run(&options.App{
 		Title:         "Hatch",
+		Menu:          appMenu,
 		Width:         1180,
 		Height:        800,
 		MinWidth:      900,
